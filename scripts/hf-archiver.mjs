@@ -1307,7 +1307,12 @@ function loadState() {
       );
     }
     if (raw?.trending) {
-      state.trending = { ...state.trending, ...raw.trending, enabled: TRENDING_ENABLED };
+      state.trending = {
+        ...state.trending,
+        ...raw.trending,
+        enabled: TRENDING_ENABLED,
+        intervalMs: TRENDING_INTERVAL_MS,
+      };
     }
   } catch (err) {
     console.error(`[archiver] failed to load state: ${err.message}`);
