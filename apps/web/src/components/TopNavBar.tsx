@@ -155,11 +155,11 @@ export default function TopNavBar() {
 
   return (
     <header className="sticky top-0 z-30 border-b border-edge bg-panel/95 backdrop-blur">
-      <div className="mx-auto max-w-[1440px] px-4 sm:px-6 h-14 flex items-center gap-4">
+      <div className="mx-auto max-w-[1440px] px-3 sm:px-6 h-14 flex items-center gap-2 sm:gap-4 min-w-0">
         {/* Brand */}
-        <Link to="/" aria-label={t("shell.nav.homeAria")} className="nf-brand flex items-center gap-2.5 shrink-0 group">
-          <NostrFaceLogo size={28} className="ow-glow rounded" />
-          <span className="font-display text-base font-bold tracking-tight text-ink">
+        <Link to="/" aria-label={t("shell.nav.homeAria")} className="nf-brand flex items-center gap-2.5 min-w-0 group">
+          <NostrFaceLogo size={28} className="ow-glow rounded shrink-0" />
+          <span className="font-display text-base font-bold tracking-tight text-ink truncate">
             NostrFace
           </span>
           <span className="hidden sm:inline-flex items-center rounded border border-edge-strong bg-panel-subtle px-1.5 py-0.5 font-mono text-[10px] text-primary font-semibold">
@@ -177,7 +177,7 @@ export default function TopNavBar() {
         </nav>
 
         {/* Right utilities */}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={openCommandPalette}
@@ -194,7 +194,7 @@ export default function TopNavBar() {
 
           <Link
             to="/settings#relays"
-            className="inline-flex items-center gap-2 rounded border border-edge bg-panel-subtle px-2.5 py-1.5 font-mono text-[11px] text-ink-dim hover:border-edge-strong hover:text-ink transition-colors"
+            className="hidden lg:inline-flex items-center gap-2 rounded border border-edge bg-panel-subtle px-2.5 py-1.5 font-mono text-[11px] text-ink-dim hover:border-edge-strong hover:text-ink transition-colors"
             title={t("shell.nav.relaysTitle", { online: relayStats.online, total: relayStats.total })}
           >
             <StatusDot state={relayDot} />
@@ -228,7 +228,7 @@ export default function TopNavBar() {
 
           <Link
             to="/settings"
-            className={`inline-flex items-center justify-center w-8 h-8 rounded border transition-colors ${
+            className={`hidden lg:inline-flex items-center justify-center w-8 h-8 rounded border transition-colors ${
               isSettingsActive
                 ? "border-primary bg-primary-tint text-primary"
                 : "border-edge bg-panel-subtle text-ink-dim hover:border-primary hover:text-primary"
@@ -243,7 +243,7 @@ export default function TopNavBar() {
             href="https://github.com/nostrface/nostrface"
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center justify-center w-8 h-8 rounded border border-edge bg-panel-subtle text-ink-dim hover:border-primary hover:text-primary transition-colors"
+            className="hidden lg:inline-flex items-center justify-center w-8 h-8 rounded border border-edge bg-panel-subtle text-ink-dim hover:border-primary hover:text-primary transition-colors"
             aria-label={t("shell.nav.githubAria")}
             title="github.com/nostrface/nostrface"
           >
@@ -271,7 +271,7 @@ export default function TopNavBar() {
           <button
             type="button"
             onClick={() => setMobileOpen((v) => !v)}
-            className="lg:hidden inline-flex items-center justify-center w-8 h-8 rounded border border-edge bg-panel-subtle text-ink-dim hover:text-ink cursor-pointer"
+            className="lg:hidden inline-flex shrink-0 items-center justify-center w-8 h-8 rounded border border-edge bg-panel-subtle text-ink-dim hover:text-ink cursor-pointer"
             aria-label={mobileOpen ? t("shell.nav.menuClose") : t("shell.nav.menuOpen")}
             aria-expanded={mobileOpen}
             aria-controls="mobile-primary-nav"
@@ -308,6 +308,15 @@ export default function TopNavBar() {
               {t(item.labelKey)}
             </NavLink>
           ))}
+          <Link
+            to="/settings#relays"
+            className="flex items-center gap-2 rounded px-3 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-ink-dim hover:bg-panel-elevated hover:text-ink"
+          >
+            <StatusDot state={relayDot} />
+            <span>
+              {relayStats.online}/{relayStats.total} {t("shell.nav.relays")}
+            </span>
+          </Link>
           <NavLink
             to="/settings"
             className={({ isActive }) =>
