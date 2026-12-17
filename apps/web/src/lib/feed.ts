@@ -51,6 +51,7 @@ interface HttpStatsArchive {
   type: "model" | "dataset";
   infoHashHex: string;
   infoHashV2: string | null;
+  oapContentId?: string | null;
   totalSize: number;
   formats: string[];
   license: string | null;
@@ -152,6 +153,7 @@ function summaryToParsedModel(a: HttpStatsArchive): ParsedModelEvent {
     ["type", a.type],
   ];
   if (a.infoHashV2) tags.push(["i", `btmh:1220${a.infoHashV2.toLowerCase()}`]);
+  if (a.oapContentId) tags.push(["i", a.oapContentId.toLowerCase()]);
   if (a.baseModel) tags.push(["base_model", a.baseModel]);
   if (a.seeders > 0) tags.push(["seeders", String(a.seeders)]);
   if (a.leechers > 0) tags.push(["leechers", String(a.leechers)]);
@@ -169,6 +171,7 @@ function summaryToParsedModel(a: HttpStatsArchive): ParsedModelEvent {
     modelId: a.modelId,
     infoHashHex: a.infoHashHex.toLowerCase(),
     infoHashV2: a.infoHashV2?.toLowerCase() || undefined,
+    ...(a.oapContentId ? { oapContentId: a.oapContentId.toLowerCase() } : {}),
     type: a.type,
     revision: a.revision || undefined,
     upstream: a.upstream || undefined,

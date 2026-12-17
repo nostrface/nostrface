@@ -30,6 +30,7 @@
  */
 
 import { finalizeEvent, verifyEvent, type Event, type EventTemplate } from "nostr-tools";
+import { computeOapTreeSha256, isValidOapContentId } from "./oap.js";
 
 export const MODEL_EVENT_KIND = 2003;
 
@@ -121,6 +122,8 @@ export interface ModelPublishInput {
   ipfsCids?: string[];
   categories?: string[];
   description?: string;
+  /** explicit OAP v0.5 content ID override (e.g. precomputed before >440 KiB compaction), or null to omit */
+  oapContentId?: string | null;
   /** reported swarm stats (PRD §5.2), optional */
   seeders?: number;
   leechers?: number;
@@ -150,6 +153,18 @@ export function buildModelTags(input: ModelPublishInput): string[][] {
       throw new Error(`buildModelTags: invalid v2 infohash "${input.infoHashV2Hex}"`);
     }
     tags.push(["i", `btmh:1220${v2}`]);
+  }
+  const oapContentId =
+    input.oapContentId === null
+      ? null
+      : input.oapContentId !== undefined
+        ? input.oapContentId.trim().toLowerCase()
+        : computeOapTreeSha256(input.files);
+  if (oapContentId) {
+    if (!isValidOapContentId(oapContentId)) {
+      throw new Error(`buildModelTags: invalid OAP content ID "${input.oapContentId}"`);
+    }
+    tags.push(["i", oapContentId]);
   }
   tags.push(["type", input.type ?? "model"]);
   if (input.revision) tags.push(["revision", input.revision]);
@@ -224,6 +239,8 @@ export interface ParsedModelEvent {
   infoHashHex: string;
   /** v2 infohash (64 hex) from `["i", "btmh:1220…"]` */
   infoHashV2?: string;
+  /** OAP v0.5 content ID (`oap:tree:sha256:<hex>`) from `["i", "oap:..."]` or complete file SHA-256s */
+  oapContentId?: string;
   /** "model" unless the event says `["type", "dataset"]` */
   type: ModelType;
   revision?: string;
@@ -287,11 +304,13 @@ export function parseModelEvent(
     : first("d");
 
   let infoHashV2: string | undefined;
+  let explicitOapContentId: string | undefined;
   for (const t of byTag("i")) {
     const v = t[1]?.toLowerCase();
-    if (v?.startsWith("btmh:1220") && HEX64.test(v.slice(9))) {
+    if (!infoHashV2 && v?.startsWith("btmh:1220") && HEX64.test(v.slice(9))) {
       infoHashV2 = v.slice(9);
-      break;
+    } else if (!explicitOapContentId && v && isValidOapContentId(v)) {
+      explicitOapContentId = v;
     }
   }
   if (!infoHashV2) {
@@ -337,13 +356,15 @@ export function parseModelEvent(
       ? "dataset"
       : "model";
 
+  const filesTotalSize = files.reduce((s, f) => s + f.size, 0);
   const sizeTag = first("size");
-  const rawTotal =
-    sizeTag !== undefined && /^\d+$/.test(sizeTag)
-      ? Number(sizeTag)
-      : files.reduce((s, f) => s + f.size, 0);
+  const hasExplicitSize = sizeTag !== undefined && /^\d+$/.test(sizeTag);
+  const rawTotal = hasExplicitSize ? Number(sizeTag) : filesTotalSize;
   if (!Number.isSafeInteger(rawTotal) || rawTotal < 0) return null;
   const totalSize = rawTotal;
+  const canSynthesizeOapTree =
+    (!hasExplicitSize || filesTotalSize === totalSize) &&
+    !/\b\d+\s+total\s+files;\s+\d+\s+inline\s+entries\b/i.test(event.content);
 
   const FLAT_HF_RESOLVE_RE =
     /^https:\/\/huggingface\.co\/(?:datasets\/)?[^/]+\/[^/]+\/resolve\/[^/]+\/?$/i;
@@ -394,6 +415,9 @@ export function parseModelEvent(
     description: event.content,
   };
   if (infoHashV2) out.infoHashV2 = infoHashV2;
+  const derivedOapId =
+    explicitOapContentId ?? (canSynthesizeOapTree ? computeOapTreeSha256(files) : null) ?? undefined;
+  if (derivedOapId) out.oapContentId = derivedOapId;
   const revision = first("revision") ?? (ofRevision || undefined);
   if (revision && SAFE_REVISION.test(revision) && !revision.includes("..")) {
     out.revision = revision;

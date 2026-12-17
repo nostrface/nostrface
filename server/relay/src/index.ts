@@ -37,8 +37,12 @@ import path from "node:path";
 
 import {
   DEFAULT_TRACKERS,
+  OAP_LEGACY_MANIFEST_EVENT_KIND,
+  OAP_LOCATION_EVENT_KIND,
+  OAP_MANIFEST_EVENT_KIND,
   SWARM_HEALTH_KIND,
   TRACKER_SCRAPE_SOURCE,
+  isValidOapContentId,
   parseModelEvent,
   parseSwarmHealthEvent,
   type ParsedModelEvent,
@@ -174,11 +178,14 @@ const ALLOWED_STORED_KINDS = new Set<number>([
   2003, // NIP-35 open-weight model/dataset manifest
   2004, // model comments
   2005, // seeding status & swarm health
+  OAP_MANIFEST_EVENT_KIND, // OAP oap.nostr@1.0 append-only catalog record (kind 3420)
   9734, // NIP-57 zap request
   9735, // NIP-57 zap receipt
   10002, // NIP-65 relay list (replaceable)
   10063, // BUD-03 Blossom server list (replaceable)
+  OAP_LEGACY_MANIFEST_EVENT_KIND, // legacy OAP v0.5 catalog record (kind 13420, append-only override)
   15128, // Nsite root site manifest (replaceable)
+  OAP_LOCATION_EVENT_KIND, // OAP oap.nostr@1.0 addressable location heartbeat (kind 33420)
   34128, // Nsite legacy per-path manifest (parameterized replaceable)
   35128, // Nsite named site manifest (parameterized replaceable)
 ]);
@@ -198,8 +205,52 @@ function trackerScrapeKey(event: Event): string | null {
   return x ? `${event.pubkey}:${x}` : null;
 }
 
+const HEX64_TAG_RE = /^[0-9a-f]{64}$/i;
+const VALID_OAP_RECORD_TYPES = new Set(["manifest", "keyset", "event"]);
+
+/** Structural validator for OAP oap.nostr@1.0 catalog (3420/13420) & location (33420) events. */
+function isValidOapRelayEvent(event: Event): boolean {
+  const oapVer = event.tags.find((t) => t[0] === "oap")?.[1];
+  if (!oapVer || typeof oapVer !== "string") return false;
+
+  if (
+    event.kind === OAP_MANIFEST_EVENT_KIND ||
+    event.kind === OAP_LEGACY_MANIFEST_EVENT_KIND
+  ) {
+    const recType = event.tags.find((t) => t[0] === "t_oap")?.[1] ?? "";
+    if (!VALID_OAP_RECORD_TYPES.has(recType)) return false;
+    const x = event.tags.find((t) => t[0] === "x")?.[1] ?? "";
+    if (!HEX64_TAG_RE.test(x)) return false;
+    const cOap = event.tags.find((t) => t[0] === "c_oap")?.[1];
+    if (recType === "manifest" && (!cOap || !isValidOapContentId(cOap.toLowerCase()))) {
+      return false;
+    }
+    try {
+      const parsed = JSON.parse(event.content);
+      return isPlainObject(parsed);
+    } catch {
+      return false;
+    }
+  }
+
+  if (event.kind === OAP_LOCATION_EVENT_KIND) {
+    const d = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
+    const cOap = event.tags.find((t) => t[0] === "c_oap")?.[1] ?? "";
+    if (!d || !isValidOapContentId(cOap.toLowerCase())) return false;
+    try {
+      const parsed = JSON.parse(event.content);
+      return isPlainObject(parsed) && parsed.type === "location";
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
 /** Deduplication key for replaceable/singleton-per-key events:
  * - kind:2003 -> keep newest per (pubkey, infohash) (preserves revisions & multi-publisher co-signers)
+ * - kind:3420 / kind:13420 -> keep newest per (kind, pubkey, object-digest x) (append-only across distinct OAP objects)
  * - kind:2005 tracker-scrape -> keep newest per (pubkey, infohash)
  * - NIP-01 replaceable (0, 3, 10000..19999) -> keep newest per (kind, pubkey)
  * - NIP-01 addressable (30000..39999) -> keep newest per (kind, pubkey, d-tag)
@@ -208,6 +259,14 @@ function replacementKey(event: Event): string | null {
   if (event.kind === 2003) {
     const x = event.tags.find((t) => t[0] === "x")?.[1]?.toLowerCase();
     return x ? `2003:${event.pubkey}:${x}` : null;
+  }
+  if (
+    event.kind === OAP_MANIFEST_EVENT_KIND ||
+    event.kind === OAP_LEGACY_MANIFEST_EVENT_KIND
+  ) {
+    // Append-only per OAP object digest (`x` tag); never collapse across different models per pubkey.
+    const x = event.tags.find((t) => t[0] === "x")?.[1]?.toLowerCase();
+    return x ? `oap:${event.kind}:${event.pubkey}:${x}` : null;
   }
   const scrape = trackerScrapeKey(event);
   if (scrape) return `scrape:${scrape}`;
@@ -274,6 +333,9 @@ function buildHttpViews(stored: Event[], trustedHealthPubkeys?: ReadonlySet<stri
     if (p.infoHashV2) {
       modelEventByHash.set(p.infoHashV2.toLowerCase(), ev);
     }
+    if (p.oapContentId && !modelEventByHash.has(p.oapContentId.toLowerCase())) {
+      modelEventByHash.set(p.oapContentId.toLowerCase(), ev);
+    }
     if (modelsRaw.length >= 5000) break;
   }
 
@@ -337,6 +399,7 @@ function buildHttpViews(stored: Event[], trustedHealthPubkeys?: ReadonlySet<stri
       type: m.type,
       infoHashHex: m.infoHashHex,
       infoHashV2: m.infoHashV2 ?? null,
+      oapContentId: m.oapContentId ?? null,
       totalSize: m.totalSize,
       formats: m.formats,
       license: m.license ?? null,
@@ -436,6 +499,14 @@ export async function startRelay(
           if (
             e.kind === 2003 &&
             !parseModelEvent(e, { skipSignatureVerification: !verifyOnLoad })
+          ) {
+            continue;
+          }
+          if (
+            (e.kind === OAP_MANIFEST_EVENT_KIND ||
+              e.kind === OAP_LEGACY_MANIFEST_EVENT_KIND ||
+              e.kind === OAP_LOCATION_EVENT_KIND) &&
+            !isValidOapRelayEvent(e)
           ) {
             continue;
           }
@@ -602,11 +673,22 @@ export async function startRelay(
       return;
     }
 
-    const modelMatch =
-      req.method === "GET" ? pathname.match(/^\/model\/([0-9a-f]{40,64})\.json$/i) : null;
-    if (modelMatch) {
+    const modelRawMatch =
+      req.method === "GET" && pathname.startsWith("/model/") && pathname.endsWith(".json")
+        ? (() => {
+            try {
+              return decodeURIComponent(pathname.slice("/model/".length, -".json".length)).toLowerCase();
+            } catch {
+              return null;
+            }
+          })()
+        : null;
+    if (
+      modelRawMatch &&
+      (/^[0-9a-f]{40,64}$/.test(modelRawMatch) || isValidOapContentId(modelRawMatch))
+    ) {
       const views = getViews();
-      const hash = modelMatch[1].toLowerCase();
+      const hash = modelRawMatch;
       const modelEv = views.modelEventByHash.get(hash);
       if (!modelEv) {
         res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
@@ -698,6 +780,14 @@ export async function startRelay(
     // Reject malformed kind-2003 model events (e.g. non-hex infohash traversal) at ingest.
     if (event.kind === 2003 && !parseModelEvent(event)) {
       return { ok: false, reason: "invalid: malformed kind-2003 model event" };
+    }
+    if (
+      (event.kind === OAP_MANIFEST_EVENT_KIND ||
+        event.kind === OAP_LEGACY_MANIFEST_EVENT_KIND ||
+        event.kind === OAP_LOCATION_EVENT_KIND) &&
+      !isValidOapRelayEvent(event)
+    ) {
+      return { ok: false, reason: "invalid: malformed OAP event" };
     }
     // Deduplicate by event.id so replaying the same event cannot evict stored models.
     if (stored.some((e) => e.id === event.id)) {

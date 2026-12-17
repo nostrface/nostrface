@@ -40,6 +40,7 @@ import {
   createMagnet,
   findSlice,
   ipfsGatewayUrls,
+  isValidOapContentId,
   parseModelEvent,
   partitionModelSlices,
   sha256File,
@@ -314,9 +315,13 @@ export function selectModelEvent(
     ? new Set(opts.authors.map(normalizePubkey))
     : null;
   const sg = !authors ? (opts.socialGraph ?? null) : null;
+  const wantedOap = opts.modelId.trim().toLowerCase();
+  const byOapId = isValidOapContentId(wantedOap);
   let filteredOut = 0;
   const candidates = parsed.filter((p) => {
-    if (p.modelId !== opts.modelId) return false;
+    if (byOapId ? p.oapContentId?.toLowerCase() !== wantedOap : p.modelId !== opts.modelId) {
+      return false;
+    }
     if (authors) return authors.has(p.event.pubkey.toLowerCase());
     if (sg && sg.shouldHideAuthor(p.event.pubkey)) {
       filteredOut += 1;
@@ -376,11 +381,20 @@ export async function resolveModelEvent(
             log: input.log,
             ...input.wot,
           });
+  const targetLower = input.modelId.trim().toLowerCase();
+  const byOapId = isValidOapContentId(targetLower);
   const pool = new RelayPool(input.relays, { timeoutMs: 8000 });
   await pool.connect();
   let events;
   try {
-    events = await pool.query({ kinds: [2003], "#d": [input.modelId] });
+    if (byOapId) {
+      events = await pool.query({ kinds: [2003], "#i": [targetLower] });
+      if (events.length === 0) {
+        events = await pool.query({ kinds: [2003], limit: 1000 });
+      }
+    } else {
+      events = await pool.query({ kinds: [2003], "#d": [input.modelId] });
+    }
   } finally {
     pool.close();
   }
@@ -545,11 +559,12 @@ export async function runDownload(
   const magnet = magnetForEvent(parsed);
   const social = socialGraph ? socialGraph.getRelation(parsed.event.pubkey) : undefined;
   const common = {
-    modelId: input.modelId,
+    modelId: isValidOapContentId(input.modelId.trim().toLowerCase()) ? parsed.modelId : input.modelId,
     type: parsed.type,
     revision: parsed.revision,
     infoHash: parsed.infoHashHex,
     infoHashV2: parsed.infoHashV2,
+    ...(parsed.oapContentId ? { oapContentId: parsed.oapContentId } : {}),
     magnet,
     ...(social
       ? {

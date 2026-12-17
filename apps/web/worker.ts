@@ -35,12 +35,15 @@ interface Env {
   ASSETS: AssetsBinding;
 }
 
+const OAP_CONTENT_ID_RE = /^oap:(?:tree|blob):(?:blake3|sha256|sha3-256):[0-9a-f]{64}$/i;
+
 interface ArchiveSummary {
   modelId: string;
   title: string;
   type: "model" | "dataset";
   infoHashHex: string;
   infoHashV2: string | null;
+  oapContentId?: string | null;
   totalSize: number;
   formats: string[];
   license: string | null;
@@ -1674,12 +1677,24 @@ export default {
       );
     }
 
-    const apiModelMatch = pathname.match(/^\/api\/model\/([0-9a-f]{40,64})\.json$/i);
-    if (apiModelMatch) {
-      const hash = apiModelMatch[1].toLowerCase();
+    const apiModelKey =
+      pathname.startsWith("/api/model/") && pathname.endsWith(".json")
+        ? (() => {
+            try {
+              return decodeURIComponent(pathname.slice("/api/model/".length, -".json".length)).toLowerCase();
+            } catch {
+              return null;
+            }
+          })()
+        : null;
+    if (
+      apiModelKey &&
+      (/^[0-9a-f]{40,64}$/.test(apiModelKey) || OAP_CONTENT_ID_RE.test(apiModelKey))
+    ) {
+      const encKey = encodeURIComponent(apiModelKey);
       return serveCachedRelayJson(
-        `${url.origin}/api/model/${hash}.json`,
-        `/model/${hash}.json`,
+        `${url.origin}/api/model/${encKey}.json`,
+        `/model/${encKey}.json`,
         300,
         1800,
         ctx,
@@ -1926,13 +1941,26 @@ export default {
       "releases",
     ]);
 
-    const modelMatch = pathname.match(/^\/model\/([0-9a-f]{40,64})\/?$/i);
+    const modelRawKey = pathname.startsWith("/model/")
+      ? (() => {
+          try {
+            return decodeURIComponent(pathname.slice("/model/".length).replace(/\/+$/, "")).toLowerCase();
+          } catch {
+            return null;
+          }
+        })()
+      : null;
+    const modelMatch =
+      modelRawKey && (/^[0-9a-f]{40,64}$/.test(modelRawKey) || OAP_CONTENT_ID_RE.test(modelRawKey))
+        ? [pathname, modelRawKey]
+        : null;
     let matchedModel =
       modelMatch && stats
         ? stats.archives.find(
             (a) =>
-              a.infoHashHex.toLowerCase() === modelMatch[1].toLowerCase() ||
-              a.infoHashV2?.toLowerCase() === modelMatch[1].toLowerCase(),
+              a.infoHashHex.toLowerCase() === modelMatch[1] ||
+              a.infoHashV2?.toLowerCase() === modelMatch[1] ||
+              a.oapContentId?.toLowerCase() === modelMatch[1],
           )
         : undefined;
 

@@ -27,6 +27,7 @@ export interface SearchHit {
   totalSize: number;
   infoHash: string;
   infoHashV2?: string;
+  oapContentId?: string;
   files: { name: string; size: number; sha256?: string }[];
   webSeeds: string[];
   pubkey: string;
@@ -82,7 +83,12 @@ export async function runSearch(
     const parsed = parseModelEvent(ev);
     if (!parsed) continue;
     if (authorSet && !authorSet.has(parsed.event.pubkey.toLowerCase())) continue;
-    const haystack = (parsed.title + " " + parsed.modelId).toLowerCase();
+    const haystack = (
+      parsed.title +
+      " " +
+      parsed.modelId +
+      (parsed.oapContentId ? " " + parsed.oapContentId : "")
+    ).toLowerCase();
     if (!tokens.every((t) => haystack.includes(t))) continue;
     matched.push(parsed);
   }
@@ -113,6 +119,7 @@ export async function runSearch(
       totalSize: parsed.totalSize,
       infoHash: parsed.infoHashHex,
       infoHashV2: parsed.infoHashV2,
+      ...(parsed.oapContentId ? { oapContentId: parsed.oapContentId } : {}),
       files: parsed.files,
       webSeeds: parsed.webSeeds,
       pubkey: parsed.event.pubkey,

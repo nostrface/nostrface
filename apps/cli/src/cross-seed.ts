@@ -207,7 +207,9 @@ export function filterEligibleEvents(
     if (
       filterLower &&
       !ev.modelId.toLowerCase().includes(filterLower) &&
-      !ev.title.toLowerCase().includes(filterLower)
+      !ev.title.toLowerCase().includes(filterLower) &&
+      !ev.infoHashHex.toLowerCase().includes(filterLower) &&
+      !(ev.oapContentId && ev.oapContentId.toLowerCase().includes(filterLower))
     ) {
       continue;
     }
@@ -222,6 +224,12 @@ export function filterEligibleEvents(
           /^[0-9a-f]{64}$/i.test(f.sha256),
       )
     ) {
+      continue;
+    }
+    // Skip compacted >440 KiB archiver events whose inline file list was truncated
+    // (matchTorrent cannot rebuild a full multi-thousand-file .torrent from partial tags).
+    const inlineFilesTotal = ev.files.reduce((s, f) => s + f.size, 0);
+    if (ev.totalSize > 0 && inlineFilesTotal < ev.totalSize) {
       continue;
     }
 

@@ -72,6 +72,7 @@ export async function runInfo(
         totalSize: latest.totalSize,
         infoHash: latest.infoHashHex,
         infoHashV2: latest.infoHashV2,
+        ...(latest.oapContentId ? { oapContentId: latest.oapContentId } : {}),
         trackers: latest.trackers,
         files: latest.files,
         webSeeds: latest.webSeeds,

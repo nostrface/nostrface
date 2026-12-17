@@ -100,7 +100,7 @@ export function nameCandidates(dir: string, p: ParsedModelEvent, explicit?: stri
     p.modelId.replace(/\//g, "_"),
     p.modelId,
   ];
-  return [...new Set(raw.filter((s): s is string => !!s && s.length > 0))];
+  return [...new Set(raw.filter((s): s is string => !!s && s.length > 0 && !s.includes("/")))];
 }
 
 async function torrentFileCandidates(dir: string, explicit?: string): Promise<string[]> {

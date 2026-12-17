@@ -24,7 +24,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import WebSocket from "ws";
 
-const SYNC_KINDS = [0, 5, 1984, 2003, 2004, 2005];
+const SYNC_KINDS = [0, 5, 1984, 2003, 2004, 2005, 3420, 13420, 33420];
 
 function argValue(name, fallback = "") {
   const prefix = `--${name}=`;
@@ -243,7 +243,7 @@ async function main() {
       // 1. Pull non-2003/2005 social events (full on bootstrap) + delta for all kinds from remote
       const pullFilter =
         bootstrappedNow || FULL
-          ? { kinds: [0, 5, 1984, 2004] }
+          ? { kinds: [0, 5, 1984, 2004, 3420, 13420, 33420] }
           : { kinds: SYNC_KINDS };
       const pullSince = bootstrappedNow || FULL ? 0 : since;
       const until = now + LOOKBACK_SEC; // the relay accepts events up to 10 minutes in the future

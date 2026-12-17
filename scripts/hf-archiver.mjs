@@ -44,11 +44,19 @@ const {
   detectFormats,
   parseModelEvent,
 } = await import(pathToFileURL(path.join(CORE_DIR, "nip35.js")).href);
+const {
+  OAP_LOCATION_EVENT_KIND,
+  OAP_MANIFEST_EVENT_KIND,
+  OAP_VERSION,
+  computeOapTreeSha256,
+  createOapLocationEvent,
+  createOapManifestEvent,
+} = await import(pathToFileURL(path.join(CORE_DIR, "oap.js")).href);
 const { RelayPool } = await import(pathToFileURL(path.join(CORE_DIR, "relay.js")).href);
 
 // Resolve nostr-tools from packages/core (works cleanly under pnpm strict node_modules)
 const coreRequire = createRequire(path.join(REPO_ROOT, "packages/core/package.json"));
-const { generateSecretKey, nip19 } = coreRequire("nostr-tools");
+const { generateSecretKey, nip19, verifyEvent } = coreRequire("nostr-tools");
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -99,6 +107,7 @@ const MAX_TRENDING_FILES_PER_REPO = Number(process.env.ARCHIVER_TRENDING_MAX_FIL
 const MAX_QUEUED_JOBS = Number(process.env.ARCHIVER_MAX_QUEUE || "60");
 const MAX_HISTORY_JOBS = 100;
 
+const OAP_DUAL_EMIT = process.env.ARCHIVER_OAP_DUAL_EMIT === "1";
 const TRENDING_ENABLED = (process.env.ARCHIVER_TRENDING ?? "1") !== "0";
 const TRENDING_INTERVAL_MS = Number(process.env.ARCHIVER_TRENDING_INTERVAL_MS || String(15 * 60_000));
 const TRENDING_BATCH_LIMIT = Number(process.env.ARCHIVER_TRENDING_BATCH || "8");
@@ -147,13 +156,83 @@ export function canonicalPieceLength(totalBytes) {
   const TARGET_PIECES = 2000;
   const MAX_PIECES = 57_000;
   let exp = MIN_EXP;
-  while (exp < MAX_EXP && totalBytes / 2 ** exp > TARGET_PIECES) {
+  while (exp < MAX_EXP && totalBytes > TARGET_PIECES * 2 ** exp) {
     exp += 1;
   }
-  while (totalBytes / 2 ** exp > MAX_PIECES && exp < MAX_EXP + 2) {
+  while (exp < MAX_EXP + 2 && totalBytes > MAX_PIECES * 2 ** exp) {
     exp += 1;
   }
   return 2 ** exp;
+}
+
+export function buildArchiverOapEvents(input, pieceLength, sk) {
+  if (!input.oapContentId) return null;
+  const logicalItemId =
+    input.type === "dataset"
+      ? `oap-item:ai:dataset:${input.modelId}`
+      : `oap-item:ai:${input.modelId}`;
+  const domainTag = input.type === "dataset" ? "ai-datasets" : "ai-models";
+  const basePayload = {
+    bittorrent: {
+      btih: input.infoHashHex,
+      btmh: input.infoHashV2Hex || null,
+      packing: "canonical-v1.1",
+      piece_length: pieceLength,
+    },
+    content_id: input.oapContentId,
+    file_count: input.files.length,
+    formats: input.formats || [],
+    ...(input.license ? { license: input.license } : {}),
+    logical_item_id: logicalItemId,
+    oap_version: OAP_VERSION,
+    ...(input.revision ? { revision: input.revision } : {}),
+    title: input.title,
+    total_size: input.totalSize,
+    type: "manifest",
+    ...(input.upstream ? { upstream: input.upstream } : {}),
+  };
+  let payloadJson = JSON.stringify({
+    ...basePayload,
+    files: input.files.map((f) => ({ path: f.name, sha256: f.sha256, size: f.size })),
+    tree_mode: "inline",
+  });
+  if (Buffer.byteLength(payloadJson, "utf8") > 420 * 1024) {
+    payloadJson = JSON.stringify({ ...basePayload, tree_mode: "detached" });
+  }
+  const manifestEvent = createOapManifestEvent(
+    {
+      contentId: input.oapContentId,
+      domainTag,
+      logicalItemId,
+      mode: "inline",
+      payloadJson,
+      recordType: "manifest",
+    },
+    sk,
+  );
+
+  const magnetParts = [`xt=urn:btih:${input.infoHashHex}`];
+  if (input.infoHashV2Hex) {
+    magnetParts.push(`xt=urn:btmh:1220${input.infoHashV2Hex}`);
+  }
+  magnetParts.push(`dn=${encodeURIComponent(input.modelId)}`);
+  if (input.totalSize > 0) magnetParts.push(`xl=${input.totalSize}`);
+  for (const tr of input.trackers || []) {
+    magnetParts.push(`tr=${encodeURIComponent(tr)}`);
+  }
+  const endpoints = [
+    { priority: 10, protocol: "bittorrent", uri: `magnet:?${magnetParts.join("&")}` },
+    ...(input.webSeeds || []).map((uri) => ({ priority: 20, protocol: "https", uri })),
+    ...(input.flatWebSeeds || []).map((uri) => ({ priority: 30, protocol: "https", uri })),
+  ];
+  const locationEvent = createOapLocationEvent(
+    {
+      contentId: input.oapContentId,
+      endpoints,
+    },
+    sk,
+  );
+  return { manifestEvent, locationEvent };
 }
 
 export function sanitizeSubsetLabel(subset) {
@@ -699,6 +778,62 @@ async function runSelfTest() {
   ) {
     throw new Error("SELF-TEST FAIL (NIP-35 files sha256/piecesRoot round-trip mismatch)");
   }
+  const expectedOapId = computeOapTreeSha256(parsed.files);
+  if (!expectedOapId || parsed.oapContentId !== expectedOapId) {
+    throw new Error("SELF-TEST FAIL (NIP-35 oapContentId round-trip mismatch)");
+  }
+  const compactedSigned = createModelEvent(
+    {
+      type: "dataset",
+      modelId: "test-org/Test-Compacted",
+      title: "test-org/Test-Compacted",
+      infoHashHex: lastActual.infoHashV1,
+      infoHashV2Hex: lastActual.infoHashV2,
+      totalSize: lastStreamed.reduce((s, f) => s + f.length, 0),
+      oapContentId: expectedOapId,
+      files: [
+        {
+          name: lastStreamed[0].path,
+          size: lastStreamed[0].length,
+          sha256: lastStreamed[0].sha256,
+        },
+      ],
+    },
+    testSk,
+  );
+  const compactedParsed = parseModelEvent(compactedSigned);
+  if (!compactedParsed || compactedParsed.oapContentId !== expectedOapId) {
+    throw new Error("SELF-TEST FAIL (compacted NIP-35 oapContentId preservation mismatch)");
+  }
+  const oapDual = buildArchiverOapEvents(
+    {
+      type: "model",
+      modelId: "test-org/Test-Multi",
+      title: "test-org/Test-Multi",
+      infoHashHex: lastActual.infoHashV1,
+      infoHashV2Hex: lastActual.infoHashV2,
+      totalSize: lastStreamed.reduce((s, f) => s + f.length, 0),
+      revision: "0123456789abcdef0123456789abcdef01234567",
+      upstream: "https://huggingface.co/test-org/Test-Multi",
+      formats: detectFormats(lastStreamed.map((f) => f.path)),
+      trackers: DEFAULT_TRACKERS,
+      webSeeds: [sampleBep19],
+      flatWebSeeds: [sampleFlat],
+      oapContentId: expectedOapId,
+      files: parsed.files,
+    },
+    262144,
+    testSk,
+  );
+  if (
+    !oapDual ||
+    oapDual.manifestEvent.kind !== OAP_MANIFEST_EVENT_KIND ||
+    oapDual.locationEvent.kind !== OAP_LOCATION_EVENT_KIND ||
+    !verifyEvent(oapDual.manifestEvent) ||
+    !verifyEvent(oapDual.locationEvent)
+  ) {
+    throw new Error("SELF-TEST FAIL (OAP Kind 3420 + Kind 33420 dual-emission builder mismatch)");
+  }
 
   // 4. Content-addressed hash cache round-trip (single pass serves BOTH padded & unpadded!)
   const tmpCache = path.join(os.tmpdir(), `nf-archiver-selftest-${process.pid}-${randomBytes(4).toString("hex")}`);
@@ -1067,6 +1202,7 @@ async function refreshCatalogCache(force = false) {
         const info = {
           infoHash: parsed.infoHashHex,
           infoHashV2: parsed.infoHashV2 || null,
+          oapContentId: parsed.oapContentId || null,
           revision: parsed.revision || null,
           eventId: parsed.eventId,
           url: parsed.type === "dataset" ? `/datasets/${parsed.modelId}` : `/${parsed.modelId}`,
@@ -1466,6 +1602,7 @@ async function enqueueRepo({
     completedAt: null,
     infoHash: null,
     infoHashV2: null,
+    oapContentId: null,
     eventId: null,
     url: type === "dataset" ? `/datasets/${modelId}` : `/${modelId}`,
     error: null,
@@ -1529,6 +1666,7 @@ async function processJob(job, sk, lane) {
       job.bytesDone = job.bytesTotal;
       job.infoHash = existing.infoHash;
       job.infoHashV2 = existing.infoHashV2;
+      job.oapContentId = existing.oapContentId || null;
       job.eventId = existing.eventId;
       job.currentFile = null;
       saveState();
@@ -1650,6 +1788,7 @@ async function processJob(job, sk, lane) {
       ...(r.piecesRoot ? { piecesRoot: r.piecesRoot } : {}),
     })),
   };
+  input.oapContentId = computeOapTreeSha256(input.files);
 
   let signed = createModelEvent(input, sk);
 
@@ -1742,16 +1881,44 @@ async function processJob(job, sk, lane) {
     throw new Error(`Signed event was not accepted by any relay${detail}`);
   }
 
+  let oapManifestEventId = null;
+  let oapLocationEventId = null;
+  if (OAP_DUAL_EMIT && input.oapContentId) {
+    const oapEvents = buildArchiverOapEvents(input, pieceLength, sk);
+    if (oapEvents) {
+      oapManifestEventId = oapEvents.manifestEvent.id;
+      oapLocationEventId = oapEvents.locationEvent.id;
+      await Promise.all(
+        PUBLISH_RELAYS.map(async (relayUrl) => {
+          const pool = new RelayPool([relayUrl], { timeoutMs: 12_000 });
+          try {
+            await pool.connect();
+            await pool.publish(oapEvents.manifestEvent);
+            await pool.publish(oapEvents.locationEvent);
+          } catch (err) {
+            console.error(`[archiver] OAP dual-emit warn (${relayUrl}): ${err.message}`);
+          } finally {
+            pool.close();
+          }
+        }),
+      );
+    }
+  }
+
   job.status = "completed";
   job.completedAt = Math.floor(Date.now() / 1000);
   job.currentFile = null;
   job.infoHash = infoHashV1;
   job.infoHashV2 = infoHashV2;
+  job.oapContentId = input.oapContentId || null;
   job.eventId = signed.id;
+  if (oapManifestEventId) job.oapManifestEventId = oapManifestEventId;
+  if (oapLocationEventId) job.oapLocationEventId = oapLocationEventId;
   job.acceptedBy = acceptedBy;
   recordArchivedInCache(modelId, type, commitSha, {
     infoHash: infoHashV1,
     infoHashV2,
+    oapContentId: input.oapContentId || null,
     revision: commitSha,
     eventId: signed.id,
     url: job.url,
