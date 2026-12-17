@@ -95,6 +95,7 @@ const MAX_TRENDING_REPO_BYTES = Number(
   process.env.ARCHIVER_TRENDING_MAX_BYTES || String(200 * 1024 ** 3),
 ); // 200 GiB
 const MAX_FILES_PER_REPO = Number(process.env.ARCHIVER_MAX_FILES || "30000");
+const MAX_TRENDING_FILES_PER_REPO = Number(process.env.ARCHIVER_TRENDING_MAX_FILES || "1000");
 const MAX_QUEUED_JOBS = Number(process.env.ARCHIVER_MAX_QUEUE || "60");
 const MAX_HISTORY_JOBS = 100;
 
@@ -1101,16 +1102,47 @@ async function findExistingArchive(repoId, type, commitSha) {
 // ---------------------------------------------------------------------------
 // Streaming HTTP fetchers (zero disk, bounded RAM)
 // ---------------------------------------------------------------------------
+// Shared rate-limit gate when HF returns HTTP 429
+let hfRateLimitUntil = 0;
+function parseRetryAfterMs(res, fallbackMs = 65_000) {
+  const ra = res.headers?.get?.("retry-after");
+  if (!ra) return fallbackMs;
+  const secs = Number(ra);
+  if (Number.isFinite(secs) && secs > 0) return Math.min(310_000, Math.max(5_000, secs * 1000 + 2000));
+  const dateMs = Date.parse(ra);
+  if (Number.isFinite(dateMs) && dateMs > Date.now()) {
+    return Math.min(310_000, Math.max(5_000, dateMs - Date.now() + 2000));
+  }
+  return fallbackMs;
+}
+async function waitForHfRateGate() {
+  const wait = hfRateLimitUntil - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+}
+function noteHf429(res) {
+  const waitMs = parseRetryAfterMs(res, 65_000) + Math.floor(Math.random() * 4000);
+  hfRateLimitUntil = Math.max(hfRateLimitUntil, Date.now() + waitMs);
+  return waitMs;
+}
+
 async function fetchRangeChunkWithRetries(url, start, end, maxRetries = 8) {
   const wantLen = end - start + 1;
   let lastErr;
+  let rateWaits = 0;
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
+      await waitForHfRateGate();
       const res = await fetch(url, {
         headers: { ...hfHeaders(), Range: `bytes=${start}-${end}` },
         redirect: "follow",
         signal: AbortSignal.timeout(90_000),
       });
+      if (res.status === 429 && rateWaits < 5) {
+        rateWaits++;
+        noteHf429(res);
+        attempt--;
+        continue;
+      }
       if (res.status !== 206 && res.status !== 200) throw new Error(`HTTP ${res.status}`);
       const buf = Buffer.from(await res.arrayBuffer());
       if (buf.byteLength !== wantLen) {
@@ -1251,16 +1283,24 @@ async function streamFileZeroDisk(url, totalSize, expectedSha256, pieceLength, p
     return r;
   }
 
-  // Small file (<= 32 MiB): single streamed GET with retries
+  // Small file (<= 32 MiB): single streamed GET with 429-aware retries
   let lastErr;
+  let rateWaits = 0;
   for (let attempt = 1; attempt <= 6; attempt++) {
     let streamedThisAttempt = 0;
     try {
+      await waitForHfRateGate();
       const res = await fetch(url, {
         headers: hfHeaders(),
         redirect: "follow",
         signal: AbortSignal.timeout(90_000),
       });
+      if (res.status === 429 && rateWaits < 5) {
+        rateWaits++;
+        noteHf429(res);
+        attempt--;
+        continue;
+      }
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
       const r = await hashSingleFileStream(res.body, pieceLength, padLast, (n) => {
         streamedThisAttempt += n;
@@ -1353,7 +1393,15 @@ function checkRateLimit(ip) {
 // ---------------------------------------------------------------------------
 const activeLanes = { fast: false, heavy: false };
 
-async function enqueueRepo({ repoId, type, revision, subpath = "", source = "user", maxBytes = MAX_USER_REPO_BYTES }) {
+async function enqueueRepo({
+  repoId,
+  type,
+  revision,
+  subpath = "",
+  source = "user",
+  maxBytes = MAX_USER_REPO_BYTES,
+  maxFiles = MAX_FILES_PER_REPO,
+}) {
   const cleanSubpath = normalizeSubpath(subpath);
   const modelId = archiveModelId(repoId, cleanSubpath);
   const meta = await fetchHfRepoMeta(repoId, type, revision);
@@ -1383,6 +1431,9 @@ async function enqueueRepo({ repoId, type, revision, subpath = "", source = "use
   }
 
   const files = await fetchHfTreeFiles(repoId, type, commitSha, cleanSubpath);
+  if (files.length > maxFiles) {
+    throw new Error(`Repository has ${files.length} files (exceeds ${maxFiles} auto-archiver file limit)`);
+  }
   const totalBytes = files.reduce((s, f) => s + f.size, 0);
   if (totalBytes > maxBytes) {
     const gib = (totalBytes / 1024 ** 3).toFixed(1);
@@ -1865,6 +1916,7 @@ async function runTrendingPoll() {
             revision: "main",
             source: "trending",
             maxBytes: MAX_TRENDING_REPO_BYTES,
+            maxFiles: MAX_TRENDING_FILES_PER_REPO,
           });
           if (out.status === "queued") {
             enqueued++;

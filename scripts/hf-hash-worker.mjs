@@ -17,15 +17,77 @@ const CORE_DIR = process.env.CORE_DIR || path.resolve(__dirname, "../packages/co
 const { MerkleFileHasher } = await import(pathToFileURL(path.join(CORE_DIR, "merkle.js")).href);
 const { padLength } = await import(pathToFileURL(path.join(CORE_DIR, "hybrid.js")).href);
 
-async function fetchRangeChunkWithRetries(url, start, end, headers) {
+function parseRetryAfterMs(res, fallbackMs = 65_000) {
+  const ra = res.headers?.get?.("retry-after");
+  if (!ra) return fallbackMs;
+  const secs = Number(ra);
+  if (Number.isFinite(secs) && secs > 0) return Math.min(310_000, Math.max(5_000, secs * 1000 + 2000));
+  const dateMs = Date.parse(ra);
+  if (Number.isFinite(dateMs) && dateMs > Date.now()) {
+    return Math.min(310_000, Math.max(5_000, dateMs - Date.now() + 2000));
+  }
+  return fallbackMs;
+}
+
+/**
+ * Resolve Hugging Face 302 redirect ONCE per file to the underlying signed CDN / Xet URL
+ * so multi-GB Range fetches don't hit huggingface.co's rate-limited redirect tier per chunk.
+ */
+async function resolveDirectUrl(url, headers) {
+  let cur = url;
+  for (let hop = 0; hop < 5; hop++) {
+    let rateWaits = 0;
+    while (true) {
+      const res = await fetch(cur, {
+        method: "HEAD",
+        headers,
+        redirect: "manual",
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (res.status === 429 && rateWaits < 5) {
+        rateWaits++;
+        const waitMs = parseRetryAfterMs(res, 65_000 * rateWaits);
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
+      }
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get("location");
+        if (!loc) return cur;
+        cur = new URL(loc, cur).href;
+        break;
+      }
+      return cur;
+    }
+  }
+  return cur;
+}
+
+async function fetchRangeChunkWithRetries(urlState, start, end, headers) {
   let lastErr;
+  let rateWaits = 0;
+  let refreshedUrl = false;
   for (let attempt = 1; attempt <= 6; attempt++) {
     try {
-      const res = await fetch(url, {
+      const targetUrl = urlState.directUrl || urlState.originUrl;
+      const res = await fetch(targetUrl, {
         headers: { ...headers, Range: `bytes=${start}-${end}` },
         redirect: "follow",
         signal: AbortSignal.timeout(90_000),
       });
+      if (res.status === 429 && rateWaits < 5) {
+        rateWaits++;
+        const waitMs = parseRetryAfterMs(res, 65_000) + Math.floor(Math.random() * 4000);
+        await new Promise((r) => setTimeout(r, waitMs));
+        attempt--; // don't burn normal error retries on transient 429 backoff
+        continue;
+      }
+      // Signed CDN URL expired mid-file -> re-resolve once from origin URL
+      if ((res.status === 401 || res.status === 403 || res.status === 410) && targetUrl !== urlState.originUrl && !refreshedUrl) {
+        refreshedUrl = true;
+        urlState.directUrl = await resolveDirectUrl(urlState.originUrl, headers).catch(() => urlState.originUrl);
+        attempt--;
+        continue;
+      }
       if (res.status === 206 || (res.status === 200 && start === 0)) {
         const ab = await res.arrayBuffer();
         const buf = Buffer.from(ab);
@@ -116,6 +178,8 @@ async function hashStream(iterable, pieceLength, padLast, onProgress) {
 parentPort.on("message", async (msg) => {
   const { id, url, totalSize, expectedSha256, pieceLength, padLast, chunkBytes, prefetch, headers } = msg;
   try {
+    const directUrl = await resolveDirectUrl(url, headers).catch(() => url);
+    const urlState = { originUrl: url, directUrl };
     const totalChunks = Math.ceil(totalSize / chunkBytes);
     async function* orderedChunks() {
       const inflight = new Map();
@@ -125,7 +189,7 @@ parentPort.on("message", async (msg) => {
           const ci = launchIdx++;
           const start = ci * chunkBytes;
           const end = Math.min(totalSize - 1, start + chunkBytes - 1);
-          inflight.set(ci, fetchRangeChunkWithRetries(url, start, end, headers));
+          inflight.set(ci, fetchRangeChunkWithRetries(urlState, start, end, headers));
         }
       };
       launch();
