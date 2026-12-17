@@ -8,7 +8,7 @@
  * OpenWeights' local SHA-256 verification and Web-of-Trust boundaries intact.
  */
 import { readFile } from "node:fs/promises";
-import { getPublicKey } from "nostr-tools";
+import { finalizeEvent, getPublicKey } from "nostr-tools";
 import {
   RelayPool,
   createModelEvent,
@@ -646,6 +646,97 @@ export async function fetch6529Pins(opts: {
   return out;
 }
 
+function relayHttpOrigin(wsUrl: string): string | null {
+  try {
+    const u = new URL(wsUrl);
+    if (u.protocol === "ws:") u.protocol = "http:";
+    else if (u.protocol === "wss:") u.protocol = "https:";
+    else return null;
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch all existing kind-2003 infohashes from NostrFace relays via HTTP `/stats.json`
+ * (avoiding the 4 MiB WebSocket backpressure cap on full-catalog REQ) plus WS fallback.
+ */
+async function fetchExistingHashes(
+  relays: string[],
+  pool: RelayPool,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Set<string>> {
+  const existingHashes = new Set<string>();
+  let gotHttpStats = false;
+  for (const r of relays) {
+    const origin = relayHttpOrigin(r);
+    if (!origin) continue;
+    try {
+      const res = await fetchImpl(`${origin}/stats.json`, {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) continue;
+      const data = (await res.json()) as {
+        archives?: { infoHash?: string; infoHashHex?: string; infoHashV2?: string }[];
+      };
+      if (Array.isArray(data.archives)) {
+        gotHttpStats = true;
+        for (const a of data.archives) {
+          const h = (a.infoHash ?? a.infoHashHex ?? "").toLowerCase();
+          if (h) existingHashes.add(h);
+          if (a.infoHashV2) existingHashes.add(a.infoHashV2.toLowerCase());
+        }
+      }
+    } catch {
+      /* relay may not expose /stats.json; fall back to WS below */
+    }
+  }
+  if (!gotHttpStats) {
+    const existing = await pool.query({ kinds: [2003], limit: 5000 });
+    for (const ev of existing) {
+      const parsed = parseModelEvent(ev);
+      if (parsed) existingHashes.add(parsed.infoHashHex.toLowerCase());
+    }
+  }
+  return existingHashes;
+}
+
+/**
+ * Fetch all full kind-2003 events from NostrFace relays via HTTP `/snapshot.json`
+ * (avoiding WebSocket 4 MiB frame drops on large catalogs), falling back to WS REQ.
+ */
+async function fetchAllModelEvents(
+  relays: string[],
+  pool: RelayPool,
+  operatorPubkey: string | null,
+  fetchImpl: typeof fetch = fetch,
+) {
+  for (const r of relays) {
+    const origin = relayHttpOrigin(r);
+    if (!origin) continue;
+    try {
+      const res = await fetchImpl(`${origin}/snapshot.json`, {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(25_000),
+      });
+      if (!res.ok) continue;
+      const snap = (await res.json()) as { models?: unknown[] };
+      if (Array.isArray(snap.models) && snap.models.length > 0) {
+        return snap.models as Awaited<ReturnType<RelayPool["query"]>>;
+      }
+    } catch {
+      /* fall through to WS */
+    }
+  }
+  return await pool.query({
+    kinds: [2003],
+    ...(operatorPubkey ? { authors: [operatorPubkey] } : {}),
+    limit: 5000,
+  });
+}
+
 async function runImport6529(
   opts: RunImportOptions,
   write: (s: string) => void,
@@ -669,11 +760,7 @@ async function runImport6529(
   try {
     const secretKey = opts.nsec ? decodeSecretKey(opts.nsec) : null;
     const operatorPubkey = secretKey ? getPublicKey(secretKey) : null;
-    const rawEvents = await pool.query({
-      kinds: [2003],
-      ...(operatorPubkey ? { authors: [operatorPubkey] } : {}),
-      limit: 5000,
-    });
+    const rawEvents = await fetchAllModelEvents(opts.relays, pool, operatorPubkey, opts.fetchImpl);
     const latestByHash = new Map<string, ParsedModelEvent>();
     for (const raw of rawEvents) {
       const p = parseModelEvent(raw);
@@ -767,48 +854,55 @@ async function runImport6529(
     const errors: { modelId: string; error: string }[] = [];
     const items: Record<string, unknown>[] = [];
 
-    for (const { event: ev, pin, matchedBy } of matches) {
-      if (!opts.force && ev.ipfsCids.includes(pin.filesCid)) {
+    // Group all matched CIDs per infohash so multi-CID archives publish once cleanly
+    const groupedMatches = new Map<
+      string,
+      { event: ParsedModelEvent; cids: string[]; matchedBy: "repo+revision" | "sha256" }
+    >();
+    for (const m of matches) {
+      const k = m.event.infoHashHex.toLowerCase();
+      const prev = groupedMatches.get(k);
+      if (!prev) {
+        groupedMatches.set(k, { event: m.event, cids: [m.pin.filesCid], matchedBy: m.matchedBy });
+      } else if (!prev.cids.includes(m.pin.filesCid)) {
+        prev.cids.push(m.pin.filesCid);
+      }
+    }
+
+    for (const { event: ev, cids, matchedBy } of groupedMatches.values()) {
+      const missingCids = cids.filter((cid) => !ev.ipfsCids.includes(cid));
+      if (!opts.force && missingCids.length === 0) {
         skippedExisting += 1;
-        items.push({ modelId: ev.modelId, infoHashV1: ev.infoHashHex, ipfsCid: pin.filesCid, status: "skipped-existing" });
+        items.push({ modelId: ev.modelId, infoHashV1: ev.infoHashHex, ipfsCid: cids[0], status: "skipped-existing" });
         continue;
       }
       try {
-        const updated = createModelEvent(
+        const nextTags = ev.event.tags.map((t) => [...t]);
+        for (const cid of opts.force ? cids : missingCids) {
+          if (!nextTags.some((t) => t[0] === "ipfs" && t[1] === cid)) {
+            nextTags.push(["ipfs", cid]);
+          }
+        }
+        if (!nextTags.some((t) => t[0] === "t" && t[1] === "ipfs-6529")) {
+          nextTags.push(["t", "ipfs-6529"]);
+        }
+        const now = Math.floor(Date.now() / 1000);
+        const created_at = ev.event.created_at >= now ? Math.min(now + 5, ev.event.created_at + 1) : now;
+        const updated = finalizeEvent(
           {
-            title: ev.title,
-            modelId: ev.modelId,
-            infoHashHex: ev.infoHashHex,
-            infoHashV2Hex: ev.infoHashV2,
-            type: ev.type,
-            revision: ev.revision,
-            upstream: ev.upstream,
-            formats: ev.formats,
-            totalSize: ev.totalSize,
-            trackers: ev.trackers,
-            license: ev.license,
-            architecture: ev.architecture,
-            quantization: ev.quantization,
-            params: ev.params,
-            files: ev.files,
-            webSeeds: ev.webSeedEntries.filter((w) => !w.flat).map((w) => w.url),
-            flatWebSeeds: ev.webSeedEntries.filter((w) => w.flat).map((w) => w.url),
-            ipfsCids: [...new Set([...ev.ipfsCids, pin.filesCid])],
-            categories: [...new Set([...ev.categories, "ipfs-6529"])],
-            description: ev.description,
-            createdAt: (() => {
-              const now = Math.floor(Date.now() / 1000);
-              return ev.event.created_at >= now ? Math.min(now + 5, ev.event.created_at + 1) : now;
-            })(),
+            kind: 2003,
+            created_at,
+            tags: nextTags,
+            content: ev.event.content,
           },
           secretKey,
         );
         const res = await pool.publish(updated);
         if (res.accepted) {
           published += 1;
-          items.push({ modelId: ev.modelId, infoHashV1: ev.infoHashHex, ipfsCid: pin.filesCid, matchedBy, eventId: updated.id, status: "enriched" });
+          items.push({ modelId: ev.modelId, infoHashV1: ev.infoHashHex, ipfsCid: cids[0], ipfsCids: cids, matchedBy, eventId: updated.id, status: "enriched" });
         } else {
-          items.push({ modelId: ev.modelId, infoHashV1: ev.infoHashHex, ipfsCid: pin.filesCid, status: "rejected" });
+          items.push({ modelId: ev.modelId, infoHashV1: ev.infoHashHex, ipfsCid: cids[0], status: "rejected" });
         }
       } catch (err) {
         errors.push({ modelId: ev.modelId, error: err instanceof Error ? err.message : String(err) });
@@ -924,15 +1018,10 @@ export async function runImport(
   await pool.connect();
 
   try {
-    // Deduplicate against infohashes already stored on the relay
-    const existingHashes = new Set<string>();
-    if (!opts.force) {
-      const existing = await pool.query({ kinds: [2003], limit: 5000 });
-      for (const ev of existing) {
-        const parsed = parseModelEvent(ev);
-        if (parsed) existingHashes.add(parsed.infoHashHex.toLowerCase());
-      }
-    }
+    // Deduplicate against infohashes already stored on the relay (HTTP /stats.json + WS fallback)
+    const existingHashes = opts.force
+      ? new Set<string>()
+      : await fetchExistingHashes(opts.relays, pool, opts.fetchImpl);
 
     let published = 0;
     let skippedExisting = 0;
