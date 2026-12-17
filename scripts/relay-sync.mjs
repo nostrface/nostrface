@@ -128,25 +128,22 @@ function queryRelay(ws, filter, timeoutMs = 20000) {
   });
 }
 
-/** Read every event that matches `filter`, newest first, by moving `until` back one page at a time. */
-async function queryAll(ws, filter, timeoutMs) {
-  const byId = new Map();
-  let limit = PAGE_SIZE;
-  let until;
-  for (;;) {
-    const pageFilter = { ...filter, limit, ...(until === undefined ? {} : { until }) };
-    const { events, eose } = await queryRelay(ws, pageFilter, timeoutMs);
-    const before = byId.size;
-    for (const ev of events) byId.set(ev.id, ev);
-    if (eose && events.length < limit) return { events: [...byId.values()], complete: true };
-    if (byId.size > before) {
-      until = Math.min(...events.map((ev) => ev.created_at));
-    } else if (eose && limit < MAX_PAGE_SIZE) {
-      limit *= 2; // more than `limit` events share one second
-    } else {
-      return { events: [...byId.values()], complete: false };
-    }
+/**
+ * Read every event created in [since, until]. A full or cut-off page splits the window in half, so
+ * the result does not depend on the order of the answer (the relay can send trusted keys first).
+ */
+async function queryAll(ws, filter, since, until, timeoutMs, limit = PAGE_SIZE) {
+  const { events, eose } = await queryRelay(ws, { ...filter, since, until, limit }, timeoutMs);
+  if (eose && events.length < limit) return { events, complete: true };
+  if (events.length === 0) return { events, complete: false };
+  if (since === until) {
+    if (!eose || limit >= MAX_PAGE_SIZE) return { events, complete: false };
+    return queryAll(ws, filter, since, until, timeoutMs, limit * 2); // more than `limit` in one second
   }
+  const mid = Math.floor((since + until) / 2);
+  const newer = await queryAll(ws, filter, mid + 1, until, timeoutMs);
+  const older = await queryAll(ws, filter, since, mid, timeoutMs);
+  return { events: [...newer.events, ...older.events], complete: newer.complete && older.complete };
 }
 
 async function publishEvents(ws, events) {
@@ -247,11 +244,13 @@ async function main() {
       const pullFilter =
         bootstrappedNow || FULL
           ? { kinds: [0, 5, 1984, 2004] }
-          : { kinds: SYNC_KINDS, since };
+          : { kinds: SYNC_KINDS };
+      const pullSince = bootstrappedNow || FULL ? 0 : since;
+      const until = now + LOOKBACK_SEC; // the relay accepts events up to 10 minutes in the future
 
       const [remote, local] = await Promise.all([
-        queryAll(remoteWs, pullFilter, 25000),
-        queryAll(localWs, { kinds: SYNC_KINDS, since }, 25000),
+        queryAll(remoteWs, pullFilter, pullSince, until, 25000),
+        queryAll(localWs, { kinds: SYNC_KINDS }, since, until, 25000),
       ]);
 
       const localIds = new Set(local.events.map((e) => e.id));
