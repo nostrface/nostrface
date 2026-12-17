@@ -99,8 +99,15 @@ const MAX_QUEUED_JOBS = Number(process.env.ARCHIVER_MAX_QUEUE || "60");
 const MAX_HISTORY_JOBS = 100;
 
 const TRENDING_ENABLED = (process.env.ARCHIVER_TRENDING ?? "1") !== "0";
-const TRENDING_INTERVAL_MS = Number(process.env.ARCHIVER_TRENDING_INTERVAL_MS || String(30 * 60_000));
-const TRENDING_BATCH_LIMIT = Number(process.env.ARCHIVER_TRENDING_BATCH || "4");
+const TRENDING_INTERVAL_MS = Number(process.env.ARCHIVER_TRENDING_INTERVAL_MS || String(15 * 60_000));
+const TRENDING_BATCH_LIMIT = Number(process.env.ARCHIVER_TRENDING_BATCH || "8");
+const WATCHLIST_ORGS = (
+  process.env.ARCHIVER_WATCHLIST_ORGS ||
+  "unsloth,ggml-org,bartowski,Qwen,deepseek-ai,mistralai,google,nvidia,microsoft,TensorFold,HuggingFaceFW,allenai,BAAI,HauhauCS,zai-org,moonshotai,MiniMaxAI,stepfun-ai"
+)
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
 
 const RATE_WINDOW_MS = 10 * 60_000;
 const RATE_MAX_PER_IP = 8;
@@ -1725,6 +1732,15 @@ async function runLane(lane, sk) {
     }
   } finally {
     activeLanes[lane] = false;
+    // If both lanes are now idle and no jobs remain queued, schedule a debounced auto-refill
+    if (
+      TRENDING_ENABLED &&
+      !activeLanes.fast &&
+      !activeLanes.heavy &&
+      !state.jobs.some((j) => j.status === "queued" || j.status === "running")
+    ) {
+      scheduleDrainRefill();
+    }
   }
 }
 
@@ -1739,16 +1755,64 @@ async function kickWorker() {
 }
 
 // ---------------------------------------------------------------------------
-// Trending Hugging Face Auto-Archiver
+// 3-Tier Hugging Face Auto-Archiver (Trending -> Lab Watchlist -> Classics)
 // ---------------------------------------------------------------------------
+let trendingPollRunning = false;
+let drainRefillTimer = null;
+let watchlistCursor = 0;
+const trendingSkipUntil = new Map(); // `${type}:${repoIdLower}` -> epoch ms
+
+function scheduleDrainRefill() {
+  if (drainRefillTimer || trendingPollRunning) return;
+  const now = Math.floor(Date.now() / 1000);
+  const sinceLast = now - (state.trending.lastRunAt || 0);
+  const waitMs = sinceLast < 60 ? (60 - sinceLast) * 1000 : 15_000;
+  drainRefillTimer = setTimeout(() => {
+    drainRefillTimer = null;
+    void runTrendingPoll();
+  }, waitMs);
+  drainRefillTimer.unref?.();
+}
+
+async function fetchHfCandidateList(endpoint, type) {
+  const out = [];
+  try {
+    const res = await fetch(endpoint, {
+      headers: hfHeaders(),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) return out;
+    const rows = await res.json();
+    if (!Array.isArray(rows)) return out;
+    for (const row of rows) {
+      if (!row?.id || row.private || row.gated) continue;
+      out.push({ repoId: row.id, type });
+    }
+  } catch {
+    // ignore transient HF list error
+  }
+  return out;
+}
+
+function interleaveByType(models, datasets) {
+  const out = [];
+  const maxLen = Math.max(models.length, datasets.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (i < models.length) out.push(models[i]);
+    if (i < datasets.length) out.push(datasets[i]);
+  }
+  return out;
+}
+
 async function runTrendingPoll() {
-  if (!TRENDING_ENABLED) return;
+  if (!TRENDING_ENABLED || trendingPollRunning) return;
+  trendingPollRunning = true;
   state.trending.lastRunAt = Math.floor(Date.now() / 1000);
   state.trending.lastError = null;
   let enqueued = 0;
 
   try {
-    // Only top up when trending queue isn't already busy
+    // Only top up when auto-archiver queue isn't already busy
     const pendingTrending = state.jobs.filter(
       (j) => (j.status === "queued" || j.status === "running") && j.source === "trending",
     ).length;
@@ -1758,65 +1822,113 @@ async function runTrendingPoll() {
       return;
     }
 
-    const byType = { model: [], dataset: [] };
-    for (const [type, endpoint] of [
-      ["model", "https://huggingface.co/api/models?sort=trendingScore&direction=-1&limit=25"],
-      ["dataset", "https://huggingface.co/api/datasets?sort=trendingScore&direction=-1&limit=25"],
-    ]) {
-      try {
-        const res = await fetch(endpoint, {
-          headers: hfHeaders(),
-          signal: AbortSignal.timeout(20_000),
-        });
-        if (!res.ok) continue;
-        const rows = await res.json();
-        for (const row of rows) {
-          if (!row?.id || row.private || row.gated) continue;
-          byType[type].push({ repoId: row.id, type });
-        }
-      } catch {
-        // ignore transient HF list error
-      }
-    }
-    // Interleave models and datasets so trending datasets are never starved behind models.
-    const candidates = [];
-    const maxLen = Math.max(byType.model.length, byType.dataset.length);
-    for (let i = 0; i < maxLen; i++) {
-      if (i < byType.model.length) candidates.push(byType.model[i]);
-      if (i < byType.dataset.length) candidates.push(byType.dataset[i]);
+    await refreshCatalogCache();
+    const nowMs = Date.now();
+    // Prune expired entries from skip cache
+    for (const [k, exp] of trendingSkipUntil) {
+      if (exp <= nowMs) trendingSkipUntil.delete(k);
     }
 
-    for (const c of candidates) {
-      if (enqueued + pendingTrending >= TRENDING_BATCH_LIMIT) break;
-      // Skip repos we already failed recently (within 24h)
-      const recentFail = state.jobs.find(
-        (j) =>
-          j.status === "failed" &&
-          j.repoId.toLowerCase() === c.repoId.toLowerCase() &&
-          j.type === c.type &&
-          Date.now() / 1000 - (j.completedAt || 0) < 24 * 3600,
+    const seenCandidate = new Set();
+    const tryEnqueueBatch = async (candidates, tierName, allowRevisionRecheck = false) => {
+      for (const c of candidates) {
+        if (enqueued + pendingTrending >= TRENDING_BATCH_LIMIT) return true;
+        const key = `${c.type}:${c.repoId.toLowerCase()}`;
+        if (seenCandidate.has(key)) continue;
+        seenCandidate.add(key);
+
+        if ((trendingSkipUntil.get(key) || 0) > nowMs) continue;
+
+        // Skip repos already active or failed in the last 24h
+        const activeOrRecentFail = state.jobs.find(
+          (j) =>
+            j.repoId.toLowerCase() === c.repoId.toLowerCase() &&
+            j.type === c.type &&
+            (j.status === "queued" ||
+              j.status === "running" ||
+              (j.status === "failed" && Date.now() / 1000 - (j.completedAt || 0) < 24 * 3600)),
+        );
+        if (activeOrRecentFail) continue;
+
+        // O(1) pre-filter against catalogCache so we never burn HF API calls on already-archived repos
+        if (!allowRevisionRecheck && catalogCache.byKey.has(key)) continue;
+
+        try {
+          const out = await enqueueRepo({
+            repoId: c.repoId,
+            type: c.type,
+            revision: "main",
+            source: "trending",
+            maxBytes: MAX_TRENDING_REPO_BYTES,
+          });
+          if (out.status === "queued") {
+            enqueued++;
+            console.error(`[trending:${tierName}] enqueued ${c.type}:${c.repoId}`);
+          } else if (out.status === "already_archived") {
+            // Avoid re-checking unchanged top-25 trending repos for 2 hours
+            trendingSkipUntil.set(key, nowMs + 2 * 3600_000);
+          }
+        } catch {
+          // Oversized (>200 GiB), gated, >30k files, or empty — skip for 24h
+          trendingSkipUntil.set(key, nowMs + 24 * 3600_000);
+        }
+      }
+      return enqueued + pendingTrending >= TRENDING_BATCH_LIMIT;
+    };
+
+    // Tier 1: Top 100 trending models + Top 100 trending datasets (top 25 check for new commits)
+    const [t1Models, t1Datasets] = await Promise.all([
+      fetchHfCandidateList("https://huggingface.co/api/models?sort=trendingScore&direction=-1&limit=100", "model"),
+      fetchHfCandidateList("https://huggingface.co/api/datasets?sort=trendingScore&direction=-1&limit=100", "dataset"),
+    ]);
+    let full = await tryEnqueueBatch(interleaveByType(t1Models.slice(0, 25), t1Datasets.slice(0, 25)), "t1-hot", true);
+    if (!full) {
+      full = await tryEnqueueBatch(interleaveByType(t1Models.slice(25), t1Datasets.slice(25)), "t1-trending", false);
+    }
+
+    // Tier 2: Watchlist of top open-weight labs & quantizers (rotate 4 orgs per poll)
+    if (!full && WATCHLIST_ORGS.length > 0) {
+      const orgBatch = [];
+      for (let i = 0; i < Math.min(4, WATCHLIST_ORGS.length); i++) {
+        orgBatch.push(WATCHLIST_ORGS[(watchlistCursor + i) % WATCHLIST_ORGS.length]);
+      }
+      watchlistCursor = (watchlistCursor + orgBatch.length) % WATCHLIST_ORGS.length;
+      const orgModels = [];
+      const orgDatasets = [];
+      await Promise.all(
+        orgBatch.map(async (org) => {
+          const enc = encodeURIComponent(org);
+          const [ms, ds] = await Promise.all([
+            fetchHfCandidateList(`https://huggingface.co/api/models?author=${enc}&sort=downloads&direction=-1&limit=30`, "model"),
+            fetchHfCandidateList(`https://huggingface.co/api/datasets?author=${enc}&sort=downloads&direction=-1&limit=20`, "dataset"),
+          ]);
+          orgModels.push(...ms);
+          orgDatasets.push(...ds);
+        }),
       );
-      if (recentFail) continue;
-
-      try {
-        const out = await enqueueRepo({
-          repoId: c.repoId,
-          type: c.type,
-          revision: "main",
-          source: "trending",
-          maxBytes: MAX_TRENDING_REPO_BYTES,
-        });
-        if (out.status === "queued") {
-          enqueued++;
-          console.error(`[trending] enqueued ${c.type}:${c.repoId}`);
-        }
-      } catch {
-        // skip oversized/gated/empty repos silently during trending scan
-      }
+      full = await tryEnqueueBatch(interleaveByType(orgModels, orgDatasets), "t2-labs", false);
     }
+
+    // Tier 3: Iconic all-time open models & datasets (most liked + most downloaded)
+    if (!full) {
+      const [likedModels, likedDatasets, dlModels, dlDatasets] = await Promise.all([
+        fetchHfCandidateList("https://huggingface.co/api/models?sort=likes&direction=-1&limit=200", "model"),
+        fetchHfCandidateList("https://huggingface.co/api/datasets?sort=likes&direction=-1&limit=200", "dataset"),
+        fetchHfCandidateList("https://huggingface.co/api/models?sort=downloads&direction=-1&limit=200", "model"),
+        fetchHfCandidateList("https://huggingface.co/api/datasets?sort=downloads&direction=-1&limit=200", "dataset"),
+      ]);
+      await tryEnqueueBatch(
+        interleaveByType([...likedModels, ...dlModels], [...likedDatasets, ...dlDatasets]),
+        "t3-classics",
+        false,
+      );
+    }
+
     state.trending.lastEnqueued = enqueued;
   } catch (err) {
     state.trending.lastError = err?.message || String(err);
+  } finally {
+    trendingPollRunning = false;
   }
   saveState();
 }
@@ -1990,11 +2102,11 @@ function startServer() {
     setInterval(() => void refreshCatalogCache(true), 60_000);
     void kickWorker();
     if (TRENDING_ENABLED) {
-      // First trending poll 90s after boot so manual submissions take priority first
+      // First auto-discovery poll 15s after boot (after initial catalogCache warm-up)
       setTimeout(() => {
         void runTrendingPoll();
         setInterval(() => void runTrendingPoll(), TRENDING_INTERVAL_MS);
-      }, 90_000);
+      }, 15_000);
     }
   });
 }
