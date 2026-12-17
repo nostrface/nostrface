@@ -70,11 +70,8 @@ import {
   type Swarm3DPaletteConfig,
   type SwarmBucket,
 } from "../lib/swarm3d";
-import {
-  attachSceneAudio,
-  playParticleBlip,
-  type SceneAudioHandle,
-} from "../lib/sceneAudio";
+import { playParticleBlip } from "../lib/sceneAudio";
+import { useSceneAudio } from "../lib/useSceneAudio";
 import { SoundHudToggle } from "../components/SoundHudToggle";
 import { t, tCount, useLocale, usePageTitle } from "../lib/i18n";
 import { Badge, Chip, LoadingLine } from "../components/ui";
@@ -112,6 +109,8 @@ import {
   type SnapshotStore,
 } from "../lib/history";
 /* §3.6 / §3.11 / §3.13 HUD overlays (glassmorphic, same pattern as SoundHudToggle) */
+import { galaxyRoute } from "../lib/sceneTour";
+import { TourHud, useSceneTour } from "../components/TourHud";
 import { SkinHudSelect } from "../components/SkinHudSelect";
 import { IdentityHud } from "../components/IdentityHud";
 import { TimelineHud } from "../components/TimelineHud";
@@ -593,6 +592,7 @@ export default function Swarm3D() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [zenMode, setZenMode] = useState(false);
   const [tourActive, setTourActive] = useState(false);
+  const { tour, caption, setCaption } = useSceneTour();
   const [autoOrbit, setAutoOrbit] = useState(() => {
     if (typeof window === "undefined") return true;
     return !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -624,7 +624,7 @@ export default function Swarm3D() {
   const focusFlyRef = useRef<FocusFly | null>(null);
   const appliedFocusRef = useRef<string | null>(null);
   // §3.7 scene-audio handle (attached inside the WebGL effect, released on teardown)
-  const sceneAudioRef = useRef<SceneAudioHandle | null>(null);
+  const sceneAudioRef = useSceneAudio(webglOk);
   // §3.7 live swarm-wide seeder total for the ambience layer (read in animate)
   const countsRef = useRef<{ seeders: number } | null>(null);
 
@@ -1039,23 +1039,20 @@ export default function Swarm3D() {
     flyCamPosRef.current = null;
   }, [focusParam, nodes]);
 
-   // Autopilot Cinematic Tour: cycles through top active swarms every 5.5s
   useEffect(() => {
-    if (!tourActive || nodes.length === 0) return;
-    const tourPool = nodes.slice(0, Math.min(18, nodes.length));
-    let idx = Math.max(
-      0,
-      selectedHash ? tourPool.findIndex((n) => n.m.infoHashHex.toLowerCase() === selectedHash) : 0,
-    );
-    flyToNode(tourPool[idx]);
-    const id = window.setInterval(() => {
-      idx = (idx + 1) % tourPool.length;
-      flyToNode(tourPool[idx]);
-    }, 5500);
-    return () => window.clearInterval(id);
-  }, [tourActive, nodes, flyToNode]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!tourActive) {
+      tour.active = false;
+      return;
+    }
+    flyTargetRef.current = flyCamPosRef.current = null;
+    setSelectedHash(null);
+    setHovered(null);
+    focusFlyRef.current = null;
+    tour.restart();
+  }, [tour, tourActive]);
 
-   // Keyboard shortcuts (Space = Orbit, T = Tour, H = Zen, R = Reset, Esc = Clear)
+  useEffect(() => { tour.reframe(); }, [tour, skinId]);
+
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       const tag = (ev.target as HTMLElement | null)?.tagName;
@@ -1485,13 +1482,6 @@ export default function Swarm3D() {
       });
     });
 
-    // §3.7 scene audio: attach the shared procedural WebAudio engine (a
-    // no-op while muted / before the user gesture). Per-frame the sound
-    // field is driven by camera→node distance × node health (seeders);
-    // live positions are read through getters so the per-node inputs stay
-    // in sync with the orbit animation without per-frame allocation.
-    const audio = attachSceneAudio();
-    sceneAudioRef.current = audio;
     const audioNodes: GalaxyAudioNodeInput[] = entries.map((e) => ({
       infoHashHex: e.node.m.infoHashHex.toLowerCase(),
       seeders: e.node.health.seeders,
@@ -1635,7 +1625,11 @@ export default function Swarm3D() {
       createLabel: createLabelSprite,
       hexCss,
     });
+    let activeMusic = skinDef.id;
+    const route = galaxyRoute(entries, () => activeMusic);
+    let nextChime = 0;
     galaxySkinApplyRef.current = (skin) => {
+      activeMusic = skin.id;
       applyGalaxySkin(skin.palette, skin.nodeSizeDriver);
       const geometry = scenery.apply(skin);
       for (const entry of entries) {
@@ -1735,7 +1729,7 @@ export default function Swarm3D() {
         setTourActive(false);
         flyToNode(hitNode);
                // §3.7 interaction SFX (real selection gesture; no-op while muted)
-        audio.playInteraction("tap");
+        sceneAudioRef.current?.playInteraction("tap");
       }
     };
 
@@ -1928,7 +1922,8 @@ export default function Swarm3D() {
         if (u >= 1) focusFlyRef.current = null;
       }
 
-      controls.autoRotate = autoOrbitRef.current && !flyCamPosRef.current;
+      tour.frame(dtSec, camera.position, controls.target, route, setCaption);
+      controls.autoRotate = !tour.active && autoOrbitRef.current && !flyCamPosRef.current;
       controls.update();
       navigation.look(dtSec);
 
@@ -1944,10 +1939,11 @@ export default function Swarm3D() {
         totalSeeders: countsRef.current?.seeders ?? 0,
       });
       if (audioFrame) {
-        audio.updateFrame(audioFrame);
-        // §3.7 particle layer: blips around seeder-active areas; the engine
-        // throttles to ≥80ms internally (BLIP_THROTTLE_MS).
-        if (galaxyBlipEligible(audioFrame)) playParticleBlip();
+        sceneAudioRef.current?.updateFrame({ ...audioFrame, skin: activeMusic });
+        if (t >= nextChime && galaxyBlipEligible(audioFrame)) {
+          playParticleBlip();
+          nextChime = t + 1.75;
+        }
       }
 
       // §3.4 weather: advance the pure engine on the wall clock, render the
@@ -1994,9 +1990,6 @@ export default function Swarm3D() {
       renderer.domElement.removeEventListener("pointermove", onPointerMove);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
-      // §3.7 unmount release: detach the scene-audio handle (engine is shared)
-      audio.dispose();
-      sceneAudioRef.current = null;
       // §3.4/§3.3/§3.11 scene-side releases
       weatherFx.dispose();
       weatherFxRef.current = null;
@@ -2064,6 +2057,8 @@ export default function Swarm3D() {
       {/* WebGL Canvas Container */}
       <div ref={containerRef} className="absolute inset-0 touch-none" />
 
+      {tourActive && !zenMode && <TourHud scene="galaxy" caption={caption} tour={tour} stop={() => setTourActive(false)} />}
+      <div hidden={tourActive}>
       {/* §3.7 sound opt-in toggle: default muted, gesture-enabled, persisted
           under openweights:audio and restored across scenes/reloads */}
       <SoundHudToggle
@@ -2583,6 +2578,7 @@ export default function Swarm3D() {
           <span>{t("scene.legend.keys")}</span>
         </div>
       )}
+      </div>
     </main>
   );
 }

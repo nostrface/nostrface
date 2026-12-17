@@ -350,10 +350,13 @@ export interface SkinStorageLike {
 }
 
 /** Injectable storage (default globalThis.localStorage); null = blocked. */
+const sessionSkins = new Map<SceneId, SkinId>();
+const sceneKey = (scene: SceneId) => SKIN_STORAGE_KEY + ":" + scene;
 let storageOverride: SkinStorageLike | null | undefined = undefined;
 
 /** Test hook: force a storage (or restore the default) for the skin key. */
 export function __setSkinStorageForTest(storage: SkinStorageLike | null | undefined): void {
+  sessionSkins.clear();
   storageOverride = storage;
 }
 
@@ -398,12 +401,14 @@ export function readStoredSkinId(): SkinId | null {
   }
 }
 
-/**
- * Effective skin for a scene: the stored id when it is valid AND belongs to
- * this scene, otherwise the scene default for the current scheme. A stored
- * id from the other scene (shared key) falls back, not throws.
- */
+/** Prefer a session fallback when writes are blocked, then the scene's own preference. */
 export function effectiveSkinId(scene: SceneId, daylight: boolean): SkinId {
+  const pending = sessionSkins.get(scene);
+  if (pending) return pending;
+  try {
+    const saved = storage()?.getItem(sceneKey(scene));
+    if (isSkinId(saved) && SKINS[saved].scene === scene) return saved;
+  } catch { /* Browser storage unavailable. */ }
   const stored = readStoredSkinId();
   if (stored && SKINS[stored].scene === scene) return stored;
   return DEFAULT_SKIN[scene][daylight ? "light" : "dark"];
@@ -415,13 +420,22 @@ export function effectiveSkinId(scene: SceneId, daylight: boolean): SkinId {
  */
 export function setSceneSkin(id: SkinId): boolean {
   if (!isSkinId(id)) return false;
+  const scene = SKINS[id].scene;
   const s = storage();
+  sessionSkins.set(scene, id);
   if (s) {
     try {
+      // Preserve the legacy preference before another scene overwrites the shared key.
+      const previous = readStoredSkinId();
+      if (previous && SKINS[previous].scene !== scene) {
+        const key = sceneKey(SKINS[previous].scene);
+        if (s.getItem(key) === null) s.setItem(key, previous);
+      }
+      const key = sceneKey(scene);
+      s.setItem(key, id);
+      if (s.getItem(key) === id) sessionSkins.delete(scene);
       s.setItem(SKIN_STORAGE_KEY, id);
-    } catch {
-      /* storage quota/unavailable — in-tab sync still happens */
-    }
+    } catch { /* Keep the in-tab selection even if the store is read-only or full. */ }
   }
   try {
     globalThis.dispatchEvent?.(new CustomEvent(SKIN_SYNC_EVENT, { detail: id }));
@@ -443,7 +457,11 @@ export function resolveSkin(id: SkinId, scene: SceneId): SkinDef {
  */
 export function subscribeSkinChanges(onStoreChange: () => void): () => void {
   const onStorage = (e: StorageEvent) => {
-    if (e.key === SKIN_STORAGE_KEY) onStoreChange();
+    if (e.key === null) sessionSkins.clear();
+    else if (e.key === sceneKey("forest")) sessionSkins.delete("forest");
+    else if (e.key === sceneKey("galaxy")) sessionSkins.delete("galaxy");
+    else if (e.key !== SKIN_STORAGE_KEY) return;
+    onStoreChange();
   };
   const onSync = () => onStoreChange();
   globalThis.addEventListener?.("storage", onStorage);

@@ -4,7 +4,7 @@
  *
  * Responsibilities (shared by /swarm/3d and /discover/3d):
  *  - map per-frame scene state (camera distance, swarm health) onto the
- *    engine's spatial/ambience triggers (drone loudness + HRTF position,
+ *    engine's spatial/ambience triggers (accent loudness + HRTF position,
  *    ambience activity) — the audio calls themselves are already no-ops
  *    while muted, so this module is zero-overhead before the user gesture;
  *  - expose interaction SFX passthrough (`playInteraction`) for UI feedback;
@@ -65,7 +65,7 @@ export function loudnessFromSeeders(seeders: number): number {
 }
 
 /**
- * Distance attenuation (0..1) for the ambient drone: 1 at the source,
+ * Distance attenuation (0..1) for the ambient accents: 1 at the source,
  * smoothly falling to 0 at {@link AMBIENT_AUDIBLE_RADIUS} world units.
  */
 export const AMBIENT_AUDIBLE_RADIUS = 60;
@@ -81,7 +81,7 @@ export function distanceAttenuation(distance: number): number {
 /* ------------------------------------------------------------------ */
 
 export interface SceneAudioFrame {
-  cyber?: boolean;
+  skin?: import("./skins").SkinId;
   /** World position of the sound source relative to the camera listener. */
   sourcePosition: Vec3 | null;
   /** Camera-to-source distance in scene world units. */
@@ -108,7 +108,7 @@ export interface SceneAudioHandle {
  *
  * Lifecycle (goal): handles are reference-counted. When the LAST scene
  * handle is disposed (route leave / unmount / tab switch away from the 3D
- * view) the whole engine is released — all osc/gain/drone nodes are stopped
+ * view) the whole engine is released — all oscillator and gain nodes are stopped
  * and disconnected and the AudioContext is closed. Re-attaching with a
  * persisted opt-in (`openweights:audio` = "1") rebuilds a fresh engine, so
  * repeated enter/exit never accumulates nodes or contexts.
@@ -132,7 +132,7 @@ export function attachSceneAudio(): SceneAudioHandle {
       if (disposed) return;
       const loudness = loudnessFromSeeders(frame.seeders) * distanceAttenuation(frame.distance);
       updateSpatialLoudness(frame.sourcePosition, loudness);
-      setAmbienceActivity(activityFromTotalSeeders(frame.totalSeeders), frame.cyber);
+      setAmbienceActivity(activityFromTotalSeeders(frame.totalSeeders), frame.skin);
     },
     playInteraction(kind: InteractionSfxKind = "tap"): void {
       if (disposed) return;

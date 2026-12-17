@@ -201,7 +201,7 @@ describe("skin switch persistence (openweights:sceneSkin)", () => {
 
   it("choice survives a simulated page reload (刷新恢复)", () => {
     setSceneSkin("cyber-mech-forest");
-    // module state is storage-only; a fresh read returns the stored id
+    __setSkinStorageForTest(storage);
     expect(readStoredSkinId()).toBe("cyber-mech-forest");
     expect(effectiveSkinId("forest", true)).toBe("cyber-mech-forest");
   });
@@ -231,6 +231,24 @@ describe("skin switch persistence (openweights:sceneSkin)", () => {
     expect(resolveSkin("nebula", "forest").id).toBe("pandora-night");
   });
 
+  it("preserves a legacy forest choice when switching the galaxy and reloading", () => {
+    storage.setItem(SKIN_STORAGE_KEY, "abyss-coral-forest");
+    setSceneSkin("circuit-board");
+    __setSkinStorageForTest(storage);
+    expect(effectiveSkinId("forest", true)).toBe("abyss-coral-forest");
+    expect(effectiveSkinId("galaxy", false)).toBe("circuit-board");
+  });
+
+  it("uses the selected skin despite a quota failure and a readable old preference", () => {
+    __setSkinStorageForTest({
+      getItem: () => "sunlit-forest",
+      setItem: () => { throw new Error("QuotaExceededError"); },
+      removeItem() {},
+    });
+    setSceneSkin("pandora-night");
+    expect(effectiveSkinId("forest", true)).toBe("pandora-night");
+  });
+
   it("blocked storage does not throw (getItem throws)", () => {
     __setSkinStorageForTest({
       getItem() {
@@ -242,7 +260,8 @@ describe("skin switch persistence (openweights:sceneSkin)", () => {
       removeItem() {},
     });
     expect(readStoredSkinId()).toBeNull();
-    expect(setSceneSkin("swarm-hive")).toBe(true); // still accepted, no throw
+    expect(setSceneSkin("swarm-hive")).toBe(true);
+    expect(effectiveSkinId("galaxy", false)).toBe("swarm-hive");
     expect(effectiveSkinId("forest", false)).toBe("pandora-night");
   });
 });

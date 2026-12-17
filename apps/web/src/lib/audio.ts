@@ -7,11 +7,11 @@
  * design (copyright-safe, fully offline).
  *
  * Layers (all procedural):
- *  - ambient layer : oscillator drone + filtered noise, HRTF `PannerNode`,
+ *  - ambient layer : brief skin-specific accents, HRTF `PannerNode`,
  *                    loudness driven by spatial proximity input (§3.7 环境层).
  *  - particle layer: short seeded-random-pitch blips, throttled ≥ 80ms
  *                    (§3.7 粒子层, "Seeder 流动 → 细碎粒子声").
- *  - ambience layer : looping pads whose filter cutoff / volume follow the
+ *  - ambience layer : melodies whose tempo and dynamics follow the
  *                    normalized activity level (§3.7 氛围层, 暗夜空灵氛围).
  *  - interaction layer: short procedural SFX (tap / confirm chimes) for
  *                    UI interaction feedback — pure oscillator synthesis.
@@ -30,6 +30,9 @@
  * `setAmbienceActivity(...)` / `playInteractionSfx(...)` from their
  * animate() and event handlers, and `disposeAudioEngine()` on unmount.
  */
+
+import { accents, arrangements } from "./skinMusic";
+import type { SkinId } from "./skins";
 
 export interface Vec3 {
   x: number;
@@ -66,20 +69,16 @@ interface Engine {
   ctx: AudioContext;
   master: GainNode;
   limiter: DynamicsCompressorNode;
-  // ambient layer
-  droneOsc: OscillatorNode;
-  droneNoise: AudioBufferSourceNode;
-  droneNoiseGain: GainNode;
-  droneFilter: BiquadFilterNode;
-  droneGain: GainNode;
+  chirp: OscillatorNode;
+  chirpGain: GainNode;
+  noise: AudioBufferSourceNode;
+  breeze: BiquadFilterNode;
+  breezeGain: GainNode;
+  spatialGain: GainNode;
   panner: PannerNode;
-  // ambience layer
-  padOscs: OscillatorNode[];
-  padFilter: BiquadFilterNode;
-  padGain: GainNode;
   bell: OscillatorNode;
   bellGain: GainNode;
-  cyber: boolean;
+  skin: SkinId;
   nextBeat: number;
   beat: number;
   // lifecycle
@@ -132,7 +131,9 @@ function clamp01(v: number): number {
 /* Preference persistence (openweights:audio)                         */
 /* ------------------------------------------------------------------ */
 
+let sessionPref: boolean | undefined;
 function readPref(): boolean {
+  if (sessionPref !== undefined) return sessionPref;
   try {
     return deps.storage?.getItem(AUDIO_PREF_KEY) === "1";
   } catch {
@@ -141,9 +142,11 @@ function readPref(): boolean {
 }
 
 function writePref(enabled: boolean): void {
+  sessionPref = enabled;
   try {
     if (!deps.storage) return;
     deps.storage.setItem(AUDIO_PREF_KEY, enabled ? "1" : "0");
+    sessionPref = undefined;
   } catch {
     /* storage quota or unavailable — engine still works in-memory */
   }
@@ -162,13 +165,7 @@ function makeNoiseBuffer(ctx: AudioContext, seconds: number): AudioBuffer {
   const length = Math.max(1, Math.floor(ctx.sampleRate * seconds));
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
   const data = buffer.getChannelData(0);
-  // deterministic-ish pink-ish noise: cheap filtered white noise
-  let last = 0;
-  for (let i = 0; i < length; i++) {
-    const white = Math.random() * 2 - 1;
-    last = 0.98 * last + 0.02 * white;
-    data[i] = last * 3.5;
-  }
+  for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
   return buffer;
 }
 
@@ -188,7 +185,7 @@ function buildEngine(): Engine {
   master.gain.value = 0; // starts muted; unmuted by setAudioEnabled/init
   master.connect(limiter);
 
-  // ambient layer: drone osc + noise -> lowpass -> gain -> HRTF panner
+  // Add a directional reflection near active models.
   const panner = ctx.createPanner();
   panner.panningModel = "HRTF";
   panner.distanceModel = "inverse";
@@ -197,48 +194,32 @@ function buildEngine(): Engine {
   panner.rolloffFactor = 1;
   panner.connect(master);
 
-  const droneFilter = ctx.createBiquadFilter();
-  droneFilter.type = "lowpass";
-  droneFilter.frequency.value = 400;
-  droneFilter.Q.value = 0.7;
-  droneFilter.connect(panner);
+  const spatialGain = ctx.createGain();
+  spatialGain.gain.value = 0;
+  spatialGain.connect(panner);
 
-  const droneGain = ctx.createGain();
-  droneGain.gain.value = 0;
-  droneGain.connect(droneFilter);
+  // Reuse two muted sources. Only the short envelopes below make them audible.
+  const chirp = ctx.createOscillator();
+  const chirpGain = ctx.createGain();
+  chirpGain.gain.value = 0;
+  chirp.connect(chirpGain);
+  chirpGain.connect(master);
+  chirpGain.connect(spatialGain);
+  chirp.start();
 
-  const droneOsc = ctx.createOscillator();
-  droneOsc.type = "sine";
-  droneOsc.frequency.value = 55; // low ambient drone
-  droneOsc.connect(droneGain);
-
-  const droneNoise = ctx.createBufferSource();
-  droneNoise.buffer = makeNoiseBuffer(ctx, 2);
-  droneNoise.loop = true;
-  const noiseGain = ctx.createGain();
-  noiseGain.gain.value = 0.25;
-  droneNoise.connect(noiseGain);
-  noiseGain.connect(droneGain);
-
-  // A warm, slightly detuned pad underneath a single reusable bell voice.
-  const padGain = ctx.createGain();
-  padGain.gain.value = 0;
-  padGain.connect(master);
-
-  const padFilter = ctx.createBiquadFilter();
-  padFilter.type = "lowpass";
-  padFilter.frequency.value = 300;
-  padFilter.Q.value = 1;
-  padFilter.connect(padGain);
-
-  const padOscs: OscillatorNode[] = HARMONY[0].map((freq, i) => {
-    const osc = ctx.createOscillator();
-    osc.type = i === 0 ? "triangle" : "sine";
-    osc.frequency.value = freq;
-    osc.detune.value = i * 4 - 4;
-    osc.connect(padFilter);
-    return osc;
-  });
+  const noise = ctx.createBufferSource();
+  noise.buffer = makeNoiseBuffer(ctx, 2);
+  noise.loop = true;
+  const breeze = ctx.createBiquadFilter();
+  breeze.type = "bandpass";
+  breeze.Q.value = 1.2;
+  const breezeGain = ctx.createGain();
+  breezeGain.gain.value = 0;
+  noise.connect(breeze);
+  breeze.connect(breezeGain);
+  breezeGain.connect(master);
+  breezeGain.connect(spatialGain);
+  noise.start();
 
   const bell = ctx.createOscillator();
   bell.type = "sine";
@@ -249,26 +230,15 @@ function buildEngine(): Engine {
   bell.start();
 
   const e: Engine = {
-    bell, bellGain, cyber: false, nextBeat: 0, beat: 0,
+    bell, bellGain, skin: "sunlit-forest", nextBeat: 0, beat: 0,
     ctx,
     master,
     limiter,
-    droneOsc,
-    droneNoise,
-    droneNoiseGain: noiseGain,
-    droneFilter,
-    droneGain,
-    panner,
-    padOscs,
-    padFilter,
-    padGain,
+    chirp, chirpGain, noise, breeze, breezeGain, spatialGain, panner,
     voices: new Set(),
     voiceGains: new Set(),
   };
 
-  droneOsc.start();
-  droneNoise.start();
-  for (const osc of padOscs) osc.start();
   return e;
 }
 
@@ -345,7 +315,7 @@ function active(): Engine | null {
 }
 
 /**
- * Ambient layer: update the drone loudness and spatial position.
+ * Ambient layer: update the spatial accent loudness and spatial position.
  * `loudness` is 0..1 (e.g. derived from `health.seeders`); `position` is the
  * world position of the sound source relative to the camera listener.
  */
@@ -354,7 +324,7 @@ export function updateSpatialLoudness(position: Vec3 | null, loudness: number): 
   if (!e) return;
   const t = e.ctx.currentTime;
   const target = clamp01(loudness);
-  e.droneGain.gain.setTargetAtTime(target * 0.35, t, 0.1);
+  e.spatialGain.gain.setTargetAtTime(target * 0.35, t, 0.1);
   if (position) {
     if (e.panner.positionX) {
       e.panner.positionX.value = position.x;
@@ -364,56 +334,38 @@ export function updateSpatialLoudness(position: Vec3 | null, loudness: number): 
   }
 }
 
-// A major pentatonic. Close chord voicings keep the pad moving by small intervals.
-const HARMONY = [
-  [165, 220, 277.18], [185, 220, 277.18],
-  [185, 247, 293.66], [165, 247, 329.63],
-];
-const NOTES = [329.63, 369.99, 440, 493.88, 554.37, 659.25, 739.99, 880];
-const PHRASES = [
-  [2, -1, 4, 5, -1, 3, -1, -1],
-  [1, -1, -1, 2, 4, -1, -1, -1],
-  [3, 5, -1, 6, -1, 5, 3, -1],
-  [0, -1, 3, -1, 2, -1, -1, -1],
-];
-
-// Syncopated A-minor synth pulses reuse the bell oscillator and envelope.
-const SYNTH_BASS = [110, 87.31, 130.81, 98];
-const SYNTH_STEPS = [1, 2, 0, 3, 1, 0, 2, 4];
+const NOTES = [293.66, 329.63, 369.99, 440, 493.88, 587.33, 659.25, 739.99, 880];
 
 function advanceMusic(e: Engine, t: number, activity: number): void {
   if (t < e.nextBeat) return;
-  // Use the audio clock. After a stalled frame, never play missed notes in a burst.
-  const interval = e.cyber ? 0.36 - activity * 0.08 : 0.94 - activity * 0.32;
-  e.nextBeat = t + interval;
+  const song = arrangements[e.skin];
   const step = e.beat % 8;
   const bar = Math.floor(e.beat / 8);
-  e.beat = (e.beat + 1) % (PHRASES.length * 8);
-  if (e.cyber) {
-    const bass = SYNTH_BASS[bar];
-    if (step === 0) {
-      e.padOscs.forEach((osc, i) => osc.frequency.setTargetAtTime(bass * [1, 1.5, 2][i], t, 0.04));
-    }
-    const multiplier = SYNTH_STEPS[step];
-    if (!multiplier) return;
-    e.bell.frequency.setValueAtTime(bass * multiplier, t);
-    const gain = e.bellGain.gain;
-    gain.setValueAtTime(0.0001, t);
-    gain.exponentialRampToValueAtTime(multiplier === 1 ? 0.11 : 0.064, t + 0.009);
-    gain.exponentialRampToValueAtTime(0.0001, t + interval * 0.87);
-    return;
+  const interval = 30 / (song.bpm + activity * 6) * (1 + (step % 2 ? -song.swing : song.swing));
+  e.nextBeat = t + interval;
+  // Alternate a short call and a filtered rustle once per two bars.
+  if (bar % 2 === 1 && step === 4) {
+    const air = bar % 4 === 3;
+    const [from, to, duration, peak] = air ? accents[e.skin].breeze : accents[e.skin].tone;
+    const pitch = air ? e.breeze.frequency : e.chirp.frequency;
+    const level = air ? e.breezeGain.gain : e.chirpGain.gain;
+    pitch.setValueAtTime(from, t);
+    pitch.linearRampToValueAtTime(to, t + duration);
+    level.setValueAtTime(0, t);
+    level.linearRampToValueAtTime(peak * (0.75 + activity * 0.25), t + duration * (air ? 0.42 : 0.1));
+    level.linearRampToValueAtTime(0, t + duration);
   }
-  if (step === 0) {
-    e.padOscs.forEach((osc, i) => osc.frequency.setTargetAtTime(HARMONY[bar][i], t, 0.09));
-  }
-  const note = PHRASES[bar][step];
-  if (note < 0) return;
-  const pitch = NOTES[note] * (deps.random() < 0.18 ? 0.5 : 1);
+  const note = song.melody[e.beat % song.melody.length];
+  e.beat = (e.beat + 1) % 64;
+  if (note < 0 || (bar % 2 === 1 && step >= 4)) return;
+  const answer = bar >= 4 && step >= 4;
+  const pitch = NOTES[answer ? Math.min(note + 1, NOTES.length - 1) : note];
   e.bell.frequency.setValueAtTime(pitch, t);
   const volume = e.bellGain.gain;
-  volume.setValueAtTime(0.0001, t);
-  volume.exponentialRampToValueAtTime((0.036 + activity * 0.025) * (0.8 + deps.random() * 0.2), t + 0.025);
-  volume.exponentialRampToValueAtTime(0.0001, t + interval * 0.97);
+  volume.setValueAtTime(0, t);
+  volume.linearRampToValueAtTime((0.052 + activity * 0.016) * (step % 2 ? 0.76 : 1), t + song.attack);
+  volume.exponentialRampToValueAtTime(0.0001, t + interval * song.decay);
+  volume.linearRampToValueAtTime(0, t + interval * song.decay + 0.002);
 }
 
 /**
@@ -448,25 +400,24 @@ export function playParticleBlip(): void {
   osc.stop(t + 0.08);
 }
 
-/**
- * Ambience layer: normalized activity (0..1) raises the pad's filter cutoff
- * and volume — closer/more active areas sound livelier.
- */
-export function setAmbienceActivity(activity: number, cyber = false): void {
+/** Activity gently increases tempo and accent volume. */
+export function setAmbienceActivity(activity: number, skin: SkinId = "sunlit-forest"): void {
   const e = active();
   if (!e) return;
   const a = clamp01(activity);
   const t = e.ctx.currentTime;
-  if (e.cyber !== cyber) {
-    e.cyber = cyber;
+  if (e.skin !== skin) {
+    e.skin = skin;
     e.beat = 0;
     e.nextBeat = t;
-    e.bellGain.gain.cancelScheduledValues?.(t);
-    e.bell.type = cyber ? "triangle" : "sine";
+    for (const node of [e.chirpGain, e.breezeGain, e.bellGain]) {
+      node.gain.cancelScheduledValues?.(t);
+      node.gain.setTargetAtTime(0, t, 0.008);
+    }
+    e.breeze.frequency.cancelScheduledValues?.(t);
+    e.chirp.frequency.cancelScheduledValues?.(t);
+    e.bell.type = arrangements[skin].wave;
   }
-  e.padFilter.frequency.setTargetAtTime(300 + a * 3700, t, 0.2);
-  const swell = 0.78 + 0.22 * Math.sin(t * 0.57);
-  e.padGain.gain.setTargetAtTime((0.018 + a * 0.037) * swell, t, 0.3);
   advanceMusic(e, t, a);
 }
 
@@ -568,7 +519,7 @@ export function disposeAudioEngine(): void {
   }
   e.voiceGains.clear();
 
-  for (const osc of [e.droneOsc, e.droneNoise, e.bell, ...e.padOscs]) {
+  for (const osc of [e.chirp, e.noise, e.bell]) {
     try {
       osc.stop();
       osc.disconnect();
@@ -580,11 +531,7 @@ export function disposeAudioEngine(): void {
     e.master,
     e.limiter,
     e.panner,
-    e.droneNoiseGain,
-    e.droneFilter,
-    e.droneGain,
-    e.padFilter,
-    e.padGain,
+    e.chirpGain, e.breeze, e.breezeGain, e.spatialGain,
     e.bellGain,
   ]) {
     try {
@@ -610,6 +557,7 @@ export function getAudioDebugState(): AudioDebugState {
 /** Reset all module state (tests only). */
 export function __resetAudioForTest(): void {
   disposeAudioEngine();
+  sessionPref = undefined;
   deps = makeDefaultDeps();
   lastBlipAt = -Infinity;
 }

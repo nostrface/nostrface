@@ -1,3 +1,4 @@
+import { SKIN_IDS } from "./skins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AUDIO_PREF_KEY,
@@ -255,18 +256,18 @@ describe("sound engine (§3.7)", () => {
     expect(getAudioDebugState().initialized).toBe(true);
   });
 
-  it("spatial loudness drives the ambient drone gain and HRTF panner position", () => {
+  it("spatial loudness drives the ambient accent gain and HRTF panner position", () => {
     const h = harness({ [AUDIO_PREF_KEY]: "1" });
     initAudioEngine(h.deps);
     updateSpatialLoudness({ x: 3, y: -1, z: 7 }, 0.9);
     const panner = h.ctx.nodes.find((n) => n.kind === "panner")!.node as FakePanner;
-    const droneGain = h.ctx.nodes.filter((n) => n.kind === "gain");
+    const gains = h.ctx.nodes.filter((n) => n.kind === "gain");
     expect(panner.panningModel).toBe("HRTF");
     expect(panner.positionX.value).toBe(3);
     expect(panner.positionY.value).toBe(-1);
     expect(panner.positionZ.value).toBe(7);
-    // one of the gains carries the drone loudness (0.9 * 0.35)
-    expect(droneGain.some((n) => Math.abs((n.node as FakeGain).gain.value - 0.315) < 1e-9)).toBe(
+    // one of the gains carries the spatial loudness (0.9 * 0.35)
+    expect(gains.some((n) => Math.abs((n.node as FakeGain).gain.value - 0.315) < 1e-9)).toBe(
       true
     );
   });
@@ -274,7 +275,7 @@ describe("sound engine (§3.7)", () => {
   it("particle blips are throttled to >= 80ms", () => {
     const h = harness({ [AUDIO_PREF_KEY]: "1" });
     initAudioEngine(h.deps);
-    const oscsBefore = h.ctx.count("oscillator"); // drone + 3 pad oscillators
+    const oscsBefore = h.ctx.count("oscillator"); // chirp and melody
     h.clock.t = 10_000;
     playParticleBlip();
     h.clock.t = 10_050; // within throttle window -> ignored
@@ -285,18 +286,19 @@ describe("sound engine (§3.7)", () => {
     expect(h.ctx.count("oscillator")).toBe(oscsBefore + 2);
   });
 
-  it("ambience activity raises pad filter cutoff and volume", () => {
+  it("returns both accent layers to silence between phrases for every skin", () => {
     const h = harness({ [AUDIO_PREF_KEY]: "1" });
     initAudioEngine(h.deps);
-    setAmbienceActivity(0);
-    const biquads = h.ctx.nodes.filter((n) => n.kind === "biquad");
-    const filter = biquads[biquads.length - 1].node as FakeFilter; // pad filter (last built)
-    expect(filter.frequency.value).toBeCloseTo(300, 3);
-    setAmbienceActivity(1);
-    expect(filter.frequency.value).toBeCloseTo(4000, 3);
-    // out-of-range input is clamped
-    setAmbienceActivity(5);
-    expect(filter.frequency.value).toBeCloseTo(4000, 3);
+    expect(h.ctx.count("oscillator")).toBe(2);
+    const gains = h.ctx.nodes.filter(n => n.kind === "gain").map(n => n.node as FakeGain);
+    for (const skin of SKIN_IDS) {
+      for (let step = 0; step < 32; step++) {
+        h.ctx.currentTime += 1;
+        setAmbienceActivity(1, skin);
+      }
+      // FakeParam remembers the last scheduled value of each envelope.
+      expect(gains.slice(1).every(g => g.gain.value === 0)).toBe(true);
+    }
   });
 
   it("switches from synth pulses back to bells without creating voices", () => {
@@ -305,18 +307,47 @@ describe("sound engine (§3.7)", () => {
     const count = h.ctx.nodes.length;
     const oscs = h.ctx.nodes.filter(n => n.kind === "oscillator");
     const bell = oscs[oscs.length - 1].node as FakeOsc;
-    setAmbienceActivity(0.5, true);
+    setAmbienceActivity(0.5, "cyber-mech-forest");
     expect(bell.type).toBe("triangle");
-    expect(bell.frequency.value).toBe(110);
+    expect(bell.frequency.value).toBe(293.66);
     h.ctx.currentTime = 0.4;
-    setAmbienceActivity(0.5, true);
-    expect(bell.frequency.value).toBe(220);
-    setAmbienceActivity(0.5, false);
+    setAmbienceActivity(0.5, "cyber-mech-forest");
+    expect(bell.frequency.value).toBe(587.33);
+    setAmbienceActivity(0.5, "pandora-night");
     expect(bell.type).toBe("sine");
     expect(h.ctx.nodes).toHaveLength(count);
   });
 
-  it("changes harmony without adding voices or replaying missed beats", () => {
+  it("plays eight distinct phrases through the same graph", () => {
+    const h = harness({ [AUDIO_PREF_KEY]: "1" });
+    initAudioEngine(h.deps);
+    const count = h.ctx.nodes.length;
+    const oscs = h.ctx.nodes.filter(n => n.kind === "oscillator");
+    const lead = oscs[oscs.length - 1].node as FakeOsc;
+    const phrases = new Set<string>();
+    for (const id of SKIN_IDS) {
+      const melody = [];
+      for (let i = 0; i < 16; i++) {
+        h.ctx.currentTime += 1;
+        setAmbienceActivity(0.5, id);
+        melody.push(lead.frequency.value);
+      }
+      expect(melody.every(pitch => pitch > 0 && Number.isFinite(pitch))).toBe(true);
+      phrases.add(melody.join(","));
+    }
+    expect(phrases.size).toBe(8);
+    expect(h.ctx.nodes).toHaveLength(count);
+  });
+
+  it("can enable and mute audio when storage writes fail", () => {
+    const h = harness();
+    h.storage.setItem = () => { throw new Error("quota"); };
+    initAudioEngine(h.deps);
+    expect(setAudioEnabled(true)).toBe(true);
+    expect(setAudioEnabled(false)).toBe(false);
+  });
+
+  it("advances melody without adding voices or replaying missed beats", () => {
     const h = harness({ [AUDIO_PREF_KEY]: "1" });
     initAudioEngine(h.deps);
     const count = h.ctx.nodes.length;

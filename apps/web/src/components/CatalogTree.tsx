@@ -40,6 +40,7 @@ import {
   X,
 } from "lucide-react";
 import type { Row } from "../lib/facets";
+import { canopyTreatment, familySpecies, type TreeSpecies } from "../lib/forestSpecies";
 import { catalogForest, type LineageRole } from "../lib/lineage";
 import { downloadCommandFor, humanSize } from "../lib/format";
 import { useTheme } from "../lib/theme";
@@ -50,7 +51,7 @@ import {
   WITHER_AGING_SECONDS,
   type ForestSwarmStats,
 } from "../lib/forestVitality";
-import { attachSceneAudio, type SceneAudioHandle } from "../lib/sceneAudio";
+import { useSceneAudio } from "../lib/useSceneAudio";
 import { SoundHudToggle } from "./SoundHudToggle";
 import { t, tCount, useLocale } from "../lib/i18n";
 import { CatalogDirectory, type CatalogDirectoryEntry } from "./CatalogDirectory";
@@ -64,6 +65,8 @@ import {
   subscribeSkinChanges,
   type ForestSkinDef,
 } from "../lib/skins";
+import { forestRoute } from "../lib/sceneTour";
+import { TourHud, useSceneTour } from "./TourHud";
 import { SkinHudSelect } from "./SkinHudSelect";
 // §3.4 weather & seasons
 import { createWeatherEngine, type WeatherEngineInput, type WeatherFrame } from "../lib/weather";
@@ -153,6 +156,7 @@ interface PlacedNode {
 }
 
 interface PlacedTree {
+  form: TreeSpecies;
   treeIdx: number;
   tree: ForestTree;
   origin: THREE.Vector3;
@@ -468,7 +472,7 @@ function makeLabelSprite(
  * Families with more descendants grow taller, thicker, deeper-branched, and fuller
  * with veined leaves; standalone models grow as delicate saplings around the outer grove.
  */
-function buildBotanicalForest(
+export function buildBotanicalForest(
   forest: Forest,
   seederMap: Map<string, number>,
   swarmStatsMap: Map<string, ForestSwarmStats>,
@@ -502,18 +506,11 @@ function buildBotanicalForest(
   const colorTmp = new THREE.Color();
   const localBottom = new THREE.Vector3(0, -0.5, 0);
 
-  const treePresets = [
-    { branchAngle: 0.52, lengthFalloff: 0.70, radiusFalloff: 0.56, branches: 3 },
-    { branchAngle: 0.44, lengthFalloff: 0.67, radiusFalloff: 0.53, branches: 3 },
-    { branchAngle: 0.62, lengthFalloff: 0.72, radiusFalloff: 0.59, branches: 4 },
-    { branchAngle: 0.56, lengthFalloff: 0.73, radiusFalloff: 0.57, branches: 3 },
-    { branchAngle: 0.49, lengthFalloff: 0.69, radiusFalloff: 0.54, branches: 3 },
-  ];
-
   const placedCircles: { x: number; z: number; r: number }[] = [];
   let maxRadius = 28;
 
   const addFoliageLeaves = (
+    species: ReturnType<typeof familySpecies>,
     branchEnd: THREE.Vector3,
     branchDir: THREE.Vector3,
     leafSize: number,
@@ -551,6 +548,13 @@ function buildBotanicalForest(
         .add(new THREE.Vector3(0, 0.22 + rand() * 0.3, 0))
         .normalize();
 
+      if (species.form === "willow") {
+        stemDir.y = -1.65;
+        stemDir.normalize();
+      } else if (species.form === "palm") {
+        stemDir.y -= 0.64;
+        stemDir.normalize();
+      }
       const leafUp = stemDir;
       const leafNormal = new THREE.Vector3(0, 1, 0).addScaledVector(
         outward,
@@ -577,14 +581,14 @@ function buildBotanicalForest(
 
       const taperFactor = 0.82 + 0.18 * (1 - level / Math.max(1, maxLevel));
       const leafScale = leafSize * (0.55 + rand() * 0.52) * taperFactor;
-      const leafPos = attachPoint.clone().sub(rotatedBottom.multiplyScalar(leafScale));
+      const leafPos = attachPoint.clone().sub(rotatedBottom.multiplyScalar(leafScale * species.length));
 
-      scaleVec.set(leafScale, leafScale, leafScale);
+      scaleVec.set(leafScale * species.width, leafScale * species.length, leafScale);
       mat4.compose(leafPos, leafQuat, scaleVec);
       leafMatrices.push(mat4.clone());
       leafTreeIds.push(treeIdx);
 
-           // Natural botanical green with subtle warm/sage variation
+      // Vary individual leaves around the family hue.
       let h = leafHue + (rand() - 0.5) * 0.05;
       let s = 0.55 + rand() * 0.16;
       let l = leafLightness + (rand() - 0.5) * 0.08;
@@ -609,7 +613,9 @@ function buildBotanicalForest(
   activeTrees.forEach((tree, treeIdx) => {
     const leafCount = tree.ids.length;
     const seedKey = tree.external || forest.nodes[tree.id].m.infoHashHex;
-    const rand = mulberry32(hash32(seedKey) ^ (treeIdx * 2654435761));
+    const rootLabel = tree.external || forest.nodes[tree.id].m.modelId;
+    const species = familySpecies(rootLabel, forest.nodes[tree.id].m.architecture);
+    const rand = mulberry32(hash32(seedKey));
 
     let totalSeeders = 0;
     for (const id of tree.ids) {
@@ -643,25 +649,22 @@ function buildBotanicalForest(
 
     const maxLevels =
       leafCount >= 10 ? 4 : leafCount >= 4 ? 3 : leafCount >= 2 ? 3 : 1;
-    const preset = treePresets[Math.floor(rand() * treePresets.length)];
-    const branchesPerNode =
-      leafCount >= 8 ? Math.max(3, preset.branches) : leafCount >= 2 ? 3 : 2;
-
-    const trunkLength = (leafCount === 1 ? 2.5 + rand() * 1.1 : 3.8 + rand() * 1.6) * treeScale;
-    const trunkRadius = (leafCount === 1 ? 0.14 + rand() * 0.05 : 0.22 + rand() * 0.08) * treeScale;
-    const estimatedHeight = trunkLength * (leafCount === 1 ? 1.65 : 2.25);
-    const canopyRadius = trunkLength * (leafCount === 1 ? 0.48 : 0.95);
-    const minClearance = leafCount === 1 ? 2.8 : canopyRadius * 1.38 + 2.4;
+    const branchesPerNode = 3;
+    const trunkLength = (leafCount === 1 ? 2.5 + rand() * 1.1 : 3.8 + rand() * 1.6) * treeScale * species.height;
+    const trunkRadius = (leafCount === 1 ? 0.14 + rand() * 0.05 : 0.22 + rand() * 0.08) * treeScale * species.girth;
+    const canopyRadius = trunkLength / species.height * (leafCount === 1 ? 0.65 : 0.95) * species.spread;
+    const minClearance = leafCount === 1 ? Math.max(2.8, canopyRadius + 1) : canopyRadius * 1.38 + 2.4;
 
        // Non-overlapping Fibonacci meadow clearing: ancient giant trees near center, saplings outward
     let gx = 0;
     let gz = 0;
+    const placementJitter = (rand() - 0.5) * 0.4;
     if (treeIdx > 0) {
       let spiralR =
         leafCount > 1
           ? 6.0 + Math.sqrt(treeIdx) * 6.4
           : Math.max(34, Math.sqrt(treeIdx) * 4.2);
-      const baseTheta = treeIdx * GOLDEN_ANGLE + (rand() - 0.5) * 0.4;
+      const baseTheta = treeIdx * GOLDEN_ANGLE + placementJitter;
       for (let attempt = 0; attempt < 26; attempt++) {
         const theta = baseTheta + attempt * 0.44;
         const candX = Math.cos(theta) * spiralR;
@@ -694,8 +697,7 @@ function buildBotanicalForest(
 
     const origin = new THREE.Vector3(gx, 0, gz);
     const treeRotation = rand() * Math.PI * 2;
-       // Healthy emerald/forest hues; strongly seeded trees lean richer emerald
-    const leafHue = 0.26 + rand() * 0.1 + (totalSeeders > 0 ? 0.025 : 0);
+    const leafHue = species.hue + (rand() - 0.5) * 0.034;
     const leafLightness = 0.36 + rand() * 0.14;
 
     const dir0 = new THREE.Vector3((rand() - 0.5) * 0.1, 1, (rand() - 0.5) * 0.1).normalize();
@@ -718,7 +720,7 @@ function buildBotanicalForest(
       if (end.y > maxY) maxY = end.y;
 
       quat.setFromUnitVectors(up, direction);
-      const topRadius = radius * preset.radiusFalloff;
+      const topRadius = radius * 0.58;
       const avgRadius = (radius + topRadius) * 0.5;
       scaleVec.set(avgRadius, length, avgRadius);
       mat4.compose(mid, quat, scaleVec);
@@ -737,6 +739,7 @@ function buildBotanicalForest(
               : 7 + Math.floor(rand() * 3);
         const leafSize = (leafCount === 1 ? 0.9 : 1.04) * Math.min(1.5, Math.max(0.68, treeScale));
         addFoliageLeaves(
+          species,
           end,
           direction,
           leafSize,
@@ -755,12 +758,12 @@ function buildBotanicalForest(
       if (level < maxLevels) {
         const numChildren =
           level === 0
-            ? branchesPerNode + (leafCount >= 3 ? Math.floor(rand() * 2) : 0)
+            ? (species.form === "cedar" || species.form === "palm" ? 7 : branchesPerNode + 1)
             : Math.max(2, branchesPerNode - Math.floor(level * 0.35));
 
         for (let i = 0; i < numChildren; i++) {
           const twistAngle = (i / numChildren) * Math.PI * 2 + rand() * 0.55 + treeRotation;
-          const bendAngle = preset.branchAngle + (rand() - 0.5) * 0.42;
+          const bendAngle = species.angle * (level === 0 ? 1 : 0.62) + (rand() - 0.5) * 0.26;
 
           const perp = new THREE.Vector3(1, 0, 0);
           if (Math.abs(direction.y) < 0.9) {
@@ -774,16 +777,31 @@ function buildBotanicalForest(
             .applyAxisAngle(perp, bendAngle)
             .applyAxisAngle(direction, twistAngle)
             .normalize();
-                   // Keep limbs gently aspiring upward so canopies never droop into the ground
-          if (childDir.y < 0.12) {
-            childDir.y = 0.18 + rand() * 0.25;
-            childDir.normalize();
+          const tier = i / Math.max(1, numChildren - 1);
+          let startT = level === 0 ? 0.52 + rand() * 0.44 : 0.45 + rand() * 0.48;
+          let lengthFactor = species.falloff;
+          if (species.form === "cedar" || species.form === "poplar") {
+            if (level === 0) {
+              startT = 0.28 + tier * 0.7;
+              lengthFactor *= species.form === "cedar" ? 0.72 - tier * 0.5 : 0.76;
+            }
+            childDir.y = species.form === "cedar" ? 0.28 : 1.35;
+          } else if (species.form === "acacia") {
+            if (level === 0) startT = 0.86 + rand() * 0.12;
+            childDir.y = level === 0 ? 0.38 : 0.06 + rand() * 0.12;
+          } else if (species.form === "willow") {
+            if (level === 0) startT = 0.77 + rand() * 0.22;
+            childDir.y = level === 0 ? 0.48 : -0.34 * level;
+          } else if (species.form === "palm") {
+            if (level === 0) startT = 0.98;
+            childDir.y = level === 0 ? 0.08 + tier * 0.65 : -0.38;
+          } else {
+            childDir.y = Math.max(0.17, childDir.y);
           }
-
-          const startT = level === 0 ? 0.58 + rand() * 0.38 : 0.45 + rand() * 0.48;
+          childDir.normalize();
           const childStart = start.clone().lerp(end, startT);
-          const childLength = length * preset.lengthFalloff * (0.82 + rand() * 0.34);
-          const childRadius = radius * preset.radiusFalloff;
+          const childLength = length * lengthFactor * (0.86 + rand() * 0.28);
+          const childRadius = radius * 0.58;
 
           growBranch(childStart, childDir, childLength, childRadius, level + 1);
         }
@@ -803,7 +821,6 @@ function buildBotanicalForest(
     }
 
        // Place interactive lineage blossoms (archive nodes) onto real branch tips of this tree!
-    const rootLabel = tree.external || forest.nodes[tree.id].m.modelId;
     const rootId = tree.external ? -1 - treeIdx : tree.id;
     const rootRole: LineageRole | "external" = tree.external
       ? "external"
@@ -852,10 +869,11 @@ function buildBotanicalForest(
     }
 
     placedTrees.push({
+      form: species.form,
       treeIdx,
       tree,
       origin,
-      height: Math.max(estimatedHeight, maxY),
+      height: maxY,
       trunkRadius,
       canopyRadius,
       leafCount,
@@ -1299,6 +1317,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       : true,
   );
   const [tourActive, setTourActive] = useState(false);
+  const { tour, caption, setCaption } = useSceneTour();
   const [zenMode, setZenMode] = useState(false);
   const [grovesOpen, setGrovesOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
@@ -1419,7 +1438,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     ? new Set(matchedTrees.map((t) => t.treeIdx))
     : null;
   // §3.7 scene-audio handle (attached in the scene effect; null when unmounted)
-  const sceneAudioRef = useRef<SceneAudioHandle | null>(null);
+  const sceneAudioRef = useSceneAudio(webglOk);
 
   // §3.6/§3.12 forest skin: resolved per lighting scheme; the HUD picker
   // persists the choice under openweights:sceneSkin and the scene effect
@@ -1628,27 +1647,22 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     identityFxRef.current?.setMine(mineRef.current);
   }, [viewerPubkeyRef.current, mineRef.current]);
 
- // Autopilot Cinematic Tour across top ancient trees
   useEffect(() => {
-    if (!tourActive || data.trees.length === 0) return;
-    const pool = data.trees.slice(0, Math.min(20, data.trees.length));
-    let idx = Math.max(
-      0,
-      selectedTree ? pool.findIndex((t) => t.treeIdx === selectedTree.treeIdx) : 0,
-    );
-    flyToTree(pool[idx]);
-    const id = window.setInterval(() => {
-      idx = (idx + 1) % pool.length;
-      flyToTree(pool[idx]);
-    }, 6200);
-    return () => window.clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tourActive, data.trees]);
+    if (!tourActive) {
+      tour.active = false;
+      return;
+    }
+    flyTargetRef.current = flyCamPosRef.current = null;
+    setSelectedHash(null);
+    setHovered(null);
+    tour.restart();
+  }, [tour, tourActive]);
 
-  // Global keyboard shortcuts
+  useEffect(() => { tour.reframe(); }, [tour, skinId]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (race.active()) return;
+      if (race.active() || e.metaKey || e.ctrlKey || e.altKey) return;
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) {
         return;
@@ -1676,11 +1690,6 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
   useEffect(() => {
     if (!webglOk || !containerRef.current || data.trees.length === 0) return;
     const container = containerRef.current;
-    // §3.7 scene audio: distance × health-driven drone/ambience (silent by
-    // default; all calls are engine no-ops until the user opts in via the
-    // HUD toggle). The engine is a singleton, so remounts never stack voices.
-    const sceneAudio = attachSceneAudio();
-    sceneAudioRef.current = sceneAudio;
     const forestTotalSeeders = data.trees.reduce((acc, t) => acc + t.totalSeeders, 0);
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
@@ -1755,7 +1764,9 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // The sun and depth meshes are static between skin changes.
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = daylight ? 1.35 : 1.08;
     container.innerHTML = "";
@@ -2179,7 +2190,8 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
           float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.12;
           float sss = pow(max(dot(-N, L), 0.0), 2.0) * 0.38;
 
-          vec3 baseColor = vColor * texColor.rgb * (0.92 + vRandom * 0.16);
+          float leafDetail = dot(texColor.rgb, vec3(0.25, 0.6, 0.15));
+          vec3 baseColor = vColor * leafDetail * (1.12 + vRandom * 0.16);
           float ao = exp(-vWorldPosition.y * 0.09);
           baseColor *= 0.84 + 0.16 * ao;
 
@@ -2194,13 +2206,13 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
 
                    // §3.1 bioluminescence: night glow scales monotonically with health
           float glowScale = 0.5 + vBloom * 1.6;
-          vec3 fresnelTint = mix(vec3(0.7, 0.85, 0.65), vec3(0.28, 0.92, 1.05) * 2.2 * glowScale, nightGlow);
+          vec3 fresnelTint = mix(vec3(0.7, 0.85, 0.65), mix(vec3(0.28, 0.92, 1.05), vColor, 0.75) * 2.2 * glowScale, nightGlow);
           vec3 litColor = baseColor * (ambientLight + sunColor * (diffuse + sss)) + fresnel * fresnelTint;
           if (surfaceKind > 0.5) {
             float tip = max(texColor.r, texColor.g);
             float glow = (0.45 + 0.55 * vBloom) * (1.0 - vWither * 0.6);
-            litColor = texColor.rgb * (0.55 + diffuse + 0.2 * vRandom)
-                     + emission * glow * (tip * tip + fresnel);
+            litColor = mix(texColor.rgb, vColor * tip, 0.72) * (0.55 + diffuse + 0.2 * vRandom)
+                     + mix(emission, vColor, 0.46) * glow * (tip * tip + fresnel);
           }
           float fogFactor = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth);
           gl_FragColor = vec4(mix(litColor, fogColor, clamp(fogFactor, 0.0, 1.0)), 1.0);
@@ -2221,10 +2233,32 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     );
     leafMesh.customDepthMaterial = leafDepthMat;
     leafMesh.castShadow = true;
-    for (let i = 0; i < data.leafMatrices.length; i++) {
-      leafMesh.setMatrixAt(i, data.leafMatrices[i]);
-    }
-    leafMesh.instanceMatrix.needsUpdate = true;
+    // Always derive from the original matrices so changing skins never compounds scale.
+    const styleLeaves = (skin: ForestSkinDef) => {
+      const styles = data.trees.map(({ form }) => {
+        const treatment = canopyTreatment(form, skin.id);
+        if (!treatment) return null;
+        const [hex, width, length] = treatment;
+        // Anchor the leaf base at local y = -0.5, including in the shadow pass.
+        const transform = new THREE.Matrix4().makeScale(width, length, 1)
+          .setPosition(0, (length - 1) / 2, 0);
+        return { color: new THREE.Color(hex), transform };
+      });
+      const colors = leafGeo.getAttribute("instanceColorAttr");
+      const matrix = new THREE.Matrix4();
+      const color = new THREE.Color();
+      data.leafMatrices.forEach((base, i) => {
+        const style = styles[data.leafTreeIds[i]];
+        color.fromArray(data.leafColors, 3*i);
+        if (style) color.lerp(style.color, 0.86).multiplyScalar(0.82 + data.leafRandoms[i]*0.32);
+        colors.setXYZ(i, color.r, color.g, color.b);
+        leafMesh.setMatrixAt(i, style ? matrix.multiplyMatrices(base, style.transform) : base);
+      });
+      colors.needsUpdate = true;
+      leafMesh.instanceMatrix.needsUpdate = true;
+      leafMesh.boundingSphere = null;
+      renderer.shadowMap.needsUpdate = true;
+    };
     scene.add(leafMesh);
     disposables.push(leafGeo, leafMat, leafDepthMat);
 
@@ -2315,6 +2349,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     // forceContextLoss, no WebGL effect rebuild on skin change.
     const applyForestSkin = (skin: ForestSkinDef) => {
       currentSkin = skin;
+      styleLeaves(skin);
       const spec = skin.texture;
       let canopy = canopyTextures.get(spec.kind);
       if (!canopy) {
@@ -3022,6 +3057,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     }
 
     applyForestSkin(forestSkin);
+    const route = forestRoute(data.trees, cableLinks, () => currentSkin.id);
 
     // §3.11 replay: apply historical snapshots to blossom instances without
     // rebuilding the scene (adapter views translate setScalar/setHex back
@@ -3241,6 +3277,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
           }
         }
 
+        tour.frame(dt, camera.position, controls.target, route, setCaption);
         controls.update();
       }
       const handoff = nextRaceControls(raceHandoffRef.current, racing, forestDragLocked);
@@ -3283,12 +3320,12 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       // flow. No-op overhead while muted.
       const audioSrc = computeForestAudioSource(camera.position, data.trees, selT);
       if (audioSrc) {
-        sceneAudio.updateFrame({
+        sceneAudioRef.current?.updateFrame({
           sourcePosition: audioSrc.sourcePosition,
           distance: audioSrc.distance,
           seeders: audioSrc.seeders,
           totalSeeders: forestTotalSeeders,
-          cyber,
+          skin: currentSkin.id,
         });
       }
 
@@ -3313,8 +3350,6 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
       for (const d of focusedLabelDisposables) d.dispose();
-      sceneAudioRef.current = null;
-      sceneAudio.dispose();
            // §3.4/§3.9/§3.3/§3.2 module FX release (no leaks on scene teardown)
       rescueFxRef.current = null;
       identityFxRef.current = null;
@@ -3395,10 +3430,11 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       {/* Full-bleed WebGL Procedural Botanical Forest */}
       <div ref={containerRef} className="absolute inset-0 touch-none" style={{ pointerEvents: raceActive ? "none" : "auto" }} />
 
-      {(!zenMode || raceActive) && (
+      {tourActive && !zenMode && <TourHud scene="forest" daylight={daylight} caption={caption} tour={tour} stop={() => setTourActive(false)} />}
+      {(!zenMode || raceActive) && !tourActive && (
         <RaceHud controller={race} canopies={raceCanopies} onActive={setRaceActive} />
       )}
-      <div hidden={raceActive}>
+      <div hidden={raceActive || tourActive}>
       {/* Zen Mode Floating Exit Pill */}
       {zenMode && (
         <button
@@ -3413,7 +3449,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
 
       {/* Floating Top Forest Controls HUD */}
       {!zenMode && (
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex flex-wrap items-center justify-between gap-2 p-3">
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-40 flex flex-wrap items-center justify-between gap-2 p-3">
           <div
             title={centerName ? t("catalog.center", { name: centerName }) : undefined}
             className={`pointer-events-auto inline-flex max-w-full items-center gap-2 rounded border backdrop-blur-md px-2 py-1 font-mono text-[11px] tabular-nums ${hudBg}`}
@@ -3455,7 +3491,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
             </span>
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-1.5">
+          <div className="pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
             <form
               className="relative"
               onSubmit={(e) => {
