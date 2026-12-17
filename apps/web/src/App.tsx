@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect } from "react";
 import { Link, Route, Routes, useLocation } from "react-router-dom";
 import TopNavBar from "./components/TopNavBar";
 import CommandPalette from "./components/CommandPalette";
+import PublicChatWidget from "./components/PublicChatWidget";
 import NostrFaceLogo from "./components/NostrFaceLogo";
 import Home from "./pages/Home";
 import Discover from "./pages/Discover";
@@ -112,6 +113,7 @@ export default function App() {
           />
         </Routes>
       </div>
+      <PublicChatWidget isFullBleed={isFullBleed} />
       {!isFullBleed && (
       <footer className="border-t border-edge bg-panel/80 mt-12">
         <div className="mx-auto max-w-[1440px] px-4 sm:px-6 py-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4 font-mono text-[11px] text-ink-faint">

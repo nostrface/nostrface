@@ -24,6 +24,7 @@ import {
 } from "./i18n-locales";
 import { account } from "./i18n/slices/account";
 import { catalog } from "./i18n/slices/catalog";
+import { chat } from "./i18n/slices/chat";
 import { detail } from "./i18n/slices/detail";
 import { guide } from "./i18n/slices/guide";
 import { home } from "./i18n/slices/home";
@@ -44,6 +45,7 @@ const UA_LANG = /\b(?:lang|locale|language)[/:=]([a-z]{2})(?:[-_][a-z]{2,4})?\b/
 export const messageSlices: { name: string; slice: MessageSlice }[] = [
   { name: "hud", slice: hud },
   { name: "shell", slice: shell },
+  { name: "chat", slice: chat },
   { name: "home", slice: home },
   { name: "catalog", slice: catalog },
   { name: "detail", slice: detail },

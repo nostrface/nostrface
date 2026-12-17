@@ -5,7 +5,7 @@
  */
 import { useEffect, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
-import { Menu, Moon, Search as SearchIcon, Settings as SettingsIcon, Sun, X } from "lucide-react";
+import { Menu, MessageSquare, Moon, Search as SearchIcon, Settings as SettingsIcon, Sun, X } from "lucide-react";
 import { isImportedLocalKey, isNip07Available, loadOrCreateLocalKey } from "@nostrface/core";
 import { loadRelays, probeRelay, RELAYS_CHANGED_EVENT } from "../lib/store";
 import { getSocialRelation, setSocialGraphViewer, useSocialGraph } from "../lib/socialGraph";
@@ -13,6 +13,7 @@ import { useProfile } from "../lib/profiles";
 import { coolName } from "../lib/coolName";
 import { toNpub } from "../lib/format";
 import { useTheme } from "../lib/theme";
+import { togglePublicChat, usePublicChatUiState } from "../lib/publicChat";
 import { StatusDot } from "./ui";
 import NostrFaceLogo from "./NostrFaceLogo";
 import UserAvatar from "./UserAvatar";
@@ -42,6 +43,7 @@ export default function TopNavBar() {
   });
   const [mobileOpen, setMobileOpen] = useState(false);
   const { resolved, toggleQuick } = useTheme();
+  const chatUi = usePublicChatUiState();
   const location = useLocation();
   const sg = useSocialGraph();
   const myProfile = useProfile(identity);
@@ -192,6 +194,30 @@ export default function TopNavBar() {
             </kbd>
           </button>
 
+          <button
+            type="button"
+            onClick={togglePublicChat}
+            aria-expanded={chatUi.isOpen}
+            aria-label={chatUi.isOpen ? t("chat.nav.closeAria") : t("chat.nav.openAria")}
+            title={chatUi.isOpen ? t("chat.nav.closeAria") : t("chat.nav.openAria")}
+            className={`relative inline-flex items-center gap-1.5 rounded border px-2 py-1.5 font-mono text-[11px] transition-colors cursor-pointer ${
+              chatUi.isOpen
+                ? "border-primary bg-primary-tint text-primary"
+                : "border-edge bg-panel-subtle text-ink-dim hover:border-primary/60 hover:text-ink"
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+            <span className="hidden xl:inline">{t("chat.nav.button")}</span>
+            {!chatUi.isOpen && chatUi.unreadCount > 0 && (
+              <span
+                className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-primary px-1 py-0.5 text-[9px] font-bold leading-none text-on-primary"
+                aria-label={t("chat.nav.unreadAria", { count: chatUi.unreadCount })}
+              >
+                {chatUi.unreadCount > 99 ? "99+" : chatUi.unreadCount}
+              </span>
+            )}
+          </button>
+
           <Link
             to="/settings#relays"
             className="hidden lg:inline-flex items-center gap-2 rounded border border-edge bg-panel-subtle px-2.5 py-1.5 font-mono text-[11px] text-ink-dim hover:border-edge-strong hover:text-ink transition-colors"
@@ -308,6 +334,28 @@ export default function TopNavBar() {
               {t(item.labelKey)}
             </NavLink>
           ))}
+          <button
+            type="button"
+            onClick={() => {
+              setMobileOpen(false);
+              togglePublicChat();
+            }}
+            className={`flex w-full items-center justify-between rounded px-3 py-2 font-mono text-xs font-semibold uppercase tracking-wider cursor-pointer ${
+              chatUi.isOpen
+                ? "bg-primary-tint text-primary border border-primary/40"
+                : "text-ink-dim hover:bg-panel-elevated hover:text-ink"
+            }`}
+          >
+            <span className="inline-flex items-center gap-2">
+              <MessageSquare className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+              <span>{t("chat.nav.button")}</span>
+            </span>
+            {chatUi.unreadCount > 0 && (
+              <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-bold text-on-primary">
+                {chatUi.unreadCount > 99 ? "99+" : chatUi.unreadCount}
+              </span>
+            )}
+          </button>
           <Link
             to="/settings#relays"
             className="flex items-center gap-2 rounded px-3 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-ink-dim hover:bg-panel-elevated hover:text-ink"

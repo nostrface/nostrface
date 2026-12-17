@@ -174,6 +174,9 @@ const ALLOWED_STORED_KINDS = new Set<number>([
   1, // NIP-01 notes / release posts
   3, // NIP-02 follow list / Web of Trust (replaceable)
   5, // NIP-09 deletion
+  40, // NIP-28 public chat channel creation
+  41, // NIP-28 public chat channel metadata (replaceable per channel)
+  42, // NIP-28 public chat channel message
   1984, // NIP-56 reports
   2003, // NIP-35 open-weight model/dataset manifest
   2004, // model comments
@@ -248,14 +251,61 @@ function isValidOapRelayEvent(event: Event): boolean {
   return false;
 }
 
+const MAX_NIP28_META_CHARS = 8192;
+const MAX_NIP28_MSG_CHARS = 2000;
+
+function extractNip28RootChannelId(event: Event): string | null {
+  const rootMarked = event.tags.find(
+    (t) => t[0] === "e" && typeof t[1] === "string" && HEX64_TAG_RE.test(t[1]) && t[3] === "root",
+  )?.[1];
+  if (rootMarked) return rootMarked.toLowerCase();
+  const firstE = event.tags.find(
+    (t) => t[0] === "e" && typeof t[1] === "string" && HEX64_TAG_RE.test(t[1]),
+  )?.[1];
+  return firstE ? firstE.toLowerCase() : null;
+}
+
+/** Structural validator for NIP-28 public chat events (kinds 40, 41, 42). */
+function isValidNip28ChatEvent(event: Event): boolean {
+  if (typeof event.content !== "string") return false;
+  if (event.kind === 40) {
+    if (event.content.length > MAX_NIP28_META_CHARS) return false;
+    try {
+      return isPlainObject(JSON.parse(event.content));
+    } catch {
+      return false;
+    }
+  }
+  if (event.kind === 41) {
+    if (event.content.length > MAX_NIP28_META_CHARS) return false;
+    if (!extractNip28RootChannelId(event)) return false;
+    try {
+      return isPlainObject(JSON.parse(event.content));
+    } catch {
+      return false;
+    }
+  }
+  if (event.kind === 42) {
+    if (!extractNip28RootChannelId(event)) return false;
+    const trimmed = event.content.trim();
+    return trimmed.length > 0 && event.content.length <= MAX_NIP28_MSG_CHARS;
+  }
+  return false;
+}
+
 /** Deduplication key for replaceable/singleton-per-key events:
  * - kind:2003 -> keep newest per (pubkey, infohash) (preserves revisions & multi-publisher co-signers)
  * - kind:3420 / kind:13420 -> keep newest per (kind, pubkey, object-digest x) (append-only across distinct OAP objects)
+ * - kind:41 -> keep newest per (pubkey, channel root e-tag) per NIP-28
  * - kind:2005 tracker-scrape -> keep newest per (pubkey, infohash)
  * - NIP-01 replaceable (0, 3, 10000..19999) -> keep newest per (kind, pubkey)
  * - NIP-01 addressable (30000..39999) -> keep newest per (kind, pubkey, d-tag)
  */
 function replacementKey(event: Event): string | null {
+  if (event.kind === 41) {
+    const rootE = extractNip28RootChannelId(event);
+    return rootE ? `nip28:41:${event.pubkey}:${rootE}` : null;
+  }
   if (event.kind === 2003) {
     const x = event.tags.find((t) => t[0] === "x")?.[1]?.toLowerCase();
     return x ? `2003:${event.pubkey}:${x}` : null;
@@ -510,6 +560,9 @@ export async function startRelay(
           ) {
             continue;
           }
+          if ((e.kind === 40 || e.kind === 41 || e.kind === 42) && !isValidNip28ChatEvent(e)) {
+            continue;
+          }
           if (verifyOnLoad && !verifyEvent(e)) continue;
           seenIds.add(e.id);
           cleaned.push(e);
@@ -715,7 +768,7 @@ export async function startRelay(
           name: "NostrFace Relay",
           description:
             "Uncensorable open-weight AI model & dataset relay (NIP-35 kind 2003 + swarm telemetry)",
-          supported_nips: [1, 9, 11, 35, 56],
+          supported_nips: [1, 9, 11, 28, 35, 56],
           software: "https://github.com/nostrface/nostrface",
           version: "0.3.0",
         }),
@@ -788,6 +841,12 @@ export async function startRelay(
       !isValidOapRelayEvent(event)
     ) {
       return { ok: false, reason: "invalid: malformed OAP event" };
+    }
+    if (
+      (event.kind === 40 || event.kind === 41 || event.kind === 42) &&
+      !isValidNip28ChatEvent(event)
+    ) {
+      return { ok: false, reason: "invalid: malformed NIP-28 chat event" };
     }
     // Deduplicate by event.id so replaying the same event cannot evict stored models.
     if (stored.some((e) => e.id === event.id)) {
