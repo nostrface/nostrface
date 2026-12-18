@@ -278,6 +278,8 @@ describe("cross-seed", () => {
       stopResolve = r;
     });
 
+    let markReady!: () => void;
+    const ready = new Promise<void>((resolve) => { markReady = resolve; });
     const chunks: string[] = [];
     const runPromise = runCrossSeed(
       {
@@ -285,6 +287,7 @@ describe("cross-seed", () => {
         stagingDir: path.join(tmp, "staging-watch"),
         relays: [relay.url],
         watchIntervalMs: 120,
+        onRescanReady: markReady,
         engineFactory: factory,
         seedStop,
       },
@@ -296,17 +299,19 @@ describe("cross-seed", () => {
       },
     );
 
-    // Wait briefly so initial scan starts seeding Watch-1, then drop Watch-2 into nasDir
-    await new Promise((r) => setTimeout(r, 80));
-    expect(seededDirs).toHaveLength(1);
-    await writeFile(path.join(nasDir, "second.gguf"), body2, "utf8");
-
-    // Failsafe timeout so the test never hangs
-    const failTimer = setTimeout(() => stopResolve(), 4000);
-    const rc = await runPromise;
-    clearTimeout(failTimer);
-
-    expect(rc).toBe(0);
+    // Synchronize with the actual watcher. A fixed sleep races the initial
+    // relay query and can leave seeding active during test teardown.
+    const failTimer = setTimeout(stopResolve, 4000);
+    try {
+      await Promise.race([ready, runPromise]);
+      expect(seededDirs).toHaveLength(1);
+      await writeFile(path.join(nasDir, "second.gguf"), body2, "utf8");
+      expect(await runPromise).toBe(0);
+    } finally {
+      clearTimeout(failTimer);
+      stopResolve();
+      await runPromise;
+    }
     expect(seededDirs).toHaveLength(2);
     expect(chunks.join("")).toContain("watch-adopted");
   });

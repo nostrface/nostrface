@@ -350,6 +350,15 @@ function notifySummaryCache(): void {
   });
 }
 
+export function modelLookupTag(key: string) {
+  return isValidOapContentId(key) ? "i" : "x";
+}
+
+export function matchesModelKey(model: ParsedModelEvent, key: string) {
+  return Boolean(model.event.sig) && (model.infoHashHex.toLowerCase() === key ||
+    model.infoHashV2?.toLowerCase() === key || model.oapContentId === key);
+}
+
 export function getCachedModel(infoHashHex: string): ParsedModelEvent | undefined {
   return cache.get(infoHashHex.toLowerCase());
 }
@@ -358,6 +367,7 @@ function storeFullModel(p: ParsedModelEvent): void {
   const hash = p.infoHashHex.toLowerCase();
   const prev = summaryCache.get(hash);
   cache.set(hash, p);
+  if (p.oapContentId && p.event.sig) cache.set(p.oapContentId, p);
   if (p.infoHashV2) cache.set(p.infoHashV2.toLowerCase(), p);
   summaryCache.set(hash, p);
   if (!prev || prev.event.id !== p.event.id || !prev.event.sig) {
@@ -539,7 +549,7 @@ export function useCatalogIndex(): CatalogIndex {
  * current core parser, so new fields always exist and cached events are
  * re-verified (a tampered localStorage entry fails the signature check).
  */
-const FEED_CACHE_VERSION = "v3";
+const FEED_CACHE_VERSION = "v4";
 
 /** Initial REQ `limit`; older events are fetched with an `until` cursor. */
 export const FEED_PAGE_LIMIT = 2500;
@@ -561,6 +571,29 @@ function feedPageLimit(): number {
     /* no storage */
   }
   return FEED_PAGE_LIMIT;
+}
+
+// NIP-01 until is inclusive. Grow a saturated second instead of skipping
+// it. Take the newest page across relays so a slower catalog cannot move
+// the cursor past unseen events on a busier relay.
+export async function queryModelPage(
+  pool: Pick<RelayPool, "query">,
+  filter: Record<string, unknown>,
+  until: number | null,
+  count: number,
+  seen: ReadonlySet<string>,
+) {
+  const cap = 5000;
+  let limit = Math.min(cap, Math.max(2, count));
+  for (;;) {
+    const page = await pool.query({ ...filter, ...(until === null ? {} : { until }), limit });
+    page.sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id));
+    const events = page.slice(0, limit).filter(e => !seen.has(e.id)).slice(0, count);
+    const exhausted = page.length < limit && page.filter(e => !seen.has(e.id)).length <= count;
+    if (events.length || exhausted) return { events, exhausted };
+    if (limit === cap) throw new Error("Relay page saturated at " + until + ". Catalog incomplete.");
+    limit = Math.min(cap, limit * 2);
+  }
 }
 
 function parseAll(events: Event[]): ParsedModelEvent[] {
@@ -824,7 +857,7 @@ export function useModelFeed(
       edgeReady = fetchEdgeModel(targetKey, relays).then((single) => {
         if (cancelled || !single?.model) return;
         const parsed = parseModelEvent(single.model);
-        if (!parsed) return;
+        if (!parsed || !matchesModelKey(parsed, targetKey)) return;
         storeFullModel(parsed);
         commit([single.model], true);
         hasSnapshot = true;
@@ -949,24 +982,15 @@ export function useModelFeed(
         try {
           while (!cancelled && collected.length < limit) {
             const pageLimit = Math.min(WS_SAFE_MODEL_PAGE_LIMIT, limit - collected.length);
-            const pageFilter: Record<string, unknown> =
-              cursor !== null
-                ? { ...baseFilter(), until: cursor, limit: pageLimit }
-                : { ...baseFilter(), limit: pageLimit };
-            const page = await pool.query(pageFilter);
+            const { events: page, exhausted: done } = await queryModelPage(
+              pool, baseFilter(), cursor, pageLimit, seenIds,
+            );
             if (cancelled) return;
-
-            if (page.length === 0) {
-              exhausted = true;
-              break;
-            }
-
-            let oldestOnPage = Infinity;
+            exhausted = done;
+            if (!page.length) break;
+            cursor = page[page.length - 1].created_at;
             const freshBatch: Event[] = [];
             for (const ev of page) {
-              if (typeof ev.created_at === "number" && ev.created_at < oldestOnPage) {
-                oldestOnPage = ev.created_at;
-              }
               if (!seenIds.has(ev.id)) {
                 seenIds.add(ev.id);
                 freshBatch.push(ev);
@@ -983,21 +1007,14 @@ export function useModelFeed(
               pageIndex += 1;
             }
 
-            if (page.length < pageLimit || !Number.isFinite(oldestOnPage)) {
-              exhausted = true;
-              break;
-            }
-
-            if (freshBatch.length === 0) {
-              if (oldestOnPage <= 0) {
-                exhausted = true;
-                break;
-              }
-              cursor = oldestOnPage - 1;
-            } else {
-              cursor = oldestOnPage;
-            }
+            if (exhausted) break;
           }
+        } catch (err) {
+          if (!cancelled) {
+            setError(String(err));
+            setStatus("degraded");
+          }
+          return;
         } finally {
           pool.close();
         }
@@ -1052,15 +1069,17 @@ export function useModelFeed(
         setHasMore(false);
         return 0;
       }
-      // `until` is inclusive, so events sharing the oldest timestamp come back
-      // again; they are de-duplicated by id in parseAll.
-      const events = await pool.query({ ...baseFilter(), until: oldest, limit: stepLimit });
-      const known = new Set(raw.map((e) => e.id));
-      const fresh = events.filter((e) => !known.has(e.id));
-      if (fresh.length === 0 || events.length < stepLimit) setHasMore(false);
+      const { events: fresh, exhausted } = await queryModelPage(
+        pool, baseFilter(), oldest, stepLimit, new Set(raw.map(e => e.id)),
+      );
+      setHasMore(!exhausted);
       const before = raw.length;
       const merged = commit([...raw, ...fresh]);
       return merged.length - before;
+    } catch (err) {
+      setError(String(err));
+      setStatus("degraded");
+      return 0;
     } finally {
       pool.close();
       setLoadingOlder(false);
@@ -1664,7 +1683,7 @@ export function useModelPublishers(
 
         const queries: Promise<Event[]>[] = [];
         if (hash) {
-          queries.push(pool.query({ kinds: [2003], "#x": [hash], limit: 25 }).catch(() => []));
+          queries.push(pool.query({ kinds: [2003], ["#" + modelLookupTag(hash)]: [hash], limit: 25 }).catch(() => []));
         }
         if (id) {
           queries.push(pool.query({ kinds: [2003], "#d": [id], limit: 25 }).catch(() => []));

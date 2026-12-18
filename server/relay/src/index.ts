@@ -56,7 +56,26 @@ import {
   type ModelScrapeReport,
 } from "./scrape.js";
 
-const MAX_STORED = 20_000;
+// Independent budgets keep chat, health updates and native OAP copies from
+// displacing kind-2003 archives. Preserve the original 20k archive capacity.
+const retentionLimits = { archive: 20_000, catalog: 20_000, location: 20_000, chat: 2_000, other: 20_000 };
+function retentionGroup(kind: number): keyof typeof retentionLimits {
+  if (kind === 2003) return "archive";
+  if (kind === OAP_MANIFEST_EVENT_KIND || kind === OAP_LEGACY_MANIFEST_EVENT_KIND) return "catalog";
+  if (kind === OAP_LOCATION_EVENT_KIND) return "location";
+  if (kind === 40 || kind === 41 || kind === 42) return "chat";
+  return "other";
+}
+
+function trimHistory(events: Event[], limits: typeof retentionLimits): Event[] {
+  const remaining = { ...limits };
+  const kept: Event[] = [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (remaining[retentionGroup(e.kind)]-- > 0) kept.push(e);
+  }
+  return kept.reverse();
+}
 /** Reject oversized frames (ws default is ~100 MB). */
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
 /** Reject single serialized events above 512 KiB (plenty for 4,000-file models). */
@@ -152,6 +171,8 @@ export interface ScrapeCycleResult {
 }
 
 export interface RelayOptions {
+  /** Maximum retained NIP-28 events, independent of archive capacity. */
+  chatLimit?: number;
   /** JSON file for durable storage of all accepted events */
   dataPath?: string;
   /** in-process tracker scraper publishing kind-2005 events to this relay */
@@ -517,6 +538,8 @@ export async function startRelay(
   host = "127.0.0.1",
   options: RelayOptions = {},
 ): Promise<RelayHandle> {
+  const limits = { ...retentionLimits, chat: options.chatLimit ?? retentionLimits.chat };
+  if (!Number.isSafeInteger(limits.chat) || limits.chat < 1) throw new Error("Invalid chat limit");
   let stored: Event[] = [];
   let loadedCompacted = false;
   // load persisted events at startup (events were already signature-verified at ingest;
@@ -567,7 +590,7 @@ export async function startRelay(
           seenIds.add(e.id);
           cleaned.push(e);
         }
-        stored = compactStoredEvents(cleaned);
+        stored = trimHistory(compactStoredEvents(cleaned), limits);
         if (stored.length < raw.length) loadedCompacted = true;
       }
     } catch {
@@ -675,8 +698,8 @@ export async function startRelay(
     if (!cachedOrdered) {
       cachedOrdered = [...stored].sort((a, b) => {
         if (trustedHealthPubkeys.size > 0) {
-          const aTrusted = trustedHealthPubkeys.has(a.pubkey) ? 1 : 0;
-          const bTrusted = trustedHealthPubkeys.has(b.pubkey) ? 1 : 0;
+          const aTrusted = a.kind === 2005 && trustedHealthPubkeys.has(a.pubkey) ? 1 : 0;
+          const bTrusted = b.kind === 2005 && trustedHealthPubkeys.has(b.pubkey) ? 1 : 0;
           if (aTrusted !== bTrusted) return bTrusted - aTrusted;
         }
         return b.created_at - a.created_at;
@@ -787,6 +810,7 @@ export async function startRelay(
   // connection -> subId -> filters
   const subs = new Map<WebSocket, Map<string, Record<string, any>[]>>();
   // connection -> subId -> generation counter (cancels superseded/closed REQ streams)
+  let streamGeneration = 0;
   const subGen = new Map<WebSocket, Map<string, number>>();
   const REQ_HIGH_WATER_BYTES = 1024 * 1024;
 
@@ -957,7 +981,16 @@ export async function startRelay(
     // deletion events are kept too so other relays can learn about them
     // (NIP-09), bounded like everything else
     stored.push(event);
-    if (stored.length > MAX_STORED) stored.splice(0, stored.length - MAX_STORED);
+    const group = retentionGroup(event.kind);
+    if (stored.length > limits[group]) {
+      let remaining = limits[group];
+      for (let i = stored.length - 1; i >= 0; i--) {
+        if (retentionGroup(stored[i].kind) === group && --remaining < 0) {
+          stored.splice(i, 1);
+          break;
+        }
+      }
+    }
     cachedViews = null;
     cachedOrdered = null;
     schedulePersist();
@@ -1064,7 +1097,7 @@ export async function startRelay(
             connSubs.set(subId, validFilters);
           }
           const genMap = subGen.get(ws);
-          const nextGen = (genMap?.get(subId) ?? 0) + 1;
+          const nextGen = ++streamGeneration;
           genMap?.set(subId, nextGen);
           const ordered = getOrdered();
           const sentIds = new Set<string>();

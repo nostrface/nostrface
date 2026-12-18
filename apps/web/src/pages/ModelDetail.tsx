@@ -33,6 +33,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  isValidOapContentId,
   classifyTrust,
   computeSliceCoverage,
   DEFAULT_IPFS_GATEWAYS,
@@ -43,6 +44,8 @@ import {
 } from "@nostrface/core";
 import {
   getCachedModel,
+  modelLookupTag,
+  matchesModelKey,
   useCatalogIndex,
   useModelFeed,
   useModelPublishers,
@@ -275,7 +278,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
 
   const hasQueryTarget = Boolean(effectiveHash || targetModelId);
   const tagFilter: Record<string, string[]> | undefined = effectiveHash
-    ? { x: [effectiveHash] }
+    ? { [modelLookupTag(effectiveHash)]: [effectiveHash] }
     : targetModelId
       ? { d: [targetModelId] }
       : undefined;
@@ -290,12 +293,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     // Never accept unsigned /api/stats.json summaries or mismatched events on ModelDetail
     const signedMatches = models.filter((x) => {
       if (!x.event.sig) return false;
-      if (effectiveHash) {
-        return (
-          x.infoHashHex.toLowerCase() === effectiveHash ||
-          x.infoHashV2?.toLowerCase() === effectiveHash
-        );
-      }
+      if (effectiveHash) return matchesModelKey(x, effectiveHash);
       if (targetModelId) {
         return x.modelId.toLowerCase() === targetModelId.toLowerCase();
       }
@@ -332,8 +330,10 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
 
   const publisherResolution = useMemo(() => {
     const candidates: ParsedModelEvent[] = [];
-    if (resolved) candidates.push(resolved);
+    const pinned = isValidOapContentId(effectiveHash);
+    if (resolved && (!pinned || matchesModelKey(resolved, effectiveHash))) candidates.push(resolved);
     for (const rp of relayedPublishers) {
+      if (pinned && !matchesModelKey(rp, effectiveHash)) continue;
       if (routeType && rp.type !== routeType) continue;
       candidates.push(rp);
     }
@@ -341,7 +341,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
       labPubkeys: labClaim?.pubkeys ?? [],
       isTrusted: (pk) => getSocialRelation(pk).isTrustedAuthority,
     });
-  }, [resolved, relayedPublishers, routeType, labClaim, sg.version]);
+  }, [resolved, relayedPublishers, routeType, labClaim, sg.version, effectiveHash]);
 
   const activePublisherEntry = useMemo(() => {
     if (!publisherResolution) return null;
@@ -354,7 +354,8 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     return publisherResolution.primary;
   }, [publisherResolution, selectedPublisherKey]);
 
-  const activeModel = activePublisherEntry?.model ?? resolved;
+  const activeModel = activePublisherEntry?.model ??
+    (isValidOapContentId(effectiveHash) ? null : resolved);
 
   const publisherRelation = activeModel ? getSocialRelation(activeModel.event.pubkey) : null;
   const followed = Boolean(publisherRelation?.isFollowed);

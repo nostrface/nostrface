@@ -21,12 +21,13 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 
-import { generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
 import {
   RelayPool,
   SWARM_HEALTH_KIND,
   TRACKER_SCRAPE_SOURCE,
   createModelEvent,
+  createOapArchiveEvents,
   latestSwarmHealth,
   parseModelEvent,
   parseSwarmHealthEvent,
@@ -117,7 +118,7 @@ async function writeModelDir(dir: string): Promise<string[]> {
 }
 
 async function smoke(): Promise<Record<string, unknown>> {
-  const relay = await startRelay(0);
+  const relay = await startRelay(0, "127.0.0.1", { chatLimit: 2 });
   const pool = new RelayPool([relay.url], { timeoutMs: 5000 });
   await pool.connect();
 
@@ -138,6 +139,32 @@ async function smoke(): Promise<Record<string, unknown>> {
   );
 
   const publishResult = await pool.publish(event);
+  for (const content of ["first", "second", "third"]) {
+    const chat = finalizeEvent({
+      kind: 42, tags: [["e", "a".repeat(64), "", "root"]],
+      content, created_at: Math.floor(Date.now() / 1000),
+    }, secretKey);
+    check((await pool.publish(chat)).accepted, "chat accepted");
+  }
+  const chat = await pool.query({ kinds: [42] });
+  check(chat.length === 2 && !chat.some(e => e.content === "first"), "bounded chat history");
+  const treeId = parseModelEvent(event)!.oapContentId!;
+  const byTree = await pool.query({ kinds: [2003], "#i": [treeId] });
+  check(byTree[0]?.id === event.id, "archive survives chat turnover and resolves by OAP ID");
+  const url = "http://127.0.0.1:" + relay.port + "/model/" + encodeURIComponent(treeId) + ".json";
+  const snapshot = await (await fetch(url)).json() as { model: typeof event };
+  check(snapshot.model.id === event.id, "HTTP model lookup by encoded OAP ID");
+  const native = createOapArchiveEvents({
+    files: parseModelEvent(event)!.files, contentId: treeId, title: "Test model",
+    logicalItemId: "oap-item:ai:e2e/org", endpoints: [{ transport: "https", uri: "https://example.org/" }],
+  }, secretKey);
+  for (const record of [native.keysetEvent, native.manifestEvent, native.locationEvent]) {
+    check((await pool.publish(record)).accepted, "native OAP record accepted");
+  }
+  const catalog = await pool.query({ kinds: [3420], authors: [event.pubkey] });
+  check(catalog.length === 2, "keyset and manifest retained separately");
+  const locations = await pool.query({ kinds: [33420], "#c_oap": [treeId] });
+  check(locations[0]?.id === native.locationEvent.id, "OAP location resolves by content ID");
   const found = await pool.query({ kinds: [2003] });
   const parsed = found
     .map((e) => parseModelEvent(e))
