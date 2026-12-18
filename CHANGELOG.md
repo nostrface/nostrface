@@ -4,6 +4,16 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
+## v0.4.0 (2026-12-18) — Open Archive Protocol and public chat
+
+- Resolve OAP content IDs from complete file trees. Keep legacy archives accessible by torrent hash when file metadata is incomplete.
+- Support signed OAP manifests, keysets and locations on relays and in mirror sync. Native archiver publishing remains opt-in.
+- Add NIP-28 public chat with a separate anonymous identity and key rotation.
+- Improve large catalog loading on local, Tor and Nsite installations and handle events sharing a timestamp.
+- Update the CLI installer and package relay and archiver dependencies together for staged upgrades.
+
+---
+
 ## v0.3.0 (2026-12-17) — Four-Language UI, Pandora V2, IPFS Mirrors, Official Lab Claims & Relay 3
 
 ### 1. Four-language UI & homepage galaxy/forest doors (`3d0d09d`)
