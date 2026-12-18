@@ -20,7 +20,7 @@
 
 import http from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -2328,6 +2328,6 @@ function startServer() {
 
 if (process.argv.includes("--self-test")) {
   await runSelfTest();
-} else if (process.argv[1] === fileURLToPath(import.meta.url)) {
+} else if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   startServer();
 }

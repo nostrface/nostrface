@@ -22,6 +22,11 @@ cp -R "$ROOT/server/relay/dist" "$STAGE/server/relay/"
 cp "$ROOT/apps/cli/package.json" "$STAGE/apps/cli/"
 cp -R "$ROOT/apps/cli/dist" "$STAGE/apps/cli/"
 
+# Only ship the current build. In particular, a stale core without the native
+# OAP signer would cause an import failure before the CLI can parse arguments.
+test -s "$STAGE/packages/core/dist/oap-records.js"
+test -s "$STAGE/packages/core/dist/oap.js"
+
 chmod +x "$STAGE/apps/cli/dist/cli.js" "$STAGE/server/relay/dist/index.js"
 if tar --version 2>/dev/null | grep -qi bsdtar; then
   COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -czf "$OUT_FILE" -C "$STAGE" .

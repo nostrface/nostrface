@@ -14,7 +14,7 @@
  *   remote HTTP /snapshot.json so 1,200+ archives sync in one gzipped transfer instead of
  *   streaming 16 MB over WebSocket frames.
  * - On subsequent runs, syncs only the rolling `since` delta (lastSync - 600s) in BOTH
- *   directions (remote -> local AND local -> remote) for kinds 0, 5, 1984, 2003, 2004, 2005.
+ *   directions (remote -> local AND local -> remote) for all SYNC_KINDS, including chat and OAP records.
  * - Reads the window page by page, and moves lastSync only when every page was read and every
  *   publish was answered, so a bulk import larger than one page is never skipped.
  * - Idempotent & trustless: every event is already cryptographically signed and verified by
@@ -22,7 +22,10 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import WebSocket from "ws";
+import { createRequire } from "node:module";
+
+// ws belongs to the relay package. Strict pnpm installs do not hoist it.
+const WebSocket = createRequire(new URL("../server/relay/package.json", import.meta.url))("ws");
 
 const SYNC_KINDS = [0, 5, 40, 41, 42, 1984, 2003, 2004, 2005, 3420, 13420, 33420];
 
@@ -138,7 +141,7 @@ async function queryAll(ws, filter, since, until, timeoutMs, limit = PAGE_SIZE) 
   if (events.length === 0) return { events, complete: false };
   if (since === until) {
     if (!eose || limit >= MAX_PAGE_SIZE) return { events, complete: false };
-    return queryAll(ws, filter, since, until, timeoutMs, limit * 2); // more than `limit` in one second
+    return queryAll(ws, filter, since, until, timeoutMs, Math.min(MAX_PAGE_SIZE, limit * 2)); // more than `limit` in one second
   }
   const mid = Math.floor((since + until) / 2);
   const newer = await queryAll(ws, filter, mid + 1, until, timeoutMs);

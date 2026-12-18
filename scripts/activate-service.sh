@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Run on a Linux fleet host with a freshly unpacked service bundle.
+# Only entry points change. The previous installation, seeder and queue stay put.
+set -euo pipefail
+role=${1:?relay or archiver}
+release=${2:?absolute staging directory}
+mode=${3:---check}
+[[ "$release" = /* && -d "$release" ]]
+cd "$release"
+case "$role" in
+  relay)
+    live=/opt/nostrface
+    files=(server/relay/dist/index.js scripts/relay-sync.mjs)
+    state=/var/lib/nostrface/events.json
+    node server/relay/dist/index.js --help >/dev/null
+    node --input-type=module <<'JS'
+import { startRelay } from "./server/relay/dist/index.js";
+import { createRequire } from "node:module";
+createRequire(process.cwd() + "/server/relay/package.json")("ws");
+const relay = await startRelay(0);
+try {
+  const res = await fetch("http://127.0.0.1:" + relay.port + "/stats.json");
+  if (!res.ok || !Array.isArray((await res.json()).archives)) throw Error("relay preflight failed");
+} finally { await relay.close(); }
+JS
+    ;;
+  archiver)
+    live=/home/nostrface/.local/share/nostrface
+    files=(scripts/hf-archiver.mjs)
+    state=/var/lib/nostrface/archiver-queue.json
+    node --check scripts/hf-hash-worker.mjs
+    node scripts/hf-archiver.mjs --self-test >/dev/null
+    ;;
+  *) exit 2 ;;
+esac
+echo "$role preflight passed"
+[[ "$mode" != --check ]] || exit 0
+[[ "$mode" == --activate && "$release" == /opt/nostrface-releases/* ]]
+unit=nostrface-$role.service
+systemctl is-active --quiet "$unit"
+exec 9>"/run/lock/nostrface-$role.lock"
+flock -n 9
+backup="$release/previous"
+mkdir -m 700 "$backup"
+for file in "${files[@]}"; do
+  test -f "$release/$file"
+  test -f "$live/$file"
+  cp -a "$live/$file" "$backup/${file##*/}"
+done
+
+# Scope NIP-11 metadata edits to the single relay vhost, never all of nginx.
+config=
+if [[ "$role" == relay ]]; then
+  config=$(realpath -e "${4:?nginx relay vhost}")
+  [[ "$config" == /etc/nginx/* ]]
+  grep -q '"supported_nips"' "$config"
+  cp -p "$config" "$backup/nginx.conf"
+  before=$(curl -fsS --max-time 15 http://127.0.0.1:7777/stats.json |
+    node -pe 'JSON.parse(require("fs").readFileSync(0)).archives.length')
+  (( before > 0 ))
+else
+  # An interrupted HF download would start again from zero. Fail closed
+  # if we cannot account for the daemon's persisted work.
+  node -e '
+    const {jobs} = JSON.parse(require("fs").readFileSync(process.argv[1]));
+    if (!Array.isArray(jobs) || jobs.some(j => ["running","queued"].includes(j.status))) {
+      console.error("Archiver busy or queue unreadable. No restart performed.");
+      process.exit(1);
+    }
+  ' "$state"
+fi
+cp -p "$state" "$backup/state.json"
+
+archiver_health() {
+  node --env-file=/etc/nostrface/archiver.env --input-type=module - "$1" <<'JS'
+const res = await fetch("http://127.0.0.1:" + (process.env.ARCHIVER_PORT || 7778) + "/health", {
+  headers: {"x-archiver-secret": process.env.ARCHIVER_SECRET || ""}, signal: AbortSignal.timeout(4000)
+});
+const health = await res.json();
+if (!res.ok || !health.ok) process.exit(1);
+if (process.argv[2] === "idle" && (health.stats?.running !== 0 || health.stats?.queued !== 0)) {
+  console.error("Live archiver is busy or missing queue statistics. No restart performed.");
+  process.exit(1);
+}
+JS
+}
+
+rollback() {
+  local rc=$?
+  trap - EXIT
+  set +e
+  echo "Activation failed. Restoring previous $role entry points." >&2
+  for file in "${files[@]}"; do
+    cp -a "$backup/${file##*/}" "$live/$file.restore.$$" &&
+      mv -Tf "$live/$file.restore.$$" "$live/$file"
+  done
+  if [[ -n "$config" ]]; then
+    cp -p "$backup/nginx.conf" "$config" && nginx -t && systemctl reload nginx
+  fi
+  systemctl restart "$unit"
+  exit "$rc"
+}
+if [[ "$role" == archiver ]]; then archiver_health idle; fi
+trap rollback EXIT
+for file in "${files[@]}"; do
+  ln -s "$release/$file" "$live/$file.next.$$"
+  mv -Tf "$live/$file.next.$$" "$live/$file"
+done
+systemctl restart "$unit"
+healthy=0
+for attempt in {1..30}; do
+  sleep 1
+  systemctl is-active --quiet "$unit" || continue
+  if [[ "$role" == relay ]]; then
+    if curl -fs --max-time 5 http://127.0.0.1:7777/stats.json |
+      node -e 'const j=JSON.parse(require("fs").readFileSync(0)); process.exit(j.archives.length >= Number(process.argv[1]) ? 0 : 1)' "$before" 2>/dev/null; then
+      healthy=1
+      break
+    fi
+  else
+    if archiver_health ready; then
+      healthy=1
+      break
+    fi
+  fi
+done
+[[ "$healthy" == 1 ]]
+if [[ "$role" == relay ]]; then
+  version=$(node -p 'require("./server/relay/package.json").version')
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+[-.a-zA-Z0-9]*$ ]]
+  sed -i -E '/"supported_nips"/{s/"version":"[^"]+"/"version":"'"$version"'"/;s/\[1,9,11,35,56\]/[1,9,11,28,35,56]/;}' "$config"
+  grep '"supported_nips":\[1,9,11,28,35,56\]' "$config" | grep -F "\"version\":\"$version\"" >/dev/null
+  nginx -t
+  systemctl reload nginx
+fi
+trap - EXIT
+echo "$unit healthy. Prior files and state snapshot retained at $backup"
