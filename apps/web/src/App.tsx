@@ -138,6 +138,15 @@ export default function App() {
             aria-label={t("shell.footer.aria")}
             className="flex items-center gap-x-3 sm:gap-x-4 gap-y-2 flex-wrap"
           >
+            <a
+              href="https://openarchiveprotocol.org/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-primary transition-colors"
+              title={t("shell.footer.oapTitle")}
+            >
+              {t("shell.footer.oap")}
+            </a>
             <Link to="/guides" className="hover:text-primary transition-colors">
               {t("shell.footer.guides")}
             </Link>
