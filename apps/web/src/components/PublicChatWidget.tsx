@@ -804,39 +804,46 @@ export default function PublicChatWidget({
   const activeShortNpub = activeIdentity ? truncPubkey(activeIdentity.pubkey) : "";
   const isAnon = identityMode === "anon";
 
-  // Minimized floating pill (hidden on full-bleed 3D scenes so 3D HUD buttons stay unobstructed)
+  // Minimized launcher pill: uses a pointer-events-none sticky rail inside the
+  // pre-footer flex container so it floats at bottom-right while scrolling and
+  // docks cleanly above the site footer (never overlapping footer links).
   if (!ui.isOpen) {
     if (isFullBleed) return null;
     return (
-      <button
-        type="button"
-        onClick={() => openPublicChat(contextualChannel?.slug)}
-        data-testid="public-chat-launcher"
-        className="fixed bottom-4 right-4 z-40 inline-flex items-center gap-2 rounded-full border border-edge-strong bg-panel/95 px-3.5 py-2 font-mono text-xs font-semibold text-ink shadow-lg backdrop-blur hover:border-primary hover:text-primary transition-all cursor-pointer ow-glow"
-        aria-label={t("chat.nav.openAria")}
-        title={t("chat.nav.openAria")}
+      <div
+        data-testid="public-chat-launcher-rail"
+        className="pointer-events-none sticky bottom-4 z-40 mt-6 mb-3 flex justify-end px-4"
       >
-        <StatusDot state={connState} />
-        <MessageSquare className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-        <span>{t("chat.launcher.label")}</span>
-        <span className="hidden sm:inline text-[10px] font-normal text-ink-faint">
-          {contextualChannel ? contextualChannel.fallbackLabel : "#general"}
-        </span>
-        {isAnon && (
-          <span className="inline-flex items-center gap-1 rounded border border-ok/40 bg-ok-tint px-1.5 py-0.5 text-[9px] font-semibold uppercase text-ok">
-            <EyeOff className="h-2.5 w-2.5" aria-hidden="true" />
-            {t("chat.identity.anonBadge")}
+        <button
+          type="button"
+          onClick={() => openPublicChat(contextualChannel?.slug)}
+          data-testid="public-chat-launcher"
+          className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-edge-strong bg-panel/95 px-3.5 py-2 font-mono text-xs font-semibold text-ink shadow-lg backdrop-blur hover:border-primary hover:text-primary transition-all cursor-pointer ow-glow"
+          aria-label={t("chat.nav.openAria")}
+          title={t("chat.nav.openAria")}
+        >
+          <StatusDot state={connState} />
+          <MessageSquare className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+          <span>{t("chat.launcher.label")}</span>
+          <span className="hidden sm:inline text-[10px] font-normal text-ink-faint">
+            {contextualChannel ? contextualChannel.fallbackLabel : "#general"}
           </span>
-        )}
-        {ui.unreadCount > 0 && (
-          <span
-            className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-bold leading-none text-on-primary"
-            aria-label={t("chat.nav.unreadAria", { count: ui.unreadCount })}
-          >
-            {ui.unreadCount > 99 ? "99+" : ui.unreadCount}
-          </span>
-        )}
-      </button>
+          {isAnon && (
+            <span className="inline-flex items-center gap-1 rounded border border-ok/40 bg-ok-tint px-1.5 py-0.5 text-[9px] font-semibold uppercase text-ok">
+              <EyeOff className="h-2.5 w-2.5" aria-hidden="true" />
+              {t("chat.identity.anonBadge")}
+            </span>
+          )}
+          {ui.unreadCount > 0 && (
+            <span
+              className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-bold leading-none text-on-primary"
+              aria-label={t("chat.nav.unreadAria", { count: ui.unreadCount })}
+            >
+              {ui.unreadCount > 99 ? "99+" : ui.unreadCount}
+            </span>
+          )}
+        </button>
+      </div>
     );
   }
 

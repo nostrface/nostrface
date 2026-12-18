@@ -45,77 +45,79 @@ export default function App() {
     <div className="min-h-screen bg-grid-terminal text-ink font-sans flex flex-col">
       <TopNavBar />
       <CommandPalette />
-      <div className="flex-1">
-        <Routes>
-          <Route path="/" element={<Home />} />
-          <Route path="/models" element={<Discover defaultType="model" />} />
-          <Route path="/datasets" element={<Discover defaultType="dataset" />} />
-          <Route path="/discover" element={<Discover />} />
-          <Route path="/discover/3d" element={<Discover forceTree />} />
-          <Route path="/search" element={<Search />} />
-          <Route path="/model/:infohash" element={<ModelDetail />} />
-          <Route path="/p/:id" element={<Profile />} />
-          <Route path="/swarm" element={<Swarm />} />
-          <Route
-            path="/swarm/3d"
-            element={
-              <Suspense
-                fallback={
-                  <main className="flex h-[calc(100dvh-56px)] items-center justify-center bg-[#050807] font-mono text-xs text-primary">
-                    {t("shell.loading3d")}
-                  </main>
-                }
-              >
-                <Swarm3D />
-              </Suspense>
-            }
-          />
-          <Route path="/archive" element={<Archive />} />
-          <Route path="/publish" element={<Publish />} />
-          <Route path="/cli" element={<Cli />} />
-          <Route path="/guides" element={<Guides />} />
-          <Route path="/guides/:slug" element={<Guides />} />
-          <Route path="/settings" element={<Settings />} />
-          <Route path="/privacy" element={<Privacy />} />
-          <Route path="/terms" element={<Terms />} />
-          <Route path="/donate" element={<Donate />} />
-          <Route path="/donation" element={<Donate />} />
-          <Route path="/datasets/:org/:repo" element={<ModelDetail routeType="dataset" />} />
-          <Route path="/models/:org/:repo" element={<ModelDetail routeType="model" />} />
-          <Route path="/:org/:repo" element={<ModelDetail />} />
-          <Route
-            path="*"
-            element={
-              <main className="mx-auto max-w-xl px-4 py-20 text-center space-y-4">
-                <div className="font-mono text-xs uppercase tracking-widest text-primary">
-                  {t("shell.notFound.code")}
-                </div>
-                <h1 className="font-display text-3xl font-bold text-ink">{t("shell.notFound.title")}</h1>
-                <p className="font-mono text-xs text-ink-dim">
-                  {t("shell.notFound.body")}
-                </p>
-                <div className="flex items-center justify-center gap-3 pt-2">
-                  <Link
-                    to="/"
-                    className="ow-btn-primary inline-flex items-center rounded bg-primary px-4 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-on-primary hover:bg-primary-hover"
-                  >
-                    {t("shell.notFound.home")}
-                  </Link>
-                  <Link
-                    to="/discover"
-                    className="ow-btn-secondary inline-flex items-center rounded border border-edge-strong bg-panel-subtle px-4 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-ink hover:border-primary hover:text-primary"
-                  >
-                    {t("shell.notFound.discover")}
-                  </Link>
-                </div>
-              </main>
-            }
-          />
-        </Routes>
+      <div className="flex-1 flex flex-col">
+        <div className="flex-1">
+          <Routes>
+            <Route path="/" element={<Home />} />
+            <Route path="/models" element={<Discover defaultType="model" />} />
+            <Route path="/datasets" element={<Discover defaultType="dataset" />} />
+            <Route path="/discover" element={<Discover />} />
+            <Route path="/discover/3d" element={<Discover forceTree />} />
+            <Route path="/search" element={<Search />} />
+            <Route path="/model/:infohash" element={<ModelDetail />} />
+            <Route path="/p/:id" element={<Profile />} />
+            <Route path="/swarm" element={<Swarm />} />
+            <Route
+              path="/swarm/3d"
+              element={
+                <Suspense
+                  fallback={
+                    <main className="flex h-[calc(100dvh-56px)] items-center justify-center bg-[#050807] font-mono text-xs text-primary">
+                      {t("shell.loading3d")}
+                    </main>
+                  }
+                >
+                  <Swarm3D />
+                </Suspense>
+              }
+            />
+            <Route path="/archive" element={<Archive />} />
+            <Route path="/publish" element={<Publish />} />
+            <Route path="/cli" element={<Cli />} />
+            <Route path="/guides" element={<Guides />} />
+            <Route path="/guides/:slug" element={<Guides />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="/privacy" element={<Privacy />} />
+            <Route path="/terms" element={<Terms />} />
+            <Route path="/donate" element={<Donate />} />
+            <Route path="/donation" element={<Donate />} />
+            <Route path="/datasets/:org/:repo" element={<ModelDetail routeType="dataset" />} />
+            <Route path="/models/:org/:repo" element={<ModelDetail routeType="model" />} />
+            <Route path="/:org/:repo" element={<ModelDetail />} />
+            <Route
+              path="*"
+              element={
+                <main className="mx-auto max-w-xl px-4 py-20 text-center space-y-4">
+                  <div className="font-mono text-xs uppercase tracking-widest text-primary">
+                    {t("shell.notFound.code")}
+                  </div>
+                  <h1 className="font-display text-3xl font-bold text-ink">{t("shell.notFound.title")}</h1>
+                  <p className="font-mono text-xs text-ink-dim">
+                    {t("shell.notFound.body")}
+                  </p>
+                  <div className="flex items-center justify-center gap-3 pt-2">
+                    <Link
+                      to="/"
+                      className="ow-btn-primary inline-flex items-center rounded bg-primary px-4 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-on-primary hover:bg-primary-hover"
+                    >
+                      {t("shell.notFound.home")}
+                    </Link>
+                    <Link
+                      to="/discover"
+                      className="ow-btn-secondary inline-flex items-center rounded border border-edge-strong bg-panel-subtle px-4 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-ink hover:border-primary hover:text-primary"
+                    >
+                      {t("shell.notFound.discover")}
+                    </Link>
+                  </div>
+                </main>
+              }
+            />
+          </Routes>
+        </div>
+        <PublicChatWidget isFullBleed={isFullBleed} />
       </div>
-      <PublicChatWidget isFullBleed={isFullBleed} />
       {!isFullBleed && (
-      <footer className="border-t border-edge bg-panel/80 mt-12">
+      <footer className="border-t border-edge bg-panel/80">
         <div className="mx-auto max-w-[1440px] px-4 sm:px-6 py-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4 font-mono text-[11px] text-ink-faint">
           <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2.5">
             <div className="flex items-center gap-2">

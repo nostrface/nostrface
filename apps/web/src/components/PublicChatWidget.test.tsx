@@ -39,12 +39,20 @@ function mountAt(initialPath: string, isFullBleed = false) {
 }
 
 describe("PublicChatWidget UI, Anonymous npub Switcher & 3D HUD non-collision", () => {
-  it("renders floating launcher on standard routes and opens contextual model room", () => {
+  it("renders sticky pre-footer launcher rail on standard routes and opens contextual model room", () => {
     const el = mountAt("/models/Qwen/Qwen3-8B-GGUF", false);
+    const rail = el.querySelector(
+      '[data-testid="public-chat-launcher-rail"]',
+    ) as HTMLDivElement | null;
     const launcher = el.querySelector(
       '[data-testid="public-chat-launcher"]',
     ) as HTMLButtonElement | null;
+    expect(rail).toBeTruthy();
+    expect(rail?.className).toContain("sticky");
+    expect(rail?.className).toContain("pointer-events-none");
     expect(launcher).toBeTruthy();
+    expect(launcher?.className).not.toContain("fixed");
+    expect(launcher?.className).toContain("pointer-events-auto");
     expect(launcher?.textContent).toContain("Qwen/Qwen3-8B-GGUF");
 
     act(() => {
