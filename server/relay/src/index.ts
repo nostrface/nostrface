@@ -786,6 +786,9 @@ export async function startRelay(
   });
   // connection -> subId -> filters
   const subs = new Map<WebSocket, Map<string, Record<string, any>[]>>();
+  // connection -> subId -> generation counter (cancels superseded/closed REQ streams)
+  const subGen = new Map<WebSocket, Map<string, number>>();
+  const REQ_HIGH_WATER_BYTES = 1024 * 1024;
 
   const safeSend = (ws: WebSocket, payload: string): void => {
     if (ws.readyState !== 1) return;
@@ -794,7 +797,93 @@ export async function startRelay(
       ws.send(payload);
     } catch {
       subs.delete(ws);
+      subGen.delete(ws);
     }
+  };
+
+  const waitForSocketDrain = (
+    ws: WebSocket,
+    lowWaterBytes: number,
+    timeoutMs = 15_000,
+  ): Promise<boolean> =>
+    new Promise((resolve) => {
+      if (ws.readyState !== 1) return resolve(false);
+      if (ws.bufferedAmount <= lowWaterBytes) return resolve(true);
+      let settled = false;
+      const rawSock = (ws as unknown as { _socket?: { once?: (ev: string, fn: () => void) => void; off?: (ev: string, fn: () => void) => void } })._socket;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearInterval(poll);
+        clearTimeout(deadline);
+        rawSock?.off?.("drain", check);
+        ws.off("close", onClose);
+        resolve(ok);
+      };
+      const check = () => {
+        if (ws.readyState !== 1) finish(false);
+        else if (ws.bufferedAmount <= lowWaterBytes) finish(true);
+      };
+      const onClose = () => finish(false);
+      const poll = setInterval(check, 25);
+      const deadline = setTimeout(() => finish(ws.readyState === 1 && ws.bufferedAmount < MAX_WS_BUFFERED_BYTES), timeoutMs);
+      poll.unref?.();
+      deadline.unref?.();
+      rawSock?.once?.("drain", check);
+      ws.once("close", onClose);
+    });
+
+  /**
+   * Stream historical `REQ` matches + trailing `EOSE` with socket backpressure.
+   * Small responses (<= 32 events with < 1 MiB buffered) flush synchronously in the
+   * current tick; multi-megabyte catalog responses pause at 1 MiB high-water marks
+   * instead of hitting `MAX_WS_BUFFERED_BYTES` and dropping `EVENT`s / `EOSE`.
+   */
+  const streamReqResults = async (
+    ws: WebSocket,
+    subId: string,
+    gen: number,
+    matched: Event[],
+  ): Promise<void> => {
+    const isActive = () => ws.readyState === 1 && subGen.get(ws)?.get(subId) === gen;
+    const rawSend = (payload: string): boolean => {
+      if (!isActive()) return false;
+      try {
+        ws.send(payload);
+        return true;
+      } catch {
+        subs.delete(ws);
+        subGen.delete(ws);
+        return false;
+      }
+    };
+
+    if (matched.length <= 32 && ws.bufferedAmount < REQ_HIGH_WATER_BYTES) {
+      for (const ev of matched) {
+        if (!rawSend(JSON.stringify(["EVENT", subId, ev]))) return;
+      }
+      rawSend(JSON.stringify(["EOSE", subId]));
+      return;
+    }
+
+    for (let i = 0; i < matched.length; i++) {
+      if (!isActive()) return;
+      if (ws.bufferedAmount >= REQ_HIGH_WATER_BYTES) {
+        const ok = await waitForSocketDrain(ws, REQ_HIGH_WATER_BYTES >> 1);
+        if (!ok || !isActive()) return;
+      }
+      if (!rawSend(JSON.stringify(["EVENT", subId, matched[i]]))) return;
+      if ((i + 1) % 64 === 0 && i + 1 < matched.length) {
+        await new Promise<void>((r) => setImmediate(r));
+      }
+    }
+
+    if (!isActive()) return;
+    if (ws.bufferedAmount >= MAX_WS_BUFFERED_BYTES) {
+      const ok = await waitForSocketDrain(ws, REQ_HIGH_WATER_BYTES);
+      if (!ok || !isActive()) return;
+    }
+    rawSend(JSON.stringify(["EOSE", subId]));
   };
 
   const sendToSubscribers = (event: Event): void => {
@@ -933,9 +1022,11 @@ export async function startRelay(
 
   wss.on("connection", (ws) => {
     subs.set(ws, new Map());
+    subGen.set(ws, new Map());
     ws.on("error", () => {
       // Never let a single bad/oversized client frame crash the relay process
       subs.delete(ws);
+      subGen.delete(ws);
       try {
         ws.terminate();
       } catch {
@@ -972,8 +1063,12 @@ export async function startRelay(
             }
             connSubs.set(subId, validFilters);
           }
+          const genMap = subGen.get(ws);
+          const nextGen = (genMap?.get(subId) ?? 0) + 1;
+          genMap?.set(subId, nextGen);
           const ordered = getOrdered();
           const sentIds = new Set<string>();
+          const matched: Event[] = [];
           for (const filter of validFilters) {
             const rawLimit = typeof filter.limit === "number" && filter.limit > 0 ? Math.floor(filter.limit) : MAX_REQ_LIMIT;
             const limit = Math.min(rawLimit, MAX_REQ_LIMIT);
@@ -983,20 +1078,24 @@ export async function startRelay(
               if (sentIds.has(event.id)) continue;
               if (matchesFilter(event, filter)) {
                 sentIds.add(event.id);
-                safeSend(ws, JSON.stringify(["EVENT", subId, event]));
+                matched.push(event);
                 sent++;
               }
             }
           }
-          safeSend(ws, JSON.stringify(["EOSE", subId]));
+          void streamReqResults(ws, subId, nextGen, matched);
         } else if (type === "CLOSE" && typeof rest[0] === "string") {
           subs.get(ws)?.delete(rest[0]);
+          subGen.get(ws)?.delete(rest[0]);
         }
       } catch {
         // Never allow any malformed client message to crash the relay process
       }
     });
-    ws.on("close", () => subs.delete(ws));
+    ws.on("close", () => {
+      subs.delete(ws);
+      subGen.delete(ws);
+    });
   });
 
   await new Promise<void>((resolve, reject) => {

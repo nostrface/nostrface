@@ -11,6 +11,7 @@ import { finalizeEvent, type Event, type EventTemplate } from "nostr-tools";
 import {
   RelayPool,
   classifyHealth,
+  isValidOapContentId,
   parseModelEvent,
   parseCommentEvent,
   parseSeedingStatusEvent,
@@ -34,7 +35,7 @@ import {
   type ReportInput,
   type PublishResult,
 } from "@nostrface/core";
-import { loadRelays } from "./store";
+import { RELAYS_CHANGED_EVENT, loadRelays } from "./store";
 import { buildHealthIndex, EMPTY_HEALTH_INDEX, type HealthIndex } from "./health";
 import { runTimeSlicedSlices, runTimeSliced } from "./incremental";
 import { cacheGet, cacheSet } from "./cache";
@@ -94,50 +95,127 @@ function isNostrFaceRelay(url: string): boolean {
   );
 }
 
+function relayHttpUrl(relayUrl: string, pathname: string): string | null {
+  try {
+    const u = new URL(relayUrl);
+    if (u.protocol !== "wss:") return null;
+    u.protocol = "https:";
+    u.pathname = pathname;
+    u.search = "";
+    u.hash = "";
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when CORS-enabled HTTP `/stats.json` & `/model/:id.json` bootstrap can be
+ * used for configured NostrFace relays (on `nostrface.co`, `localhost` dev,
+ * Nsite gateways, or self-hosted clearnet origins — strictly disabled on Tor
+ * `.onion` origins so `.onion` visitors never make clearnet HTTP requests).
+ */
 function canUseEdgeApi(relays: string[]): boolean {
-  if (import.meta.env.DEV) return false;
   if (typeof window === "undefined") return false;
   const host = window.location.hostname.toLowerCase();
-  // Only use same-origin Cloudflare Worker /api/* cache on nostrface.co itself;
-  // Tor .onion mirrors and Nsite gateways talk straight to Nostr relays over WebSocket.
-  if (host !== "nostrface.co" && !host.endsWith(".nostrface.co")) {
-    return false;
-  }
+  if (host.endsWith(".onion")) return false;
   return relays.some(isNostrFaceRelay);
 }
 
-let httpStatsPromise: Promise<HttpStats | null> | null = null;
-function fetchDefaultHttpStats(relays: string[]): Promise<HttpStats | null> {
-  if (!canUseEdgeApi(relays)) return Promise.resolve(null);
-  if (!httpStatsPromise) {
-    httpStatsPromise = fetch("/api/stats.json", {
-      headers: { Accept: "application/json" },
-    })
-      .then((res) => (res.ok ? (res.json() as Promise<HttpStats>) : null))
-      .then((data) => {
-        if (data && Array.isArray(data.archives) && data.archives.length > 0) {
-          cacheSet(STATS_CACHE_KEY, data);
-          return data;
-        }
-        return null;
-      })
-      .catch(() => null);
+function resolveHttpStatsUrls(relays: string[]): string[] {
+  if (!canUseEdgeApi(relays)) return [];
+  const host = window.location.hostname.toLowerCase();
+  const urls: string[] = [];
+  if (host === "nostrface.co" || host.endsWith(".nostrface.co")) {
+    urls.push("/api/stats.json");
   }
-  return httpStatsPromise;
+  for (const r of relays) {
+    if (!isNostrFaceRelay(r)) continue;
+    const candidate = relayHttpUrl(r, "/stats.json");
+    if (candidate && !urls.includes(candidate)) urls.push(candidate);
+  }
+  return urls;
+}
+
+function resolveHttpModelUrls(encodedKey: string, relays: string[]): string[] {
+  if (!canUseEdgeApi(relays)) return [];
+  const host = window.location.hostname.toLowerCase();
+  const urls: string[] = [];
+  if (host === "nostrface.co" || host.endsWith(".nostrface.co")) {
+    urls.push(`/api/model/${encodedKey}.json`);
+  }
+  for (const r of relays) {
+    if (!isNostrFaceRelay(r)) continue;
+    const candidate = relayHttpUrl(r, `/model/${encodedKey}.json`);
+    if (candidate && !urls.includes(candidate)) urls.push(candidate);
+  }
+  return urls;
+}
+
+let httpStatsMemo: { key: string; promise: Promise<HttpStats | null> } | null = null;
+
+function fetchDefaultHttpStats(relays: string[]): Promise<HttpStats | null> {
+  const urls = resolveHttpStatsUrls(relays);
+  if (urls.length === 0) return Promise.resolve(null);
+  const key = urls.join("|");
+  if (!httpStatsMemo || httpStatsMemo.key !== key) {
+    const promise = (async (): Promise<HttpStats | null> => {
+      for (const url of urls) {
+        try {
+          const isAbsolute = !url.startsWith("/");
+          const res = await fetch(url, {
+            headers: { Accept: "application/json" },
+            ...(isAbsolute
+              ? { credentials: "omit" as const, referrerPolicy: "no-referrer" as const }
+              : {}),
+          });
+          if (!res.ok) continue;
+          const data = (await res.json()) as HttpStats;
+          if (data && Array.isArray(data.archives) && data.archives.length > 0) {
+            cacheSet(STATS_CACHE_KEY, data);
+            return data;
+          }
+        } catch {
+          /* fall through to next configured relay origin */
+        }
+      }
+      if (httpStatsMemo?.key === key) httpStatsMemo = null;
+      return null;
+    })();
+    httpStatsMemo = { key, promise };
+  }
+  return httpStatsMemo.promise;
 }
 
 function fetchEdgeModel(
-  infoHashHex: string,
+  infoHashOrOapId: string,
   relays: string[],
 ): Promise<HttpSingleModel | null> {
-  if (!canUseEdgeApi(relays)) return Promise.resolve(null);
-  const hash = infoHashHex.trim().toLowerCase();
-  if (!/^[0-9a-f]{40,64}$/.test(hash)) return Promise.resolve(null);
-  return fetch(`/api/model/${hash}.json`, {
-    headers: { Accept: "application/json" },
-  })
-    .then((res) => (res.ok ? (res.json() as Promise<HttpSingleModel>) : null))
-    .catch(() => null);
+  const key = infoHashOrOapId.trim().toLowerCase();
+  if (!/^[0-9a-f]{40,64}$/.test(key) && !isValidOapContentId(key)) {
+    return Promise.resolve(null);
+  }
+  const urls = resolveHttpModelUrls(encodeURIComponent(key), relays);
+  if (urls.length === 0) return Promise.resolve(null);
+  return (async (): Promise<HttpSingleModel | null> => {
+    for (const url of urls) {
+      try {
+        const isAbsolute = !url.startsWith("/");
+        const res = await fetch(url, {
+          headers: { Accept: "application/json" },
+          ...(isAbsolute
+            ? { credentials: "omit" as const, referrerPolicy: "no-referrer" as const }
+            : {}),
+        });
+        if (!res.ok) continue;
+        const single = (await res.json()) as HttpSingleModel;
+        if (single?.model) return single;
+      } catch {
+        /* try next relay origin */
+      }
+    }
+    return null;
+  })();
 }
 
 /** Convert a compact /api/stats.json archive entry into a list-view ParsedModelEvent.
@@ -402,11 +480,15 @@ export function buildCatalogIndex(
 }
 
 function hydrateCacheFromLocalStorage(): void {
-  const cachedStats = cacheGet<HttpStats>(STATS_CACHE_KEY);
-  if (cachedStats?.data && Array.isArray(cachedStats.data.archives)) {
-    hydrateSummariesFromStats(cachedStats.data);
+  const relays = loadRelays();
+  if (canUseEdgeApi(relays)) {
+    const cachedStats = cacheGet<HttpStats>(STATS_CACHE_KEY);
+    if (cachedStats?.data && Array.isArray(cachedStats.data.archives)) {
+      hydrateSummariesFromStats(cachedStats.data);
+    }
   }
-  const cachedInit = cacheGet<Event[]>(`models:${FEED_CACHE_VERSION}:null`);
+  const relaysScope = relays.slice().sort().join(",");
+  const cachedInit = cacheGet<Event[]>(`models:${FEED_CACHE_VERSION}:null:${relaysScope}`);
   if (cachedInit && Array.isArray(cachedInit.data)) {
     for (const p of parseAll(cachedInit.data)) storeFullModel(p);
   }
@@ -457,10 +539,17 @@ export function useCatalogIndex(): CatalogIndex {
  * current core parser, so new fields always exist and cached events are
  * re-verified (a tampered localStorage entry fails the signature check).
  */
-const FEED_CACHE_VERSION = "v2";
+const FEED_CACHE_VERSION = "v3";
 
 /** Initial REQ `limit`; older events are fetched with an `until` cursor. */
 export const FEED_PAGE_LIMIT = 2500;
+
+/**
+ * Safe per-REQ page size when streaming full `kind: 2003` manifests directly over
+ * WebSocket (Tor `.onion`, self-hosted relays, or non-HTTP fallback). 80 events
+ * (~3.0 MB) stays below unpatched relays' 4 MiB WS send-buffer drop threshold.
+ */
+const WS_SAFE_MODEL_PAGE_LIMIT = 80;
 
 /** Per-page REQ limit; `localStorage["openweights:feedLimit"]` overrides it
  *  (handy for exercising the `until` cursor against a small relay). */
@@ -564,14 +653,26 @@ export function useModelFeed(
   const [error, setError] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [relaysEpoch, setRelaysEpoch] = useState(0);
   const rawRef = useRef<Event[]>([]);
   const modelsRef = useRef<ParsedModelEvent[]>([]);
 
   const enabled = options.enabled !== false;
   const limit = options.limit ?? feedPageLimit();
   const tagKey = JSON.stringify(options.tagFilter ?? null);
-  const cacheKey = `models:${FEED_CACHE_VERSION}:${tagKey}`;
+  const relaysScope = loadRelays().slice().sort().join(",");
+  const cacheKey = `models:${FEED_CACHE_VERSION}:${tagKey}:${relaysScope}`;
   const committedTagKeyRef = useRef<string>(tagKey);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onRelaysChanged = () => {
+      httpStatsMemo = null;
+      setRelaysEpoch((v) => v + 1);
+    };
+    window.addEventListener(RELAYS_CHANGED_EVENT, onRelaysChanged);
+    return () => window.removeEventListener(RELAYS_CHANGED_EVENT, onRelaysChanged);
+  }, []);
 
   const baseFilter = (): Record<string, unknown> => {
     const filter: Record<string, unknown> = { kinds: [2003] };
@@ -715,9 +816,12 @@ export function useModelFeed(
         setStatus("open");
         setConnectedRelays((c) => Math.max(c, 1));
       });
-    } else if (options.tagFilter?.x?.length === 1 && useEdge) {
-      const targetHash = options.tagFilter.x[0];
-      edgeReady = fetchEdgeModel(targetHash, relays).then((single) => {
+    } else if (
+      useEdge &&
+      (options.tagFilter?.x?.length === 1 || options.tagFilter?.i?.length === 1)
+    ) {
+      const targetKey = options.tagFilter.x?.[0] ?? options.tagFilter.i?.[0] ?? "";
+      edgeReady = fetchEdgeModel(targetKey, relays).then((single) => {
         if (cancelled || !single?.model) return;
         const parsed = parseModelEvent(single.model);
         if (!parsed) return;
@@ -734,7 +838,10 @@ export function useModelFeed(
       if (cancelled) return;
 
       // Single-model view already got a cryptographically verified signed kind:2003 event from edge
-      if (options.tagFilter?.x?.length === 1 && rawRef.current.length > 0) {
+      if (
+        (options.tagFilter?.x?.length === 1 || options.tagFilter?.i?.length === 1) &&
+        rawRef.current.length > 0
+      ) {
         return;
       }
 
@@ -832,6 +939,78 @@ export function useModelFeed(
         return;
       }
 
+      if (!options.tagFilter && limit > WS_SAFE_MODEL_PAGE_LIMIT) {
+        const seenIds = new Set<string>();
+        const collected: Event[] = [];
+        let cursor: number | null = null;
+        let exhausted = false;
+        let pageIndex = 0;
+
+        try {
+          while (!cancelled && collected.length < limit) {
+            const pageLimit = Math.min(WS_SAFE_MODEL_PAGE_LIMIT, limit - collected.length);
+            const pageFilter: Record<string, unknown> =
+              cursor !== null
+                ? { ...baseFilter(), until: cursor, limit: pageLimit }
+                : { ...baseFilter(), limit: pageLimit };
+            const page = await pool.query(pageFilter);
+            if (cancelled) return;
+
+            if (page.length === 0) {
+              exhausted = true;
+              break;
+            }
+
+            let oldestOnPage = Infinity;
+            const freshBatch: Event[] = [];
+            for (const ev of page) {
+              if (typeof ev.created_at === "number" && ev.created_at < oldestOnPage) {
+                oldestOnPage = ev.created_at;
+              }
+              if (!seenIds.has(ev.id)) {
+                seenIds.add(ev.id);
+                freshBatch.push(ev);
+                collected.push(ev);
+              }
+            }
+
+            if (freshBatch.length > 0) {
+              if (pageIndex === 0 && !hasSnapshot) {
+                await commitSliced(collected, false, () => cancelled);
+              } else {
+                await commitSliced(freshBatch, true, () => cancelled);
+              }
+              pageIndex += 1;
+            }
+
+            if (page.length < pageLimit || !Number.isFinite(oldestOnPage)) {
+              exhausted = true;
+              break;
+            }
+
+            if (freshBatch.length === 0) {
+              if (oldestOnPage <= 0) {
+                exhausted = true;
+                break;
+              }
+              cursor = oldestOnPage - 1;
+            } else {
+              cursor = oldestOnPage;
+            }
+          }
+        } finally {
+          pool.close();
+        }
+
+        if (cancelled) return;
+        if (collected.length === 0 && modelsRef.current.length === 0) {
+          commit([]);
+        }
+        setHasMore(!exhausted && collected.length >= limit);
+        setStatus(opened < relays.length ? "degraded" : "open");
+        return;
+      }
+
       const events = await pool.query({ ...baseFilter(), limit });
       pool.close();
       if (cancelled) return;
@@ -852,7 +1031,7 @@ export function useModelFeed(
       pool.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, tagKey, limit, options.previewPublicCatalog]);
+  }, [enabled, tagKey, limit, options.previewPublicCatalog, relaysEpoch]);
 
   const loadOlder = async (): Promise<number> => {
     if (loadingOlder) return 0;
@@ -861,7 +1040,8 @@ export function useModelFeed(
     const oldest = raw.reduce((min, e) => Math.min(min, e.created_at), Infinity);
     setLoadingOlder(true);
     const relays = loadRelays();
-    const pool = new RelayPool(relays, { timeoutMs: 4000 });
+    const pool = new RelayPool(relays, { timeoutMs: 6000 });
+    const stepLimit = !options.tagFilter ? Math.min(limit, WS_SAFE_MODEL_PAGE_LIMIT) : limit;
     try {
       try {
         await pool.connect();
@@ -874,10 +1054,10 @@ export function useModelFeed(
       }
       // `until` is inclusive, so events sharing the oldest timestamp come back
       // again; they are de-duplicated by id in parseAll.
-      const events = await pool.query({ ...baseFilter(), until: oldest, limit });
+      const events = await pool.query({ ...baseFilter(), until: oldest, limit: stepLimit });
       const known = new Set(raw.map((e) => e.id));
       const fresh = events.filter((e) => !known.has(e.id));
-      if (fresh.length === 0 || events.length < limit) setHasMore(false);
+      if (fresh.length === 0 || events.length < stepLimit) setHasMore(false);
       const before = raw.length;
       const merged = commit([...raw, ...fresh]);
       return merged.length - before;
@@ -912,12 +1092,24 @@ export function useSwarmHealth(): UseSwarmHealthResult {
   const [events, setEvents] = useState<Event[]>([]);
   const [statsHealth, setStatsHealth] = useState<HttpStats | null>(null);
   const [status, setStatus] = useState<FeedStatus>("connecting");
+  const [relaysEpoch, setRelaysEpoch] = useState(0);
   const { trustedAuthorities } = useSocialGraph();
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onRelaysChanged = () => {
+      httpStatsMemo = null;
+      setRelaysEpoch((v) => v + 1);
+    };
+    window.addEventListener(RELAYS_CHANGED_EVENT, onRelaysChanged);
+    return () => window.removeEventListener(RELAYS_CHANGED_EVENT, onRelaysChanged);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     const relays = loadRelays();
     const useEdge = canUseEdgeApi(relays);
+    const scopedHealthKey = `${HEALTH_CACHE_KEY}:${relays.slice().sort().join(",")}`;
 
     // SWR: hydrate health immediately from compact stats cache or raw event cache
     let hasCached = false;
@@ -928,18 +1120,22 @@ export function useSwarmHealth(): UseSwarmHealthResult {
         setStatus("degraded");
         hasCached = true;
       }
+    } else {
+      setStatsHealth(null);
     }
-    const cachedInit = cacheGet<Event[]>(HEALTH_CACHE_KEY);
+    const cachedInit = cacheGet<Event[]>(scopedHealthKey);
     if (cachedInit && Array.isArray(cachedInit.data) && cachedInit.data.length > 0) {
       setEvents(cachedInit.data);
       if (!hasCached) setStatus("degraded");
       hasCached = true;
+    } else {
+      setEvents([]);
     }
 
     const pool = new RelayPool(relays, { timeoutMs: 12000 });
     let edgeGeneratedAt: number | null = null;
 
-    // Shares the single memoized /api/stats.json request (~200 KB edge-cached, zero extra fetch)
+    // Shares the single memoized /stats.json request (~200 KB edge-cached, zero extra fetch)
     const edgeReady = useEdge
       ? fetchDefaultHttpStats(relays).then((stats) => {
           if (cancelled || !stats || !Array.isArray(stats.archives) || stats.archives.length === 0) return;
@@ -1005,7 +1201,7 @@ export function useSwarmHealth(): UseSwarmHealthResult {
       if (cancelled) return;
       const reports = Array.from(latestByPair.values());
       if (reports.length > 0) {
-        if (!deltaOnly && reports.length <= 1500) cacheSet(HEALTH_CACHE_KEY, reports);
+        if (!deltaOnly && reports.length <= 1500) cacheSet(scopedHealthKey, reports);
         setEvents(reports);
       }
       setStatus(opened < relays.length && edgeGeneratedAt === null ? "degraded" : "open");
@@ -1014,7 +1210,7 @@ export function useSwarmHealth(): UseSwarmHealthResult {
       cancelled = true;
       pool.close();
     };
-  }, []);
+  }, [relaysEpoch]);
 
   const index = useMemo(() => {
     const base = statsHealth
