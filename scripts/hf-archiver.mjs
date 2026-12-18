@@ -47,11 +47,11 @@ const {
 const {
   OAP_LOCATION_EVENT_KIND,
   OAP_MANIFEST_EVENT_KIND,
-  OAP_VERSION,
   computeOapTreeSha256,
-  createOapLocationEvent,
-  createOapManifestEvent,
 } = await import(pathToFileURL(path.join(CORE_DIR, "oap.js")).href);
+const { createOapArchiveEvents } = await import(
+  pathToFileURL(path.join(CORE_DIR, "oap-records.js")).href
+);
 const { RelayPool } = await import(pathToFileURL(path.join(CORE_DIR, "relay.js")).href);
 
 // Resolve nostr-tools from packages/core (works cleanly under pnpm strict node_modules)
@@ -167,50 +167,10 @@ export function canonicalPieceLength(totalBytes) {
 
 export function buildArchiverOapEvents(input, pieceLength, sk) {
   if (!input.oapContentId) return null;
-  const logicalItemId =
-    input.type === "dataset"
-      ? `oap-item:ai:dataset:${input.modelId}`
-      : `oap-item:ai:${input.modelId}`;
-  const domainTag = input.type === "dataset" ? "ai-datasets" : "ai-models";
-  const basePayload = {
-    bittorrent: {
-      btih: input.infoHashHex,
-      btmh: input.infoHashV2Hex || null,
-      packing: "canonical-v1.1",
-      piece_length: pieceLength,
-    },
-    content_id: input.oapContentId,
-    file_count: input.files.length,
-    formats: input.formats || [],
-    ...(input.license ? { license: input.license } : {}),
-    logical_item_id: logicalItemId,
-    oap_version: OAP_VERSION,
-    ...(input.revision ? { revision: input.revision } : {}),
-    title: input.title,
-    total_size: input.totalSize,
-    type: "manifest",
-    ...(input.upstream ? { upstream: input.upstream } : {}),
-  };
-  let payloadJson = JSON.stringify({
-    ...basePayload,
-    files: input.files.map((f) => ({ path: f.name, sha256: f.sha256, size: f.size })),
-    tree_mode: "inline",
-  });
-  if (Buffer.byteLength(payloadJson, "utf8") > 420 * 1024) {
-    payloadJson = JSON.stringify({ ...basePayload, tree_mode: "detached" });
-  }
-  const manifestEvent = createOapManifestEvent(
-    {
-      contentId: input.oapContentId,
-      domainTag,
-      logicalItemId,
-      mode: "inline",
-      payloadJson,
-      recordType: "manifest",
-    },
-    sk,
-  );
-
+  const isDataset = input.type === "dataset";
+  const repoId = input.hfRepoId || input.modelId;
+  const [owner, repo] = repoId.split("/");
+  const root = input.rootName || canonicalRepoName(repoId, input.revision);
   const magnetParts = [`xt=urn:btih:${input.infoHashHex}`];
   if (input.infoHashV2Hex) {
     magnetParts.push(`xt=urn:btmh:1220${input.infoHashV2Hex}`);
@@ -220,19 +180,46 @@ export function buildArchiverOapEvents(input, pieceLength, sk) {
   for (const tr of input.trackers || []) {
     magnetParts.push(`tr=${encodeURIComponent(tr)}`);
   }
-  const endpoints = [
-    { priority: 10, protocol: "bittorrent", uri: `magnet:?${magnetParts.join("&")}` },
-    ...(input.webSeeds || []).map((uri) => ({ priority: 20, protocol: "https", uri })),
-    ...(input.flatWebSeeds || []).map((uri) => ({ priority: 30, protocol: "https", uri })),
-  ];
-  const locationEvent = createOapLocationEvent(
-    {
-      contentId: input.oapContentId,
-      endpoints,
+  return createOapArchiveEvents({
+    contentId: input.oapContentId,
+    logicalItemId: (isDataset ? "oap-item:ai:dataset/" : "oap-item:ai:") + input.modelId,
+    domainTag: isDataset ? "ai-datasets" : "ai-models",
+    title: input.title,
+    files: input.files,
+    license: input.license,
+    treeBaseUrl: process.env.ARCHIVER_OAP_TREE_URL,
+    provenance: {
+      upstream_source: "huggingface", upstream_owner: owner, upstream_repo: repo,
+      upstream_revision: input.revision, canonical_root_name: root,
+      ...(input.upstream ? { upstream_url: input.upstream } : {}),
     },
-    sk,
-  );
-  return { manifestEvent, locationEvent };
+    endpoints: [{
+      transport: "bittorrent", packing_profile: "canonical-v1.1",
+      btih: input.infoHashHex,
+      ...(input.infoHashV2Hex ? { btmh: "1220" + input.infoHashV2Hex } : {}),
+      piece_length: pieceLength, root_name: root,
+      magnet: "magnet:?" + magnetParts.join("&"),
+      webseeds: input.webSeeds || [],
+    }, ...(input.flatWebSeeds || []).map(uri => ({ transport: "https", uri }))],
+  }, sk);
+}
+
+// A separate static directory keeps the private archiver API authenticated.
+// Never announce detached metadata before an independent public read succeeds.
+async function hostOapTree(tree) {
+  const dir = process.env.ARCHIVER_OAP_TREE_DIR;
+  if (!dir) throw new Error("Set ARCHIVER_OAP_TREE_DIR for detached OAP trees");
+  mkdirSync(dir, { recursive: true });
+  const dest = path.join(dir, tree.id + ".json");
+  const tmp = dest + "." + randomBytes(8).toString("hex") + ".tmp";
+  try {
+    writeFileSync(tmp, tree.json, { flag: "wx" });
+    renameSync(tmp, dest);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+  const res = await fetch(tree.url, { redirect: "error", signal: AbortSignal.timeout(15000) });
+  if (!res.ok || (await res.text()) !== tree.json) throw new Error("Detached OAP tree readback failed");
 }
 
 export function sanitizeSubsetLabel(subset) {
@@ -802,7 +789,7 @@ async function runSelfTest() {
     testSk,
   );
   const compactedParsed = parseModelEvent(compactedSigned);
-  if (!compactedParsed || compactedParsed.oapContentId !== expectedOapId) {
+  if (!compactedParsed || compactedParsed.oapContentId || compactedParsed.claimedOapContentId !== expectedOapId) {
     throw new Error("SELF-TEST FAIL (compacted NIP-35 oapContentId preservation mismatch)");
   }
   const oapDual = buildArchiverOapEvents(
@@ -826,7 +813,7 @@ async function runSelfTest() {
     testSk,
   );
   if (
-    !oapDual ||
+    !oapDual || !verifyEvent(oapDual.keysetEvent) ||
     oapDual.manifestEvent.kind !== OAP_MANIFEST_EVENT_KIND ||
     oapDual.locationEvent.kind !== OAP_LOCATION_EVENT_KIND ||
     !verifyEvent(oapDual.manifestEvent) ||
@@ -1884,24 +1871,28 @@ async function processJob(job, sk, lane) {
   let oapManifestEventId = null;
   let oapLocationEventId = null;
   if (OAP_DUAL_EMIT && input.oapContentId) {
-    const oapEvents = buildArchiverOapEvents(input, pieceLength, sk);
-    if (oapEvents) {
-      oapManifestEventId = oapEvents.manifestEvent.id;
-      oapLocationEventId = oapEvents.locationEvent.id;
-      await Promise.all(
-        PUBLISH_RELAYS.map(async (relayUrl) => {
-          const pool = new RelayPool([relayUrl], { timeoutMs: 12_000 });
-          try {
-            await pool.connect();
-            await pool.publish(oapEvents.manifestEvent);
-            await pool.publish(oapEvents.locationEvent);
-          } catch (err) {
-            console.error(`[archiver] OAP dual-emit warn (${relayUrl}): ${err.message}`);
-          } finally {
-            pool.close();
+    try {
+      const records = buildArchiverOapEvents({ ...input, hfRepoId, rootName: name }, pieceLength, sk);
+      if (records.detachedTree) await hostOapTree(records.detachedTree);
+      await Promise.all(acceptedBy.map(async (relayUrl) => {
+        const pool = new RelayPool([relayUrl], { timeoutMs: 12_000 });
+        try {
+          await pool.connect();
+          for (const event of [records.keysetEvent, records.manifestEvent, records.locationEvent]) {
+            const result = await pool.publish(event);
+            if (!result.accepted) throw new Error("OAP record rejected or timed out: " + event.id);
+            if (event === records.manifestEvent) oapManifestEventId = event.id;
+            if (event === records.locationEvent) oapLocationEventId = event.id;
           }
-        }),
-      );
+        } catch (err) {
+          console.error(`[archiver] OAP dual-emit warn (${relayUrl}): ${err.message}`);
+        } finally {
+          pool.close();
+        }
+      }));
+    } catch (err) {
+      // The kind-2003 publish already succeeded. Keep that job successful.
+      console.error(`[archiver] OAP dual-emit skipped: ${err.message}`);
     }
   }
 

@@ -133,6 +133,12 @@ export interface ModelPublishInput {
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
+function completeTree(files: ParsedModelFile[], size: number | undefined, description = "") {
+  if (size !== undefined && files.reduce((n, f) => n + f.size, 0) !== size) return null;
+  if (/\b\d+\s+total\s+files;\s+\d+\s+inline\s+entries\b/i.test(description)) return null;
+  return computeOapTreeSha256(files);
+}
+
 export function buildModelTags(input: ModelPublishInput): string[][] {
   const infoHashHex = input.infoHashHex.toLowerCase();
   if (!/^[0-9a-f]{40,64}$/.test(infoHashHex)) {
@@ -154,12 +160,16 @@ export function buildModelTags(input: ModelPublishInput): string[][] {
     }
     tags.push(["i", `btmh:1220${v2}`]);
   }
+  const computed = completeTree(input.files, input.totalSize, input.description);
   const oapContentId =
     input.oapContentId === null
       ? null
       : input.oapContentId !== undefined
         ? input.oapContentId.trim().toLowerCase()
-        : computeOapTreeSha256(input.files);
+        : computed;
+  if (computed && oapContentId && computed !== oapContentId) {
+    throw new Error("buildModelTags: OAP ID does not match the file tree");
+  }
   if (oapContentId) {
     if (!isValidOapContentId(oapContentId)) {
       throw new Error(`buildModelTags: invalid OAP content ID "${input.oapContentId}"`);
@@ -239,7 +249,9 @@ export interface ParsedModelEvent {
   infoHashHex: string;
   /** v2 infohash (64 hex) from `["i", "btmh:1220…"]` */
   infoHashV2?: string;
-  /** OAP v0.5 content ID (`oap:tree:sha256:<hex>`) from `["i", "oap:..."]` or complete file SHA-256s */
+  /** Publisher claim only, never used for matching. */
+  claimedOapContentId?: string;
+  /** Computed from complete signed file metadata. File bytes still need verification. */
   oapContentId?: string;
   /** "model" unless the event says `["type", "dataset"]` */
   type: ModelType;
@@ -362,9 +374,6 @@ export function parseModelEvent(
   const rawTotal = hasExplicitSize ? Number(sizeTag) : filesTotalSize;
   if (!Number.isSafeInteger(rawTotal) || rawTotal < 0) return null;
   const totalSize = rawTotal;
-  const canSynthesizeOapTree =
-    (!hasExplicitSize || filesTotalSize === totalSize) &&
-    !/\b\d+\s+total\s+files;\s+\d+\s+inline\s+entries\b/i.test(event.content);
 
   const FLAT_HF_RESOLVE_RE =
     /^https:\/\/huggingface\.co\/(?:datasets\/)?[^/]+\/[^/]+\/resolve\/[^/]+\/?$/i;
@@ -415,8 +424,10 @@ export function parseModelEvent(
     description: event.content,
   };
   if (infoHashV2) out.infoHashV2 = infoHashV2;
-  const derivedOapId =
-    explicitOapContentId ?? (canSynthesizeOapTree ? computeOapTreeSha256(files) : null) ?? undefined;
+  const derivedOapId = completeTree(files, totalSize, event.content);
+  if (explicitOapContentId && explicitOapContentId !== derivedOapId) {
+    out.claimedOapContentId = explicitOapContentId;
+  }
   if (derivedOapId) out.oapContentId = derivedOapId;
   const revision = first("revision") ?? (ofRevision || undefined);
   if (revision && SAFE_REVISION.test(revision) && !revision.includes("..")) {

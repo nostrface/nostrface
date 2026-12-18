@@ -1,14 +1,12 @@
+import { createOapArchiveEvents } from "../src/oap-records.js";
 import { describe, it, expect } from "vitest";
 import { finalizeEvent, generateSecretKey, verifyEvent } from "nostr-tools";
 import {
   OAP_LEGACY_MANIFEST_EVENT_KIND,
   OAP_LOCATION_EVENT_KIND,
   OAP_MANIFEST_EVENT_KIND,
-  OAP_VERSION,
   compareOapPathsComponentWise,
   computeOapTreeSha256,
-  createOapLocationEvent,
-  createOapManifestEvent,
   shouldExcludeOapPath,
 } from "../src/oap.js";
 import { buildModelTags, createModelEvent, parseModelEvent, MODEL_EVENT_KIND } from "../src/nip35.js";
@@ -157,7 +155,17 @@ describe("OAP v0.5 tree identity & Kind 3420 / 33420 dual-emission", () => {
       },
       sk,
     );
-    expect(parseModelEvent(compacted)!.oapContentId).toBe(GOLDEN_2_LEAF_OAP_ID);
+    expect(parseModelEvent(compacted)!.oapContentId).toBeUndefined();
+    expect(parseModelEvent(compacted)!.claimedOapContentId).toBe(GOLDEN_2_LEAF_OAP_ID);
+
+    const falseId = "oap:tree:sha256:" + "1".repeat(64);
+    const conflicting = finalizeEvent({
+      kind: MODEL_EVENT_KIND, content: "", created_at: 1735689600,
+      tags: [...legacy.tags, ["i", falseId]],
+    }, sk);
+    expect(parseModelEvent(conflicting)).toMatchObject({
+      claimedOapContentId: falseId, oapContentId: GOLDEN_2_LEAF_OAP_ID,
+    });
 
     // Legacy truncated kind:2003 event (declared size > sum of inline files, no explicit oap tag)
     // leaves oapContentId unresolved per oap.nostrface@0.1 §2.
@@ -180,66 +188,56 @@ describe("OAP v0.5 tree identity & Kind 3420 / 33420 dual-emission", () => {
     expect(parseModelEvent(legacyTruncated)!.oapContentId).toBeUndefined();
   });
 
-  it("creates signed OAP Kind 3420 manifest and Kind 33420 addressable location events", () => {
-    expect(OAP_MANIFEST_EVENT_KIND).toBe(3420);
+  // These deterministic IDs were independently checked with oap-go VerifyGenesis,
+  // VerifyManifest, VerifyLocation and VerifyDetachedTree.
+  const archive = {
+    files: GOLDEN_2_LEAF_FILES.slice(0, 1),
+    contentId: computeOapTreeSha256(GOLDEN_2_LEAF_FILES.slice(0, 1))!,
+    endpoints: [{ transport: "bittorrent" as const }],
+    logicalItemId: "oap-item:ai:test/foo", title: "Test", createdAt: 1735689600,
+  };
+  it.each([
+    [0, "03eaa8a57704721a254b011e23b1019c9a5167373483b2f067d7f1eec4bd6f73"],
+    [9999, "d21e9ea6a69cdabdfda2942b8533c3a93dd9fd0876f9a978622e116eabacd5e1"],
+  ] as const)("signs native records at inline limit %i", (inlineLimit, digest) => {
+    const records = createOapArchiveEvents({
+      ...archive, inlineLimit, treeBaseUrl: "https://example.org/trees",
+    }, new Uint8Array(32).fill(1));
+    const { keysetEvent, manifestEvent, locationEvent, detachedTree } = records;
+    const pub = "oap-pub:blake3:2ad4b1613d80eef9c58efe5e5af3c0cd724b145392b1b17e563ebfa315e05166";
+    for (const event of [keysetEvent, manifestEvent, locationEvent]) {
+      expect(verifyEvent(event)).toBe(true);
+      expect(JSON.parse(event.content).signatures[0].sig).toMatch(/^[0-9a-f]{128}$/);
+      expect(event.tags).toContainEqual(["p_oap", pub]);
+    }
+    expect(keysetEvent.kind).toBe(OAP_MANIFEST_EVENT_KIND);
+    expect(manifestEvent.kind).toBe(3420);
     expect(OAP_LEGACY_MANIFEST_EVENT_KIND).toBe(13420);
-    const sk = generateSecretKey();
-    const pubId = `oap-pub:blake3:${"11".repeat(32)}`;
-    const manifestEv = createOapManifestEvent(
-      {
-        contentId: GOLDEN_2_LEAF_OAP_ID,
-        logicalItemId: "oap-item:ai:unsloth/Qwen4-35B-A3B-GGUF",
-        publisherId: pubId,
-        payloadJson: JSON.stringify({
-          oap_version: OAP_VERSION,
-          type: "manifest",
-          content_id: GOLDEN_2_LEAF_OAP_ID,
-        }),
-        slices: ["s00", "s01"],
-        createdAt: 1735689600,
-      },
-      sk,
-    );
-    expect(manifestEv.kind).toBe(3420);
-    expect(verifyEvent(manifestEv)).toBe(true);
-    expect(manifestEv.tags).toContainEqual(["oap", "0.5"]);
-    expect(manifestEv.tags).toContainEqual(["t_oap", "manifest"]);
-    expect(manifestEv.tags).toContainEqual(["m", "inline"]);
-    expect(manifestEv.tags).toContainEqual(["c_oap", GOLDEN_2_LEAF_OAP_ID]);
-    expect(manifestEv.tags).toContainEqual(["i_oap", "oap-item:ai:unsloth/Qwen4-35B-A3B-GGUF"]);
-    expect(manifestEv.tags).toContainEqual(["p_oap", pubId]);
-    expect(manifestEv.tags).toContainEqual(["s_oap", "s00"]);
+    expect(manifestEvent.tags).toContainEqual(["x", digest]);
+    const manifest = JSON.parse(manifestEvent.content);
+    expect(manifest.manifest_id).toBe("oap-manifest:blake3:" + digest);
+    expect(locationEvent.kind).toBe(OAP_LOCATION_EVENT_KIND);
+    expect(locationEvent.tags).toContainEqual(["d", archive.contentId + ":" + pub]);
+    expect(locationEvent.tags).toContainEqual(["expiration", "1736294400"]);
+    expect(JSON.parse(locationEvent.content).manifest_id).toBe(manifest.manifest_id);
+    if (!inlineLimit) {
+      expect(JSON.parse(detachedTree!.json).tree_object_id).toBe(manifest.content.tree_object_id);
+      expect(manifest.metadata.extensions["org.nostrface.tree"].url).toBe(detachedTree!.url);
+    } else {
+      expect(manifest.content.entries).toHaveLength(1);
+      expect(detachedTree).toBeUndefined();
+    }
+  });
 
-    const locEv = createOapLocationEvent(
-      {
-        contentId: GOLDEN_2_LEAF_OAP_ID,
-        announcerId: pubId,
-        endpoints: [
-          {
-            protocol: "bittorrent",
-            uri: "magnet:?xt=urn:btih:74315edc8eadb7c1473b4d10134190175f932a36",
-            priority: 10,
-          },
-        ],
-        slices: ["s00"],
-        announcedAt: 1735689600,
-        expiresAt: 1736294400,
-      },
-      sk,
-    );
-    expect(locEv.kind).toBe(OAP_LOCATION_EVENT_KIND);
-    expect(verifyEvent(locEv)).toBe(true);
-    expect(locEv.tags).toContainEqual(["d", `${GOLDEN_2_LEAF_OAP_ID}:${pubId}`]);
-    expect(locEv.tags).toContainEqual(["c_oap", GOLDEN_2_LEAF_OAP_ID]);
-    expect(locEv.tags).toContainEqual(["p_oap", pubId]);
-    expect(locEv.tags).toContainEqual(["expiration", "1736294400"]);
+  it("refuses a detached manifest without a retrieval URL", () => {
+    expect(() => createOapArchiveEvents({ ...archive, inlineLimit: 0 }, generateSecretKey()))
+      .toThrow(/public tree directory/);
   });
 
   it("exports OAP helpers from both browser and node entry points", () => {
     for (const mod of [browserEntry, nodeEntry] as Record<string, unknown>[]) {
       expect(typeof mod.computeOapTreeSha256).toBe("function");
-      expect(typeof mod.createOapManifestEvent).toBe("function");
-      expect(typeof mod.createOapLocationEvent).toBe("function");
+      expect(typeof mod.createOapArchiveEvents).toBe("function");
     }
   });
 });

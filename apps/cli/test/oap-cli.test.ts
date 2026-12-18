@@ -78,6 +78,9 @@ describe("CLI OAP Content ID resolution & seeding guards", () => {
       ),
     )!;
 
+    expect(selectModelEvent([compactedEv], {
+      modelId: compactedEv.claimedOapContentId!,
+    }).selected).toBeNull();
     const allEligible = filterEligibleEvents([fullEv, compactedEv]);
     expect(allEligible).toHaveLength(1);
     expect(allEligible[0].modelId).toBe("unsloth/Qwen4-35B-A3B-GGUF");

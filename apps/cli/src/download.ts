@@ -246,7 +246,7 @@ export async function downloadModelFiles(
     for (const url of candidates) {
       try {
         const r = await downloadFile(url, dest, f.sha256);
-        if (r.status === "verified") {
+        if (r.status === "verified" && r.size === f.size) {
           results.push({ name: f.name, status: "verified", size: r.size, expected: f.sha256, url });
           done = true;
           break;
@@ -389,7 +389,7 @@ export async function resolveModelEvent(
   try {
     if (byOapId) {
       events = await pool.query({ kinds: [2003], "#i": [targetLower] });
-      if (events.length === 0) {
+      if (!events.some((ev) => parseModelEvent(ev)?.oapContentId === targetLower)) {
         events = await pool.query({ kinds: [2003], limit: 1000 });
       }
     } else {
@@ -438,7 +438,7 @@ export async function verifyAgainstEvent(
     const actual = await sha256File(dest);
     out.push({
       name: f.name,
-      status: actual === f.sha256.toLowerCase() ? "verified" : "tampered",
+      status: size === f.size && actual === f.sha256.toLowerCase() ? "verified" : "tampered",
       expected: f.sha256,
       actual,
       size,

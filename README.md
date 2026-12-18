@@ -120,6 +120,24 @@ NF_SCRAPE_NSEC=nsec1... node server/relay/dist/index.js --port=7284 \
 # (--scrape-nsec=nsec1... works too; minimum interval 1m)
 ```
 
+### Open Archive Protocol (OAP)
+
+NostrFace derives a [tree ID](https://github.com/OpenArchiveProtocol/spec) from
+signed file paths, byte sizes and SHA-256 digests. Use an
+`oap:tree:sha256:<64 hex digits>` ID with `nf download` or `/model/<id>`.
+The client checks the metadata first and verifies downloaded files separately.
+Compacted kind-2003 announcements retain the publisher’s claimed ID, but only
+complete trees qualify for content lookup. Torrent hash lookup still works.
+
+The HF archiver continues publishing kind 2003 by default. Set
+`ARCHIVER_OAP_DUAL_EMIT=1` to also publish a classical witness keyset and
+manifest (kind 3420), then a seven-day location (kind 33420). For large
+trees, configure `ARCHIVER_OAP_TREE_DIR` as a dedicated static directory and
+`ARCHIVER_OAP_TREE_URL` as its public HTTPS base URL. The archiver checks that
+the hosted JSON matches the generated tree before announcing it. Missing
+settings or failed readback skip native publication for that archive and
+leave the successful kind-2003 publication intact.
+
 Preview the web client:
 
 ```bash

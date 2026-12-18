@@ -8,6 +8,7 @@
 
 export * from "./nip35.js";
 export * from "./oap.js";
+export * from "./oap-records.js";
 export * from "./metainfo.js";
 export * from "./verify.js";
 export {
