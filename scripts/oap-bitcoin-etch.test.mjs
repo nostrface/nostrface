@@ -24,6 +24,7 @@ import {
   encodeOpReturnScript,
    encodeSegwitAddress,
   estimateAnchorTxVBytes,
+  evaluateMaxFeeGuard,
   hexToBytes,
   loadPendingUnanchoredCheckpoint,
   outputScriptLenForAddress,
@@ -711,4 +712,61 @@ test("buildPublicLineageState emits secret-free oap.bitcoin-lineage@0.6 and pres
   assert.equal(state.history[state.history.length - 1].txid, genesisTx);
   assert.equal(JSON.stringify(state).includes("must-never-leak"), false);
   assert.equal(JSON.stringify(state).includes("privKey"), false);
+});
+
+test("evaluateMaxFeeGuard & CLI --max-fee-rate defer high-fee broadcasts cleanly without mutating stateDir", () => {
+  assert.deepEqual(evaluateMaxFeeGuard({ feeRate: 25, maxFeeRate: "" }), {
+    deferred: false,
+    maxFeeRateSatPerVb: null,
+    message: null,
+  });
+  assert.deepEqual(evaluateMaxFeeGuard({ feeRate: 15, maxFeeRate: "15" }), {
+    deferred: false,
+    maxFeeRateSatPerVb: 15,
+    message: null,
+  });
+  const deferred = evaluateMaxFeeGuard({ feeRate: 28, maxFeeRate: "15" });
+  assert.equal(deferred.deferred, true);
+  assert.equal(deferred.maxFeeRateSatPerVb, 15);
+  assert.match(deferred.message, /exceeds --max-fee-rate=15/);
+  assert.throws(
+    () => evaluateMaxFeeGuard({ feeRate: 5, maxFeeRate: "0" }),
+    /Invalid --max-fee-rate/,
+  );
+
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "oap-etch-maxfee-"));
+  try {
+    const stateDir = path.join(tmp, "state");
+    const dummyWif = "cVt4o7BGAig1UXywgGSmARhxMdzP5qvQsxKkSsc1XEkw3tDTQFpy";
+    const out = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          path.join(REPO_ROOT, "scripts/oap-bitcoin-etch.mjs"),
+          `--state-dir=${stateDir}`,
+          "--network=signet",
+          "--signer=wif",
+          "--fee-rate=28",
+          "--max-fee-rate=15",
+          "--broadcast",
+        ],
+        {
+          encoding: "utf8",
+          env: { ...process.env, OAP_BTC_PRIVKEY: dummyWif },
+        },
+      ),
+    );
+    assert.equal(out.status, "deferred_high_fee_rate");
+    assert.equal(out.selectedFeeRateSatPerVb, 28);
+    assert.equal(out.maxFeeRateSatPerVb, 15);
+    assert.equal(
+      loadPendingUnanchoredCheckpoint(
+        path.join(stateDir, "oap.sqlite"),
+        path.join(stateDir, "bundles"),
+      ),
+      null,
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

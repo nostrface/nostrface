@@ -1818,6 +1818,30 @@ export async function resolveBtcUsd({
   return { btcUsd: FALLBACK_BTC_USD, btcUsdSource: "fallback" };
 }
 
+/**
+ * Unattended fee-spike circuit breaker (`--max-fee-rate=<sat/vB>`).
+ * Returns `{ deferred: true }` when `feeRate > maxFeeRate` so scheduled weekly
+ * runs defer cleanly without mutating `oap.sqlite` or burning the Baton UTXO.
+ */
+export function evaluateMaxFeeGuard({ feeRate, maxFeeRate } = {}) {
+  if (maxFeeRate == null || String(maxFeeRate).trim() === "") {
+    return { deferred: false, maxFeeRateSatPerVb: null, message: null };
+  }
+  const cap = Number(maxFeeRate);
+  if (!(cap > 0) || !Number.isFinite(cap)) {
+    throw new Error(`Invalid --max-fee-rate=${maxFeeRate}`);
+  }
+  const live = Number(feeRate);
+  if (live > cap) {
+    return {
+      deferred: true,
+      maxFeeRateSatPerVb: cap,
+      message: `Selected fee rate (${live} sat/vB) exceeds --max-fee-rate=${cap} sat/vB; deferring broadcast.`,
+    };
+  }
+  return { deferred: false, maxFeeRateSatPerVb: cap, message: null };
+}
+
 function parseArg(name, fallback = "") {
   const prefix = `--${name}=`;
   const hit = process.argv.find((a) => a.startsWith(prefix));
@@ -1914,9 +1938,54 @@ Options:
         .filter(Boolean)
     : readDefaultRelaysFromStore();
 
+  const esploraBase = parseArg("esplora-api", defaultEsploraBase(network));
+  const maxFeeRateArg = explicitArg(process.argv, "max-fee-rate");
+  // Validate --max-fee-rate syntax immediately during preflight before touching disk
+  evaluateMaxFeeGuard({ feeRate: 0, maxFeeRate: maxFeeRateArg });
+
+  let feeRate = Number(parseArg("fee-rate", "0"));
+  if (!(feeRate > 0)) {
+    if (esploraBase && network !== "regtest") {
+      try {
+        const fees = await fetchEsploraJson(
+          `${esploraBase}/v1/fees/recommended`,
+        );
+        feeRate = Number(
+          fees.economyFee || fees.hourFee || fees.halfHourFee || 2,
+        );
+      } catch {
+        feeRate = 2;
+      }
+    } else {
+      feeRate = 2;
+    }
+  }
+
+  const feeGuard = evaluateMaxFeeGuard({
+    feeRate,
+    maxFeeRate: maxFeeRateArg,
+  });
+  if (broadcast && network !== "regtest" && feeGuard.deferred) {
+    logProgress("1/6", feeGuard.message);
+    console.log(
+      JSON.stringify(
+        {
+          status: "deferred_high_fee_rate",
+          network,
+          selectedFeeRateSatPerVb: feeRate,
+          maxFeeRateSatPerVb: feeGuard.maxFeeRateSatPerVb,
+          message: feeGuard.message,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
   logProgress(
     "1/6",
-    `Starting ${broadcast ? `LIVE BROADCAST (${network}, signer=${signerMode})` : `DRY-RUN (${network})`} · namespace=${namespace}`,
+    `Starting ${broadcast ? `LIVE BROADCAST (${network}, signer=${signerMode}, fee=${feeRate} sat/vB${feeGuard.maxFeeRateSatPerVb ? `, max=${feeGuard.maxFeeRateSatPerVb}` : ""})` : `DRY-RUN (${network})`} · namespace=${namespace}`,
   );
 
   // Stage dry-runs in an isolated temp workspace so persistent oap.sqlite is never dirtied
@@ -2173,25 +2242,6 @@ Options:
     const carBytesLen = existsSync(carFile) ? readFileSync(carFile).length : 0;
     const compactIndexBytes = 64 + Number(importReport.imported_count || checkpointReport.item_count) * 52;
 
-    const esploraBase = parseArg("esplora-api", defaultEsploraBase(network));
-    let feeRate = Number(parseArg("fee-rate", "0"));
-    if (!(feeRate > 0)) {
-      if (esploraBase && network !== "regtest") {
-        try {
-          const fees = await fetchEsploraJson(
-            `${esploraBase}/v1/fees/recommended`,
-          );
-          feeRate = Number(
-            fees.economyFee || fees.hourFee || fees.halfHourFee || 2,
-          );
-        } catch {
-          feeRate = 2;
-        }
-      } else {
-        feeRate = 2;
-      }
-    }
-
     const price = await resolveBtcUsd({
       explicit: explicitArg(process.argv, "btc-usd"),
       esploraBase: network === "regtest" ? "" : esploraBase,
@@ -2257,6 +2307,7 @@ Options:
         decodedByOapCli: decodedOpReturn,
       },
       selectedFeeRateSatPerVb: feeRate,
+      maxFeeRateSatPerVb: feeGuard.maxFeeRateSatPerVb,
       btcUsd: price.btcUsd,
       btcUsdSource: price.btcUsdSource,
       costEstimates,
