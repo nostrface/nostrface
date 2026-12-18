@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
+import { loadOrCreateLocalKey } from "@nostrface/core";
 import { DEFAULT_RELAYS } from "./store";
 import {
   BUILTIN_CHAT_CHANNELS,
@@ -10,9 +11,13 @@ import {
   closePublicChat,
   deriveChannelId,
   getPublicChatUiState,
+  loadChatIdentityMode,
+  loadOrCreateAnonChatKey,
   openPublicChat,
   parseChatMessageEvent,
   resolveRouteChatChannel,
+  rotateAnonChatKey,
+  saveChatIdentityMode,
   setPublicChatUnreadCount,
   togglePublicChat,
   tokenizeChatContent,
@@ -144,6 +149,28 @@ describe("NIP-28 kind:42 event building & strict verification", () => {
       display_name: "XBToshi",
       nip05: "_@openarchiveprotocol.org",
     });
+  });
+});
+
+describe("Isolated anonymous chat identity (burner npub)", () => {
+  it("isolates the anonymous chat key from the primary local key and supports rotation", () => {
+    expect(loadChatIdentityMode()).toBe("primary");
+    saveChatIdentityMode("anon");
+    expect(loadChatIdentityMode()).toBe("anon");
+
+    const primary = loadOrCreateLocalKey();
+    const anon1 = loadOrCreateAnonChatKey();
+    const anon1Reloaded = loadOrCreateAnonChatKey();
+
+    expect(anon1.pubkey).toMatch(/^[0-9a-f]{64}$/);
+    expect(anon1.pubkey).not.toBe(primary.pubkey.toLowerCase());
+    expect(anon1Reloaded.pubkey).toBe(anon1.pubkey);
+
+    const anon2 = rotateAnonChatKey();
+    expect(anon2.pubkey).toMatch(/^[0-9a-f]{64}$/);
+    expect(anon2.pubkey).not.toBe(anon1.pubkey);
+    expect(anon2.pubkey).not.toBe(primary.pubkey.toLowerCase());
+    expect(loadOrCreateAnonChatKey().pubkey).toBe(anon2.pubkey);
   });
 });
 

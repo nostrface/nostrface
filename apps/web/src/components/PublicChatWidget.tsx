@@ -6,8 +6,9 @@
  *   Tor `.onion` isolation and automatic reconnect on relay/network changes.
  * - Built-in rooms (`#general`, `#models`, `#swarm`) + automatic contextual room
  *   whenever viewing a model or dataset card.
- * - Signs seamlessly with NIP-07 (`window.nostr`) when available, falling back
- *   to the local browser key (`loadOrCreateLocalKey()`) with zero signup friction.
+ * - Switchable identity: toggle anytime between Primary identity (NIP-07 `window.nostr`
+ *   or primary local key) and an isolated Anonymous burner `npub` (with 1-click
+ *   `New npub` rotation) that never touches NIP-07 or overwrites `openweights:nsec`.
  * - Inline `kind: 0` display handle editor, NIP-28 reply threading, Web-of-Trust
  *   distance badges, one-click local mute, and XSS-safe rich token rendering.
  * - Hides the floating bottom-right pill on full-bleed 3D HUD routes (`isFullBleed`)
@@ -26,15 +27,18 @@ import {
   Check,
   ChevronDown,
   CornerDownRight,
+  EyeOff,
   Hash,
   MessageSquare,
   Pencil,
+  RefreshCw,
   Reply,
   Send,
+  UserCheck,
   VolumeX,
   X,
 } from "lucide-react";
-import type { Event } from "nostr-tools";
+import type { Event, EventTemplate } from "nostr-tools";
 import {
   RelayPool,
   finalizeWithLocalKey,
@@ -52,7 +56,7 @@ import {
 } from "../lib/socialGraph";
 import { observeProfileEvent, rememberProfile, useProfile } from "../lib/profiles";
 import { coolName } from "../lib/coolName";
-import { relativeTime, toNpub } from "../lib/format";
+import { relativeTime, toNpub, truncPubkey } from "../lib/format";
 import { useT } from "../lib/i18n";
 import {
   BUILTIN_CHAT_CHANNELS,
@@ -62,16 +66,21 @@ import {
   buildProfileNameTemplate,
   clearRequestedChatChannel,
   closePublicChat,
+  loadChatIdentityMode,
   loadChatLastReadMap,
+  loadOrCreateAnonChatKey,
   openPublicChat,
   parseChatMessageEvent,
   resolveRouteChatChannel,
+  rotateAnonChatKey,
+  saveChatIdentityMode,
   saveChatLastRead,
   setPublicChatUnreadCount,
   togglePublicChat,
   tokenizeChatContent,
   usePublicChatUiState,
   type ChatChannelSpec,
+  type ChatIdentityMode,
   type ParsedChatMessage,
 } from "../lib/publicChat";
 import { StatusDot } from "./ui";
@@ -272,13 +281,31 @@ export default function PublicChatWidget({
   const [onlineRelayCount, setOnlineRelayCount] = useState(0);
   const [initialSynced, setInitialSynced] = useState(false);
   const [muteVersion, setMuteVersion] = useState(0);
-  const [muteNotice, setMuteNotice] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
 
-  // Identity & inline kind:0 handle editor
-  const [identity, setIdentity] = useState<{ pubkey: string; source: "nip07" | "local" } | null>(
-    null,
+  // Switchable Identity: Primary (NIP-07 / primary local key) vs. isolated Anonymous burner npub
+  const [identityMode, setIdentityMode] = useState<ChatIdentityMode>(() =>
+    loadChatIdentityMode(),
   );
-  const myProfile = useProfile(identity?.pubkey ?? null);
+  const [primaryIdentity, setPrimaryIdentity] = useState<{
+    pubkey: string;
+    source: "nip07" | "local";
+  } | null>(null);
+  const [anonKey, setAnonKey] = useState<{ pubkey: string; secretKey: Uint8Array }>(() =>
+    loadOrCreateAnonChatKey(),
+  );
+
+  const activeIdentity = useMemo<{
+    pubkey: string;
+    source: "nip07" | "local" | "anon";
+  } | null>(() => {
+    if (identityMode === "anon") {
+      return { pubkey: anonKey.pubkey, source: "anon" };
+    }
+    return primaryIdentity;
+  }, [identityMode, anonKey.pubkey, primaryIdentity]);
+
+  const myProfile = useProfile(activeIdentity?.pubkey ?? null);
   const [editingHandle, setEditingHandle] = useState(false);
   const [handleDraft, setHandleDraft] = useState("");
   const [savingHandle, setSavingHandle] = useState(false);
@@ -295,10 +322,27 @@ export default function PublicChatWidget({
 
   const poolRef = useRef<RelayPool | null>(null);
   const subRef = useRef<RelaySubscription | null>(null);
+  const primaryLocalKeyRef = useRef<{ pubkey: string; secretKey: Uint8Array } | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stickToBottomRef = useRef(true);
   const lastReadRef = useRef<Record<string, number>>(loadChatLastReadMap());
   const sessionStartSecRef = useRef<number>(Math.floor(Date.now() / 1000));
+
+  const flashNotice = useCallback((msg: string) => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    setInfoNotice(msg);
+    noticeTimerRef.current = setTimeout(() => {
+      setInfoNotice(null);
+      noticeTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
 
   // Ensure selected channel always points to an available tab
   const activeChannel = useMemo(
@@ -314,15 +358,16 @@ export default function PublicChatWidget({
     clearRequestedChatChannel();
   }, [ui.requestedChannelSlug, channels]);
 
-  // Resolve active Nostr identity (NIP-07 preferred, fallback to browser local key)
+  // Resolve primary Nostr identity ONLY when in primary mode (never trigger NIP-07 prompts while in anon mode!)
   useEffect(() => {
+    if (identityMode === "anon") return;
     let cancelled = false;
-    const syncIdentity = async () => {
+    const syncPrimaryIdentity = async () => {
       if (isNip07Available()) {
         try {
           const pk = await (globalThis as any).nostr.getPublicKey();
           if (!cancelled && typeof pk === "string" && /^[0-9a-f]{64}$/i.test(pk)) {
-            setIdentity({ pubkey: pk.toLowerCase(), source: "nip07" });
+            setPrimaryIdentity({ pubkey: pk.toLowerCase(), source: "nip07" });
             return;
           }
         } catch {
@@ -330,16 +375,19 @@ export default function PublicChatWidget({
         }
       }
       try {
-        const { pubkey } = loadOrCreateLocalKey();
+        if (!primaryLocalKeyRef.current) {
+          const k = loadOrCreateLocalKey();
+          primaryLocalKeyRef.current = { pubkey: k.pubkey.toLowerCase(), secretKey: k.secretKey };
+        }
         if (!cancelled) {
-          setIdentity({ pubkey: pubkey.toLowerCase(), source: "local" });
+          setPrimaryIdentity({ pubkey: primaryLocalKeyRef.current.pubkey, source: "local" });
         }
       } catch {
         /* localStorage unavailable */
       }
     };
-    void syncIdentity();
-  }, [ui.isOpen]);
+    void syncPrimaryIdentity();
+  }, [ui.isOpen, identityMode]);
 
   // Re-filter on local mute updates
   useEffect(() => {
@@ -536,6 +584,13 @@ export default function PublicChatWidget({
     [visibleByChannel, activeChannel.channelId],
   );
 
+  const ownPubkeys = useMemo(() => {
+    const s = new Set<string>();
+    if (primaryIdentity?.pubkey) s.add(primaryIdentity.pubkey);
+    if (anonKey.pubkey) s.add(anonKey.pubkey);
+    return s;
+  }, [primaryIdentity?.pubkey, anonKey.pubkey]);
+
   // Mark active channel read while open; compute unread counts for closed widget & inactive tabs
   const unreadByChannel = useMemo(() => {
     const counts = new Map<string, number>();
@@ -549,7 +604,7 @@ export default function PublicChatWidget({
       }
       let c = 0;
       for (const m of list) {
-        if (m.createdAt > baseline && m.pubkey !== identity?.pubkey) {
+        if (m.createdAt > baseline && !ownPubkeys.has(m.pubkey)) {
           c += 1;
         }
       }
@@ -557,7 +612,7 @@ export default function PublicChatWidget({
       totalUnread += c;
     }
     return { counts, totalUnread };
-  }, [channels, visibleByChannel, ui.isOpen, activeChannel.channelId, identity?.pubkey]);
+  }, [channels, visibleByChannel, ui.isOpen, activeChannel.channelId, ownPubkeys]);
 
   useEffect(() => {
     if (ui.isOpen) {
@@ -589,19 +644,55 @@ export default function PublicChatWidget({
     stickToBottomRef.current = distanceFromBottom < 48;
   };
 
-  const signTemplate = async (template: ReturnType<typeof buildChatMessageTemplate>) => {
-    if (isNip07Available()) {
-      try {
-        const signed = await signWithNip07(template);
-        setIdentity({ pubkey: signed.pubkey.toLowerCase(), source: "nip07" });
-        return signed;
-      } catch (err) {
-        // If user explicitly has a NIP-07 extension and rejected or failed signing, surface error
-        throw err;
+  const handleToggleIdentityMode = () => {
+    setEditingHandle(false);
+    setErrorMsg(null);
+    if (identityMode === "primary") {
+      const freshOrSaved = loadOrCreateAnonChatKey();
+      setAnonKey(freshOrSaved);
+      saveChatIdentityMode("anon");
+      setIdentityMode("anon");
+      flashNotice(t("chat.identity.anonNotice", { npub: truncPubkey(freshOrSaved.pubkey) }));
+    } else {
+      saveChatIdentityMode("primary");
+      setIdentityMode("primary");
+      if (!primaryLocalKeyRef.current) {
+        const k = loadOrCreateLocalKey();
+        primaryLocalKeyRef.current = { pubkey: k.pubkey.toLowerCase(), secretKey: k.secretKey };
       }
+      const pk = primaryIdentity?.pubkey ?? primaryLocalKeyRef.current.pubkey;
+      flashNotice(t("chat.identity.primaryNotice", { npub: truncPubkey(pk) }));
     }
-    const { secretKey, pubkey } = loadOrCreateLocalKey();
-    setIdentity({ pubkey: pubkey.toLowerCase(), source: "local" });
+  };
+
+  const handleRotateAnonKey = () => {
+    setEditingHandle(false);
+    setErrorMsg(null);
+    const rotated = rotateAnonChatKey();
+    setAnonKey(rotated);
+    if (identityMode !== "anon") {
+      saveChatIdentityMode("anon");
+      setIdentityMode("anon");
+    }
+    flashNotice(t("chat.identity.rotatedNotice", { npub: truncPubkey(rotated.pubkey) }));
+  };
+
+  const signTemplate = async (template: EventTemplate): Promise<Event> => {
+    // Privacy invariant: in Anonymous mode, NEVER invoke NIP-07 or the user's primary local key.
+    if (identityMode === "anon") {
+      return finalizeWithLocalKey(template, anonKey.secretKey);
+    }
+    if (isNip07Available()) {
+      const signed = await signWithNip07(template);
+      setPrimaryIdentity({ pubkey: signed.pubkey.toLowerCase(), source: "nip07" });
+      return signed;
+    }
+    if (!primaryLocalKeyRef.current) {
+      const k = loadOrCreateLocalKey();
+      primaryLocalKeyRef.current = { pubkey: k.pubkey.toLowerCase(), secretKey: k.secretKey };
+    }
+    const { secretKey, pubkey } = primaryLocalKeyRef.current;
+    setPrimaryIdentity({ pubkey, source: "local" });
     return finalizeWithLocalKey(template, secretKey);
   };
 
@@ -688,8 +779,7 @@ export default function PublicChatWidget({
 
   const handleMuteAuthor = (pubkey: string) => {
     toggleLocalMute(pubkey);
-    setMuteNotice(t("chat.msg.muteConfirm"));
-    setTimeout(() => setMuteNotice(null), 3200);
+    flashNotice(t("chat.msg.muteConfirm"));
   };
 
   const handleJumpToParent = (parentId: string) => {
@@ -708,9 +798,11 @@ export default function PublicChatWidget({
     ? t("chat.topic.contextual", { target: activeChannel.targetLabel ?? activeChannel.fallbackLabel })
     : t(activeChannel.topicKey);
 
-  const myDisplayName = identity
-    ? myProfile?.name || coolName(identity.pubkey)
+  const myDisplayName = activeIdentity
+    ? myProfile?.name || coolName(activeIdentity.pubkey)
     : "";
+  const activeShortNpub = activeIdentity ? truncPubkey(activeIdentity.pubkey) : "";
+  const isAnon = identityMode === "anon";
 
   // Minimized floating pill (hidden on full-bleed 3D scenes so 3D HUD buttons stay unobstructed)
   if (!ui.isOpen) {
@@ -730,6 +822,12 @@ export default function PublicChatWidget({
         <span className="hidden sm:inline text-[10px] font-normal text-ink-faint">
           {contextualChannel ? contextualChannel.fallbackLabel : "#general"}
         </span>
+        {isAnon && (
+          <span className="inline-flex items-center gap-1 rounded border border-ok/40 bg-ok-tint px-1.5 py-0.5 text-[9px] font-semibold uppercase text-ok">
+            <EyeOff className="h-2.5 w-2.5" aria-hidden="true" />
+            {t("chat.identity.anonBadge")}
+          </span>
+        )}
         {ui.unreadCount > 0 && (
           <span
             className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-bold leading-none text-on-primary"
@@ -794,7 +892,7 @@ export default function PublicChatWidget({
         </div>
       </div>
 
-      {/* Channel tabs */}
+      {/* Channel tabs + switchable identity bar */}
       <div className="border-b border-edge bg-panel px-2.5 pt-2 pb-1.5 space-y-1.5">
         <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
           {channels.map((ch) => {
@@ -827,28 +925,90 @@ export default function PublicChatWidget({
           })}
         </div>
 
-        <div className="flex items-center justify-between gap-2 px-0.5 font-mono text-[10px] text-ink-faint">
-          <span className="truncate">{activeTopic}</span>
-          {identity && !editingHandle && (
+        <div className="px-0.5 font-mono text-[10px] text-ink-faint truncate">
+          {activeTopic}
+        </div>
+
+        {/* Active Identity & Anonymous Switcher Strip */}
+        <div className="flex items-center justify-between gap-1.5 rounded border border-edge bg-panel-subtle/70 px-2 py-1 font-mono text-[10px]">
+          {activeIdentity ? (
             <button
               type="button"
               onClick={() => {
                 setHandleDraft(myProfile?.name ?? "");
-                setEditingHandle(true);
+                setEditingHandle((v) => !v);
               }}
-              className="inline-flex shrink-0 items-center gap-1 rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink-dim hover:border-primary/60 hover:text-primary transition-colors cursor-pointer"
-              title={t("chat.identity.editHandle")}
+              data-testid="chat-active-persona"
+              className="flex min-w-0 items-center gap-1.5 text-left text-ink-dim hover:text-primary transition-colors cursor-pointer"
+              title={`${myDisplayName} (${toNpub(activeIdentity.pubkey)}) — ${t("chat.identity.editHandle")}`}
             >
               <UserAvatar
-                pubkey={identity.pubkey}
+                pubkey={activeIdentity.pubkey}
                 picture={myProfile?.picture}
                 name={myDisplayName}
-                size={12}
+                size={14}
               />
-              <span className="max-w-[92px] truncate">{myDisplayName}</span>
-              <Pencil className="h-2.5 w-2.5 opacity-75" aria-hidden="true" />
+              <span className="truncate font-semibold text-ink max-w-[105px]">
+                {myDisplayName}
+              </span>
+              <span className="hidden sm:inline text-[9px] text-ink-faint shrink-0">
+                {activeShortNpub}
+              </span>
+              <Pencil className="h-2.5 w-2.5 shrink-0 opacity-75" aria-hidden="true" />
             </button>
+          ) : (
+            <span className="text-ink-faint">…</span>
           )}
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={handleToggleIdentityMode}
+              data-testid="chat-identity-switch"
+              aria-pressed={isAnon}
+              title={
+                isAnon
+                  ? t("chat.identity.switchToPrimary")
+                  : t("chat.identity.switchToAnon")
+              }
+              aria-label={
+                isAnon
+                  ? t("chat.identity.switchToPrimary")
+                  : t("chat.identity.switchToAnon")
+              }
+              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                isAnon
+                  ? "border-ok/60 bg-ok-tint text-ok hover:border-ok"
+                  : "border-edge-strong bg-panel text-ink-dim hover:border-primary/60 hover:text-primary"
+              }`}
+            >
+              {isAnon ? (
+                <>
+                  <EyeOff className="h-2.5 w-2.5" aria-hidden="true" />
+                  <span>{t("chat.identity.anonBadge")}</span>
+                </>
+              ) : (
+                <>
+                  <EyeOff className="h-2.5 w-2.5" aria-hidden="true" />
+                  <span>{t("chat.identity.anon")}</span>
+                </>
+              )}
+            </button>
+
+            {isAnon && (
+              <button
+                type="button"
+                onClick={handleRotateAnonKey}
+                data-testid="chat-anon-rotate"
+                title={t("chat.identity.rotateAnonAria")}
+                aria-label={t("chat.identity.rotateAnonAria")}
+                className="inline-flex items-center gap-1 rounded border border-edge-strong bg-panel px-1.5 py-0.5 text-[10px] text-ink-dim hover:border-ok/60 hover:text-ok transition-colors cursor-pointer"
+              >
+                <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
+                <span>{t("chat.identity.rotateAnon")}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {editingHandle && (
@@ -916,7 +1076,7 @@ export default function PublicChatWidget({
               key={msg.id}
               message={msg}
               parentMessage={msg.replyToId ? (messagesById.get(msg.replyToId) ?? null) : null}
-              isOwn={Boolean(identity && msg.pubkey === identity.pubkey)}
+              isOwn={Boolean(activeIdentity && msg.pubkey === activeIdentity.pubkey)}
               onReply={(targetMsg, authorLabel) => {
                 setReplyTarget({ message: targetMsg, authorLabel });
               }}
@@ -928,16 +1088,18 @@ export default function PublicChatWidget({
         )}
       </div>
 
-      {/* Inline mute / error status */}
-      {(muteNotice || errorMsg) && (
+      {/* Inline identity / mute / error status */}
+      {(infoNotice || errorMsg) && (
         <div
           className={`flex items-center justify-between gap-2 border-t px-3 py-1.5 font-mono text-[10px] ${
             errorMsg
               ? "border-danger/40 bg-danger-tint text-danger"
-              : "border-primary/30 bg-primary-tint text-primary"
+              : isAnon
+                ? "border-ok/40 bg-ok-tint text-ok"
+                : "border-primary/30 bg-primary-tint text-primary"
           }`}
         >
-          <span className="truncate">{errorMsg ?? muteNotice}</span>
+          <span className="truncate">{errorMsg ?? infoNotice}</span>
           {errorMsg && (
             <button
               type="button"
@@ -1004,11 +1166,36 @@ export default function PublicChatWidget({
         </div>
 
         <div className="flex items-center justify-between font-mono text-[10px] text-ink-faint">
-          <span>
-            {identity?.source === "nip07"
-              ? t("chat.identity.nip07")
-              : t("chat.identity.local")}
-          </span>
+          <button
+            type="button"
+            onClick={handleToggleIdentityMode}
+            className={`inline-flex items-center gap-1 hover:underline cursor-pointer ${
+              isAnon ? "text-ok font-semibold" : "text-ink-faint hover:text-ink"
+            }`}
+            title={
+              isAnon
+                ? t("chat.identity.switchToPrimary")
+                : t("chat.identity.switchToAnon")
+            }
+          >
+            {isAnon ? (
+              <>
+                <EyeOff className="h-2.5 w-2.5" aria-hidden="true" />
+                <span>
+                  {t("chat.identity.anon")} · {activeShortNpub}
+                </span>
+              </>
+            ) : (
+              <>
+                <UserCheck className="h-2.5 w-2.5" aria-hidden="true" />
+                <span>
+                  {activeIdentity?.source === "nip07"
+                    ? t("chat.identity.nip07")
+                    : t("chat.identity.local")}
+                </span>
+              </>
+            )}
+          </button>
           <span>
             {draft.length}/{MAX_CHAT_MESSAGE_LENGTH}
           </span>

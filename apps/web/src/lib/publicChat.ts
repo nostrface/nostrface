@@ -10,12 +10,20 @@
  *   same `#e` channel roots without any central bootstrap event.
  * - Automatic contextual rooms when viewing any model or dataset route
  *   (`/models/:org/:repo`, `/datasets/:org/:repo`, `/model/:hashOrOap`, `/:org/:repo`).
+ * - Switchable isolated Anonymous burner `npub` (`loadOrCreateAnonChatKey` /
+ *   `rotateAnonChatKey`) stored separately from `openweights:nsec` and NIP-07.
  * - Pure XSS-safe rich content tokenizer (`org/repo`, `oap:...`, inline `` `code` ``,
  *   and `https://` links) with zero `dangerouslySetInnerHTML`.
  */
 
 import { useSyncExternalStore } from "react";
-import { getEventHash, type Event, type EventTemplate } from "nostr-tools";
+import {
+  generateSecretKey,
+  getEventHash,
+  getPublicKey,
+  type Event,
+  type EventTemplate,
+} from "nostr-tools";
 import {
   isValidOapContentId,
   sha256BytesSync,
@@ -35,6 +43,8 @@ export const CHANNEL_SEED_PREFIX = "nostrface:nip28:channel:";
 
 const CHAT_OPEN_STORAGE_KEY = "openweights:chatOpen";
 const CHAT_LAST_READ_STORAGE_KEY = "openweights:chatLastRead:v1";
+const CHAT_IDENTITY_MODE_STORAGE_KEY = "openweights:chatIdentityMode";
+const CHAT_ANON_NSEC_STORAGE_KEY = "openweights:chatAnonNsec";
 
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 const REPO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
@@ -649,14 +659,103 @@ export function saveChatLastRead(channelId: string, unixSec: number): Record<str
   return map;
 }
 
-/** Test helper: resets in-memory chat UI state cleanly. */
+// ---------------------------------------------------------------------------
+// Isolated Anonymous Chat Identity (Unlinked Burner npub)
+// ---------------------------------------------------------------------------
+
+export type ChatIdentityMode = "primary" | "anon";
+
+let memoryIdentityMode: ChatIdentityMode = "primary";
+let memoryAnonSecretKey: Uint8Array | null = null;
+
+function hexToBytes32(hex: string): Uint8Array | null {
+  const clean = hex.trim().toLowerCase();
+  if (!HEX64_RE.test(clean)) return null;
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function loadChatIdentityMode(): ChatIdentityMode {
+  try {
+    const raw = globalThis.localStorage?.getItem(CHAT_IDENTITY_MODE_STORAGE_KEY);
+    if (raw === "anon") return "anon";
+    if (raw === "primary") return "primary";
+  } catch {
+    /* fall back to in-memory mode */
+  }
+  return memoryIdentityMode;
+}
+
+export function saveChatIdentityMode(mode: ChatIdentityMode): ChatIdentityMode {
+  const next: ChatIdentityMode = mode === "anon" ? "anon" : "primary";
+  memoryIdentityMode = next;
+  try {
+    if (next === "anon") {
+      globalThis.localStorage?.setItem(CHAT_IDENTITY_MODE_STORAGE_KEY, "anon");
+    } else {
+      globalThis.localStorage?.removeItem(CHAT_IDENTITY_MODE_STORAGE_KEY);
+    }
+  } catch {
+    /* storage unavailable — keep in memory */
+  }
+  return next;
+}
+
+/**
+ * Loads or creates an isolated burner keypair dedicated strictly to anonymous chat.
+ * Never reads or overwrites the user's primary `openweights:nsec` key or NIP-07 signer.
+ */
+export function loadOrCreateAnonChatKey(): { secretKey: Uint8Array; pubkey: string } {
+  try {
+    const raw = globalThis.localStorage?.getItem(CHAT_ANON_NSEC_STORAGE_KEY);
+    if (raw) {
+      const parsed = hexToBytes32(raw);
+      if (parsed) {
+        memoryAnonSecretKey = parsed;
+        return { secretKey: parsed, pubkey: getPublicKey(parsed).toLowerCase() };
+      }
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+  if (memoryAnonSecretKey) {
+    return {
+      secretKey: memoryAnonSecretKey,
+      pubkey: getPublicKey(memoryAnonSecretKey).toLowerCase(),
+    };
+  }
+  return rotateAnonChatKey();
+}
+
+/**
+ * Generates and persists a brand-new unlinkable anonymous chat keypair (`npub`).
+ */
+export function rotateAnonChatKey(): { secretKey: Uint8Array; pubkey: string } {
+  const secretKey = generateSecretKey();
+  memoryAnonSecretKey = secretKey;
+  try {
+    globalThis.localStorage?.setItem(CHAT_ANON_NSEC_STORAGE_KEY, bytesToHex(secretKey));
+  } catch {
+    /* storage unavailable — keep in memory */
+  }
+  return { secretKey, pubkey: getPublicKey(secretKey).toLowerCase() };
+}
+
+/** Test helper: resets in-memory chat UI & anonymous identity state cleanly. */
 export function __resetPublicChatUiForTest(): void {
   try {
     globalThis.localStorage?.removeItem(CHAT_OPEN_STORAGE_KEY);
     globalThis.localStorage?.removeItem(CHAT_LAST_READ_STORAGE_KEY);
+    globalThis.localStorage?.removeItem(CHAT_IDENTITY_MODE_STORAGE_KEY);
+    globalThis.localStorage?.removeItem(CHAT_ANON_NSEC_STORAGE_KEY);
   } catch {
     /* ignore */
   }
+  memoryIdentityMode = "primary";
+  memoryAnonSecretKey = null;
   uiState = { isOpen: false, unreadCount: 0, requestedChannelSlug: null };
   notifyUi();
 }
