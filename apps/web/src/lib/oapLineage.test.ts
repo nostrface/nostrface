@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   NOSTRFACE_OAP_NAMESPACE_HEX,
+  PINNED_OAP_LINEAGE,
   buildCheckpointMagnetUri,
   buildMempoolTxUrl,
   buildOapRecoverCommand,
@@ -43,26 +44,49 @@ describe("oapLineage client & Tor .onion isolation", () => {
     expect(nsiteUrls[0].endsWith("/oap-lineage.json")).toBe(true);
   });
 
-  it("rejects remote payloads that spoof a different genesisTxid when a trusted genesis is pinned", () => {
-    const trustedGenesis = "11".repeat(32);
-    const spoofedGenesis = "99".repeat(32);
-    const res = validateLineagePayload(
-      {
-        status: "active",
-        network: "mainnet",
-        genesisTxid: spoofedGenesis,
-        latestTxid: spoofedGenesis,
-        authorityId: "oap-key:real",
-      },
-      { genesisTxid: trustedGenesis, authorityId: "oap-key:real" },
+  it("pins the live mainnet Sequence 0 Genesis root of trust and rejects spoofed remote genesisTxid payloads", async () => {
+    expect(PINNED_OAP_LINEAGE.genesisTxid).toBe(
+      "42bd3027ad25b733a5eb9f404e264d66ca4b5911358faa6c0bb581c83ff2588c",
     );
+    expect(PINNED_OAP_LINEAGE.authorityId).toBe(
+      "oap-pub:blake3:7f4af00d852fa9665996e1ac61cdc6ee8490e4d48e87a018490c5285835d0684",
+    );
+
+    const spoofedGenesis = "99".repeat(32);
+    const res = validateLineagePayload({
+      status: "active",
+      network: "mainnet",
+      genesisTxid: spoofedGenesis,
+      latestTxid: spoofedGenesis,
+      authorityId: PINNED_OAP_LINEAGE.authorityId,
+    });
     expect(res.doc).toBeNull();
     expect(res.pinnedMismatch).toBe(true);
     expect(res.mismatchReason).toBe("genesis_txid_mismatch");
+
+    // When all remote mirrors report pre_genesis (before relay sync), falls back to pinned mainnet Genesis
+    const preSyncResolved = await fetchOapLineage(
+      (async () =>
+        ({
+          ok: true,
+          json: async () => ({
+            schema: "oap.bitcoin-lineage@0.6",
+            status: "pre_genesis",
+            network: "mainnet",
+            genesisTxid: null,
+          }),
+        }) as Response) as unknown as typeof fetch,
+      "127.0.0.1",
+    );
+    expect(preSyncResolved.source).toBe("pinned");
+    expect(preSyncResolved.lineage.status).toBe("active");
+    expect(preSyncResolved.lineage.genesisTxid).toBe(PINNED_OAP_LINEAGE.genesisTxid);
+    expect(preSyncResolved.lineage.activeCatalogObjects).toBe(4980);
   });
 
   it("parses active lineage documents, builds shell-safe oap recover commands, and resolves explorer links", async () => {
-    const genesisTx = "aa".repeat(32);
+    const genesisTx = PINNED_OAP_LINEAGE.genesisTxid!;
+    const authorityId = PINNED_OAP_LINEAGE.authorityId!;
     const tipTx = "bb".repeat(32);
     const btih = "cc".repeat(20);
     const fetched = await fetchOapLineage(
@@ -75,14 +99,14 @@ describe("oapLineage client & Tor .onion isolation", () => {
             network: "mainnet",
             namespace: "oap-ns:nostrface.co",
             namespaceHex: NOSTRFACE_OAP_NAMESPACE_HEX,
-            authorityId: "oap-key:blake3:demo",
+            authorityId,
             genesisTxid: genesisTx,
             latestSequence: 3,
             latestMode: "incremental",
             latestTxid: tipTx,
             latestBtih: btih,
             prevAnchorTxid: "dd".repeat(32),
-            cborBytes: 65141419,
+            cborBytes: 65611249,
             history: [
               { sequence: 3, mode: "incremental", txid: tipTx, btih },
               { sequence: 0, mode: "full", txid: genesisTx, btih },
@@ -100,13 +124,13 @@ describe("oapLineage client & Tor .onion isolation", () => {
 
     const cmd = buildOapRecoverCommand(fetched.lineage);
     expect(cmd).toContain(`--genesis ${genesisTx}`);
-    expect(cmd).toContain("--authority oap-key:blake3:demo");
+    expect(cmd).toContain(`--authority ${authorityId}`);
 
     expect(buildOpreturnProtocolUrl().endsWith("opreturn.xyz/p/oap")).toBe(true);
     expect(buildMempoolTxUrl(tipTx, "mainnet")?.endsWith(`/tx/${tipTx}`)).toBe(true);
     expect(buildMempoolTxUrl(tipTx, "signet")?.includes("/signet/tx/")).toBe(true);
     expect(buildMempoolTxUrl(tipTx, "regtest")).toBeNull();
-    expect(buildCheckpointMagnetUri(btih, 65141419)).toContain(`xt=urn:btih:${btih}`);
+    expect(buildCheckpointMagnetUri(btih, 65611249)).toContain(`xt=urn:btih:${btih}`);
 
     const { buildOpreturnLineageApiUrl, buildOpreturnMessageUrl } = await import("./oapLineage");
     expect(buildOpreturnMessageUrl(tipTx, "mainnet")?.endsWith(`opreturn.xyz/m/${tipTx}`)).toBe(true);
@@ -117,7 +141,18 @@ describe("oapLineage client & Tor .onion isolation", () => {
       ),
     ).toBe(true);
 
-    const pre = makePreGenesisLineage();
-    expect(pre.namespaceHex).toBe("c1930f20a2b661dd");
+    const pinnedFallback = makePreGenesisLineage();
+    expect(pinnedFallback.status).toBe("active");
+    expect(pinnedFallback.genesisTxid).toBe(genesisTx);
+    expect(pinnedFallback.namespaceHex).toBe("c1930f20a2b661dd");
+
+    const unpinnedPre = makePreGenesisLineage({
+      network: "mainnet",
+      namespace: "oap-ns:nostrface.co",
+      namespaceHex: "c1930f20a2b661dd",
+      genesisTxid: null,
+      authorityId: null,
+    });
+    expect(unpinnedPre.status).toBe("pre_genesis");
   });
 });

@@ -426,8 +426,76 @@ export function renderTermsSsr(opts) {
   return renderShell({ active: "/terms", body, ...opts });
 }
 
-export function renderPersistenceSsr(lineage, opts) {
+export const PINNED_MAINNET_GENESIS_LINEAGE = {
+  schema: "oap.bitcoin-lineage@0.6",
+  status: "active",
+  network: "mainnet",
+  namespace: "oap-ns:nostrface.co",
+  namespaceHex: "c1930f20a2b661dd",
+  authorityId:
+    "oap-pub:blake3:7f4af00d852fa9665996e1ac61cdc6ee8490e4d48e87a018490c5285835d0684",
+  genesisTxid: "42bd3027ad25b733a5eb9f404e264d66ca4b5911358faa6c0bb581c83ff2588c",
+  genesisBtih: "1a4f53f2fac3e823e41cc501efaefe76ed07ac0c",
+  genesisCheckpointId:
+    "oap-chk:blake3:177749f22bd4bdb360d765e2afff74853bfe62c1c7cf86acf20d0f3134203e84",
+  genesisAnchoredAt: "2026-12-18T15:38:40.338Z",
+  latestSequence: 0,
+  latestMode: "full",
+  latestCheckpointId:
+    "oap-chk:blake3:177749f22bd4bdb360d765e2afff74853bfe62c1c7cf86acf20d0f3134203e84",
+  latestTxid: "42bd3027ad25b733a5eb9f404e264d66ca4b5911358faa6c0bb581c83ff2588c",
+  latestBtih: "1a4f53f2fac3e823e41cc501efaefe76ed07ac0c",
+  latestBtmh: "4a1cd49ac4ddf7d33ca1e467240049e3b89f0e849d8870b2c8b87b096d88d34f",
+  latestMagnetUri:
+    "magnet:?xt=urn:btih:1a4f53f2fac3e823e41cc501efaefe76ed07ac0c&xt=urn:btmh:12204a1cd49ac4ddf7d33ca1e467240049e3b89f0e849d8870b2c8b87b096d88d34f&dn=oap-checkpoint&xl=65611249",
+  latestIpfsCarRootCid: "bafybeibbxwp7ifz3vebudt6i6r3ja53xcgiwdxll3o4qi7c3rxxzshyt4e",
+  prevAnchorTxid: null,
+  batonVout: 1,
+  batonReset: false,
+  activeCatalogObjects: 4980,
+  itemCount: 4980,
+  cborBytes: 65611249,
+  catalogSuperRootBlake3:
+    "7f5ab38dc3477d5ea0066d7b6aa4eeb656aa5224c459773a167373bc6afc088e",
+  catalogSuperRootSha3_256:
+    "4f6d5e783bf44519e2cb9f1f998bb2263c8cc81067fc0744b6178adc6cad67c5",
+  commitmentDigestBlake3:
+    "7d52c0ec78272611dedaf700795ae2d4d259e4056cedd172e055bfac23cb0454",
+  opReturnHex:
+    "4f4150060101c1930f20a2b661dd000000000000137401037d52c0ec78272611dedaf700795ae2d4d259e4056cedd172e055bfac23cb0454425449481a4f53f2fac3e823e41cc501efaefe76ed07ac0c",
+  updatedAt: "2026-12-18T15:38:40.338Z",
+  history: [
+    {
+      sequence: 0,
+      mode: "full",
+      txid: "42bd3027ad25b733a5eb9f404e264d66ca4b5911358faa6c0bb581c83ff2588c",
+      prevAnchorTxid: null,
+      batonVout: 1,
+      batonReset: false,
+      checkpointId:
+        "oap-chk:blake3:177749f22bd4bdb360d765e2afff74853bfe62c1c7cf86acf20d0f3134203e84",
+      btih: "1a4f53f2fac3e823e41cc501efaefe76ed07ac0c",
+      ipfsCarRootCid: "bafybeibbxwp7ifz3vebudt6i6r3ja53xcgiwdxll3o4qi7c3rxxzshyt4e",
+      itemCount: 4980,
+      activeCatalogObjects: 4980,
+      cborBytes: 65611249,
+      catalogSuperRootBlake3:
+        "7f5ab38dc3477d5ea0066d7b6aa4eeb656aa5224c459773a167373bc6afc088e",
+      commitmentDigestBlake3:
+        "7d52c0ec78272611dedaf700795ae2d4d259e4056cedd172e055bfac23cb0454",
+      opReturnHex:
+        "4f4150060101c1930f20a2b661dd000000000000137401037d52c0ec78272611dedaf700795ae2d4d259e4056cedd172e055bfac23cb0454425449481a4f53f2fac3e823e41cc501efaefe76ed07ac0c",
+      anchoredAt: "2026-12-18T15:38:40.338Z",
+    },
+  ],
+};
+
+export function renderPersistenceSsr(rawLineage, opts) {
   const httpsScheme = ["https", "://"].join("");
+  const lineage =
+    rawLineage && rawLineage.status === "active" && typeof rawLineage.genesisTxid === "string"
+      ? rawLineage
+      : PINNED_MAINNET_GENESIS_LINEAGE;
   const active = lineage && lineage.status === "active" && typeof lineage.genesisTxid === "string";
   const net = (lineage?.network || "mainnet").toLowerCase();
   const ns = lineage?.namespace || "oap-ns:nostrface.co";

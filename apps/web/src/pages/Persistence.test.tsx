@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { LOCALE_IDS, __resetLocaleCacheForTests, setLocale } from "../lib/i18n";
+import { PINNED_OAP_LINEAGE } from "../lib/oapLineage";
 import Persistence from "./Persistence";
 // @ts-expect-error plain ESM zero-JS SSR module
 import { renderPersistenceSsr } from "../../ssr-html.mjs";
@@ -52,7 +53,7 @@ async function mountPersistence(fullApp = false) {
 }
 
 describe("Persistence page (/persistence) & no-JS SSR", () => {
-  it("renders pre-genesis staged guidance inside the full App shell with footer link and non-overlapping chat rail", async () => {
+  it("renders pinned mainnet Sequence 0 Genesis inside the full App shell even when relays still serve pre_genesis", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("oap-lineage.json")) {
@@ -76,10 +77,14 @@ describe("Persistence page (/persistence) & no-JS SSR", () => {
 
     const el = await mountPersistence(true);
     expect(el.textContent).toContain("Bitcoin Catalog Persistence & Baton Lineage");
-    expect(el.textContent).toContain("Staged · Awaiting Mainnet Genesis");
+    expect(el.textContent).toContain("Live On-Chain Lineage");
+    expect(el.textContent).toContain("SEQ #0");
+    expect(el.textContent).toContain("4,980");
+    expect(el.textContent).toContain(PINNED_OAP_LINEAGE.genesisTxid!);
+    expect(el.textContent).toContain(PINNED_OAP_LINEAGE.authorityId!);
     expect(el.textContent).toContain("c1930f20a2b661dd");
     expect(el.textContent).toContain(
-      "oap recover --network mainnet --genesis <trusted_genesis_txid> --authority <authority_id> --bundles ./bundles --db ./recovered.sqlite",
+      `oap recover --network mainnet --genesis ${PINNED_OAP_LINEAGE.genesisTxid} --authority ${PINNED_OAP_LINEAGE.authorityId} --bundles ./bundles --db ./recovered.sqlite`,
     );
 
     // Verify footer link & sticky chat launcher rail coexist cleanly on /persistence
@@ -91,10 +96,11 @@ describe("Persistence page (/persistence) & no-JS SSR", () => {
     expect(chatRail?.className).toContain("sticky");
   });
 
-  it("renders live Genesis TXID, UTXO Baton Tip, wrapped commands, opreturn.xyz links, and all 4 locales cleanly", async () => {
-    const genesisTxid = "11".repeat(32);
+  it("renders live Genesis TXID, advanced UTXO Baton Tip, wrapped commands, opreturn.xyz links, and all 4 locales cleanly", async () => {
+    const genesisTxid = PINNED_OAP_LINEAGE.genesisTxid!;
+    const authorityId = PINNED_OAP_LINEAGE.authorityId!;
     const tipTxid = "22".repeat(32);
-    const btih0 = "00".repeat(20);
+    const btih0 = PINNED_OAP_LINEAGE.genesisBtih!;
     const btih1 = "33".repeat(20);
     globalThis.fetch = vi.fn(async () => ({
       ok: true,
@@ -104,7 +110,7 @@ describe("Persistence page (/persistence) & no-JS SSR", () => {
         network: "mainnet",
         namespace: "oap-ns:nostrface.co",
         namespaceHex: "c1930f20a2b661dd",
-        authorityId: "oap-key:blake3:authority123",
+        authorityId,
         genesisTxid,
         genesisBtih: btih0,
         latestSequence: 1,
@@ -112,12 +118,12 @@ describe("Persistence page (/persistence) & no-JS SSR", () => {
         latestTxid: tipTxid,
         latestBtih: btih1,
         prevAnchorTxid: genesisTxid,
-        activeCatalogObjects: 4911,
-        cborBytes: 65141419,
+        activeCatalogObjects: 5012,
+        cborBytes: 65900000,
         catalogSuperRootBlake3: "44".repeat(32),
         commitmentDigestBlake3: "55".repeat(32),
         opReturnHex: "4f415006" + "66".repeat(76),
-        updatedAt: "2026-12-18T12:00:00.000Z",
+        updatedAt: "2026-12-25T12:00:00.000Z",
         history: [
           {
             sequence: 1,
@@ -125,8 +131,8 @@ describe("Persistence page (/persistence) & no-JS SSR", () => {
             txid: tipTxid,
             prevAnchorTxid: genesisTxid,
             btih: btih1,
-            activeCatalogObjects: 4911,
-            anchoredAt: "2026-12-18T12:00:00.000Z",
+            activeCatalogObjects: 5012,
+            anchoredAt: "2026-12-25T12:00:00.000Z",
           },
           {
             sequence: 0,
@@ -134,8 +140,8 @@ describe("Persistence page (/persistence) & no-JS SSR", () => {
             txid: genesisTxid,
             prevAnchorTxid: null,
             btih: btih0,
-            activeCatalogObjects: 4900,
-            anchoredAt: "2026-12-18T10:00:00.000Z",
+            activeCatalogObjects: 4980,
+            anchoredAt: "2026-12-18T15:38:40.338Z",
           },
         ],
       }),
@@ -144,12 +150,12 @@ describe("Persistence page (/persistence) & no-JS SSR", () => {
     const el = await mountPersistence(false);
     expect(el.textContent).toContain("Live On-Chain Lineage");
     expect(el.textContent).toContain("SEQ #1");
-    expect(el.textContent).toContain("4,911");
+    expect(el.textContent).toContain("5,012");
     expect(el.textContent).toContain(genesisTxid);
     expect(el.textContent).toContain(tipTxid);
     expect(el.textContent).toContain(`${genesisTxid}:1`);
     expect(el.textContent).toContain(`--genesis ${genesisTxid}`);
-    expect(el.textContent).toContain("--authority oap-key:blake3:authority123");
+    expect(el.textContent).toContain(`--authority ${authorityId}`);
     expect(el.textContent).toContain("GENESIS");
 
     // Verify CopyCommand uses wrap (break-all whitespace-pre-wrap, not truncate) so long commands are never clipped
@@ -174,25 +180,17 @@ describe("Persistence page (/persistence) & no-JS SSR", () => {
     }
   });
 
-  it("renders accurate no-JS / Tor Safest SSR HTML via renderPersistenceSsr", () => {
-    const genesisTxid = "aa".repeat(32);
-    const ssrOnion = renderPersistenceSsr(
-      {
-        status: "active",
-        network: "mainnet",
-        namespace: "oap-ns:nostrface.co",
-        namespaceHex: "c1930f20a2b661dd",
-        authorityId: "oap-key:pq",
-        genesisTxid,
-        latestSequence: 0,
-        latestTxid: genesisTxid,
-        latestBtih: "bb".repeat(20),
-      },
-      { isOnion: true, onionHost: "test.onion", relayUrl: "ws://test.onion/relay" },
-    );
-    expect(ssrOnion).toContain("Bitcoin Catalog Persistence");
-    expect(ssrOnion).toContain(genesisTxid);
-    expect(ssrOnion).toContain("oap recover --network mainnet");
-    expect(ssrOnion).not.toContain("opreturn.xyz");
+  it("renders accurate no-JS / Tor Safest SSR HTML via renderPersistenceSsr (including pinned mainnet Genesis fallback)", () => {
+    const wsOnion = ["ws", "://"].join("") + "test.onion/relay";
+    const ssrFallback = renderPersistenceSsr(null, {
+      isOnion: true,
+      onionHost: "test.onion",
+      relayUrl: wsOnion,
+    });
+    expect(ssrFallback).toContain("Bitcoin Catalog Persistence");
+    expect(ssrFallback).toContain(PINNED_OAP_LINEAGE.genesisTxid!);
+    expect(ssrFallback).toContain("4980");
+    expect(ssrFallback).toContain("oap recover --network mainnet");
+    expect(ssrFallback).not.toContain("opreturn.xyz");
   });
 });

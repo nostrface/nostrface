@@ -1,7 +1,33 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+// @ts-expect-error plain ESM SSR module shared with Worker & Tor prerender
+import { PINNED_MAINNET_GENESIS_LINEAGE } from "./ssr-html.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const LOCAL_LINEAGE_PATH = path.resolve(__dirname, "../../data/oap-bitcoin/lineage-state.json");
+
+function loadActiveLineageJson(): string {
+  if (existsSync(LOCAL_LINEAGE_PATH)) {
+    try {
+      const parsed = JSON.parse(readFileSync(LOCAL_LINEAGE_PATH, "utf8"));
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        typeof parsed.genesisTxid === "string" &&
+        /^[0-9a-f]{64}$/i.test(parsed.genesisTxid.trim())
+      ) {
+        return JSON.stringify(parsed, null, 2);
+      }
+    } catch {
+      /* fall through to pinned mainnet Genesis */
+    }
+  }
+  return JSON.stringify(PINNED_MAINNET_GENESIS_LINEAGE, null, 2);
+}
 
 export default defineConfig(({ command }) => ({
   plugins: [
@@ -14,9 +40,9 @@ export default defineConfig(({ command }) => ({
         if (!id.endsWith("/data/profileData.json?url")) return;
         // Imported profile fields are untrusted. Redact private keys before
         // Vite hashes the asset or serves it to the browser.
-        const path = id.split("?")[0];
-        this.addWatchFile(path);
-        const source = JSON.stringify(JSON.parse(readFileSync(path, "utf8"), (_, value) =>
+        const filePath = id.split("?")[0];
+        this.addWatchFile(filePath);
+        const source = JSON.stringify(JSON.parse(readFileSync(filePath, "utf8"), (_, value) =>
           typeof value === "string" ? value.replace(/nsec1[a-z0-9]{58}/gi, "") : value,
         ));
         if (command === "serve") {
@@ -24,6 +50,38 @@ export default defineConfig(({ command }) => ({
         }
         const ref = this.emitFile({ type: "asset", name: "profileData.json", source });
         return `export default import.meta.ROLLUP_FILE_URL_${ref}`;
+      },
+    },
+    {
+      name: "oap-lineage-endpoint",
+      configureServer(server) {
+        server.middlewares.use((req, res, next) => {
+          if (req.method === "GET" && (req.url ?? "").split("?")[0] === "/api/oap-lineage.json") {
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.setHeader("Cache-Control", "no-store");
+            res.end(loadActiveLineageJson());
+            return;
+          }
+          next();
+        });
+      },
+      configurePreviewServer(server) {
+        server.middlewares.use((req, res, next) => {
+          if (req.method === "GET" && (req.url ?? "").split("?")[0] === "/api/oap-lineage.json") {
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.setHeader("Cache-Control", "no-store");
+            res.end(loadActiveLineageJson());
+            return;
+          }
+          next();
+        });
+      },
+      generateBundle() {
+        this.emitFile({
+          type: "asset",
+          fileName: "api/oap-lineage.json",
+          source: loadActiveLineageJson() + "\n",
+        });
       },
     },
   ],

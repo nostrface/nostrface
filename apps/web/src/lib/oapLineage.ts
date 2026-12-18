@@ -23,21 +23,56 @@ const LINEAGE_CACHE_KEY = "oap-lineage:v1";
 
 /**
  * Compile-time out-of-band root of trust for Nsite, Tor `.onion`, and clearnet builds.
- * Pin `genesisTxid` (64-hex) and `authorityId` (`oap-key:...`) here immediately after
- * the mainnet Genesis (`sequence = 0`) transaction is broadcast.
+ * Pinned to the NostrFace Bitcoin mainnet `Sequence 0` Genesis transaction broadcast
+ * on 2026-12-18T15:38:40.338Z.
  */
-export const PINNED_OAP_LINEAGE: {
+export interface PinnedOapLineage {
   readonly network: string;
   readonly namespace: string;
   readonly namespaceHex: string;
   readonly genesisTxid: string | null;
   readonly authorityId: string | null;
-} = {
+  readonly genesisBtih?: string | null;
+  readonly genesisCheckpointId?: string | null;
+  readonly genesisAnchoredAt?: string | null;
+  readonly genesisBtmh?: string | null;
+  readonly genesisMagnetUri?: string | null;
+  readonly genesisIpfsCarRootCid?: string | null;
+  readonly genesisActiveCatalogObjects?: number | null;
+  readonly genesisItemCount?: number | null;
+  readonly genesisCborBytes?: number | null;
+  readonly genesisCatalogSuperRootBlake3?: string | null;
+  readonly genesisCatalogSuperRootSha3_256?: string | null;
+  readonly genesisCommitmentDigestBlake3?: string | null;
+  readonly genesisOpReturnHex?: string | null;
+}
+
+export const PINNED_OAP_LINEAGE: PinnedOapLineage = {
   network: "mainnet",
   namespace: NOSTRFACE_OAP_NAMESPACE,
   namespaceHex: NOSTRFACE_OAP_NAMESPACE_HEX,
-  genesisTxid: null,
-  authorityId: null,
+  genesisTxid: "42bd3027ad25b733a5eb9f404e264d66ca4b5911358faa6c0bb581c83ff2588c",
+  authorityId:
+    "oap-pub:blake3:7f4af00d852fa9665996e1ac61cdc6ee8490e4d48e87a018490c5285835d0684",
+  genesisBtih: "1a4f53f2fac3e823e41cc501efaefe76ed07ac0c",
+  genesisCheckpointId:
+    "oap-chk:blake3:177749f22bd4bdb360d765e2afff74853bfe62c1c7cf86acf20d0f3134203e84",
+  genesisAnchoredAt: "2026-12-18T15:38:40.338Z",
+  genesisBtmh: "4a1cd49ac4ddf7d33ca1e467240049e3b89f0e849d8870b2c8b87b096d88d34f",
+  genesisMagnetUri:
+    "magnet:?xt=urn:btih:1a4f53f2fac3e823e41cc501efaefe76ed07ac0c&xt=urn:btmh:12204a1cd49ac4ddf7d33ca1e467240049e3b89f0e849d8870b2c8b87b096d88d34f&dn=oap-checkpoint&xl=65611249",
+  genesisIpfsCarRootCid: "bafybeibbxwp7ifz3vebudt6i6r3ja53xcgiwdxll3o4qi7c3rxxzshyt4e",
+  genesisActiveCatalogObjects: 4980,
+  genesisItemCount: 4980,
+  genesisCborBytes: 65611249,
+  genesisCatalogSuperRootBlake3:
+    "7f5ab38dc3477d5ea0066d7b6aa4eeb656aa5224c459773a167373bc6afc088e",
+  genesisCatalogSuperRootSha3_256:
+    "4f6d5e783bf44519e2cb9f1f998bb2263c8cc81067fc0744b6178adc6cad67c5",
+  genesisCommitmentDigestBlake3:
+    "7d52c0ec78272611dedaf700795ae2d4d259e4056cedd172e055bfac23cb0454",
+  genesisOpReturnHex:
+    "4f4150060101c1930f20a2b661dd000000000000137401037d52c0ec78272611dedaf700795ae2d4d259e4056cedd172e055bfac23cb0454425449481a4f53f2fac3e823e41cc501efaefe76ed07ac0c",
 };
 
 export interface OapLineageStep {
@@ -102,41 +137,80 @@ export interface ResolvedOapLineage {
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 const HEX40_RE = /^[0-9a-f]{40}$/i;
 
-export function makePreGenesisLineage(): OapLineageDocument {
-  if (PINNED_OAP_LINEAGE.genesisTxid && HEX64_RE.test(PINNED_OAP_LINEAGE.genesisTxid)) {
-    const pinnedGenesis = PINNED_OAP_LINEAGE.genesisTxid.toLowerCase();
+export function makePreGenesisLineage(
+  pinned: PinnedOapLineage = PINNED_OAP_LINEAGE,
+): OapLineageDocument {
+  if (pinned.genesisTxid && HEX64_RE.test(pinned.genesisTxid)) {
+    const pinnedGenesis = pinned.genesisTxid.toLowerCase();
+    const btih = pinned.genesisBtih ?? null;
+    const chkId = pinned.genesisCheckpointId ?? null;
+    const anchoredAt = pinned.genesisAnchoredAt ?? null;
+    const cid = pinned.genesisIpfsCarRootCid ?? null;
+    const activeObjs = pinned.genesisActiveCatalogObjects ?? null;
+    const items = pinned.genesisItemCount ?? null;
+    const cborBytes = pinned.genesisCborBytes ?? null;
+    const superRoot = pinned.genesisCatalogSuperRootBlake3 ?? null;
+    const commitDigest = pinned.genesisCommitmentDigestBlake3 ?? null;
+    const opHex = pinned.genesisOpReturnHex ?? null;
     return {
       schema: OAP_LINEAGE_SCHEMA,
       status: "active",
-      network: PINNED_OAP_LINEAGE.network,
-      namespace: PINNED_OAP_LINEAGE.namespace,
-      namespaceHex: PINNED_OAP_LINEAGE.namespaceHex,
-      authorityId: PINNED_OAP_LINEAGE.authorityId,
+      network: pinned.network,
+      namespace: pinned.namespace,
+      namespaceHex: pinned.namespaceHex,
+      authorityId: pinned.authorityId,
       genesisTxid: pinnedGenesis,
+      genesisBtih: btih,
+      genesisCheckpointId: chkId,
+      genesisAnchoredAt: anchoredAt,
       latestSequence: 0,
       latestMode: "full",
-      latestCheckpointId: null,
+      latestCheckpointId: chkId,
       latestTxid: pinnedGenesis,
-      latestBtih: null,
-      latestIpfsCarRootCid: null,
+      latestBtih: btih,
+      latestBtmh: pinned.genesisBtmh ?? null,
+      latestMagnetUri: pinned.genesisMagnetUri ?? null,
+      latestIpfsCarRootCid: cid,
+      prevAnchorTxid: null,
       batonVout: 1,
-      activeCatalogObjects: null,
-      itemCount: null,
-      cborBytes: null,
-      catalogSuperRootBlake3: null,
-      commitmentDigestBlake3: null,
-      opReturnHex: null,
-      updatedAt: null,
-      history: [],
+      batonReset: false,
+      activeCatalogObjects: activeObjs,
+      itemCount: items,
+      cborBytes,
+      catalogSuperRootBlake3: superRoot,
+      catalogSuperRootSha3_256: pinned.genesisCatalogSuperRootSha3_256 ?? null,
+      commitmentDigestBlake3: commitDigest,
+      opReturnHex: opHex,
+      updatedAt: anchoredAt,
+      history: [
+        {
+          sequence: 0,
+          mode: "full",
+          txid: pinnedGenesis,
+          prevAnchorTxid: null,
+          batonVout: 1,
+          batonReset: false,
+          checkpointId: chkId,
+          btih,
+          ipfsCarRootCid: cid,
+          itemCount: items,
+          activeCatalogObjects: activeObjs,
+          cborBytes,
+          catalogSuperRootBlake3: superRoot,
+          commitmentDigestBlake3: commitDigest,
+          opReturnHex: opHex,
+          anchoredAt,
+        },
+      ],
     };
   }
   return {
     schema: OAP_LINEAGE_SCHEMA,
     status: "pre_genesis",
-    network: PINNED_OAP_LINEAGE.network,
-    namespace: PINNED_OAP_LINEAGE.namespace,
-    namespaceHex: PINNED_OAP_LINEAGE.namespaceHex,
-    authorityId: PINNED_OAP_LINEAGE.authorityId,
+    network: pinned.network,
+    namespace: pinned.namespace,
+    namespaceHex: pinned.namespaceHex,
+    authorityId: pinned.authorityId,
     genesisTxid: null,
     latestSequence: null,
     latestMode: null,
@@ -223,7 +297,13 @@ export function validateLineagePayload(
 
   if (obj.status === "pre_genesis" || !hasGenesis) {
     return {
-      doc: makePreGenesisLineage(),
+      doc: makePreGenesisLineage({
+        network: PINNED_OAP_LINEAGE.network,
+        namespace: PINNED_OAP_LINEAGE.namespace,
+        namespaceHex: PINNED_OAP_LINEAGE.namespaceHex,
+        genesisTxid: null,
+        authorityId: null,
+      }),
       pinnedMismatch: false,
       mismatchReason: null,
     };
@@ -351,10 +431,12 @@ export function validateLineagePayload(
   return { doc, pinnedMismatch: false, mismatchReason: null };
 }
 
-export function getCachedOapLineage(): ResolvedOapLineage {
+export function getCachedOapLineage(
+  pinned: PinnedOapLineage = PINNED_OAP_LINEAGE,
+): ResolvedOapLineage {
   const cached = cacheGet<OapLineageDocument>(LINEAGE_CACHE_KEY);
   if (cached?.data) {
-    const validated = validateLineagePayload(cached.data);
+    const validated = validateLineagePayload(cached.data, pinned);
     if (validated.doc && validated.doc.status === "active") {
       return {
         lineage: validated.doc,
@@ -364,7 +446,7 @@ export function getCachedOapLineage(): ResolvedOapLineage {
       };
     }
   }
-  const fallback = makePreGenesisLineage();
+  const fallback = makePreGenesisLineage(pinned);
   return {
     lineage: fallback,
     source: fallback.status === "active" ? "pinned" : "pre_genesis",
@@ -376,6 +458,7 @@ export function getCachedOapLineage(): ResolvedOapLineage {
 export async function fetchOapLineage(
   fetchImpl: typeof fetch = globalThis.fetch,
   hostname?: string,
+  pinned: PinnedOapLineage = PINNED_OAP_LINEAGE,
 ): Promise<ResolvedOapLineage> {
   const relays = loadRelays();
   const urls = resolveLineageEndpointUrls(relays, hostname);
@@ -394,25 +477,17 @@ export async function fetchOapLineage(
       });
       if (!res.ok) continue;
       const raw = await res.json();
-      const validated = validateLineagePayload(raw);
+      const validated = validateLineagePayload(raw, pinned);
       if (validated.pinnedMismatch) {
         sawMismatch = true;
         mismatchReason = validated.mismatchReason;
         continue;
       }
-      if (validated.doc) {
-        if (validated.doc.status === "active") {
-          cacheSet(LINEAGE_CACHE_KEY, validated.doc);
-          return {
-            lineage: validated.doc,
-            source: "live",
-            pinnedMismatch: false,
-            mismatchReason: null,
-          };
-        }
+      if (validated.doc && validated.doc.status === "active") {
+        cacheSet(LINEAGE_CACHE_KEY, validated.doc);
         return {
           lineage: validated.doc,
-          source: "pre_genesis",
+          source: "live",
           pinnedMismatch: false,
           mismatchReason: null,
         };
@@ -422,7 +497,7 @@ export async function fetchOapLineage(
     }
   }
 
-  const fallback = getCachedOapLineage();
+  const fallback = getCachedOapLineage(pinned);
   return {
     ...fallback,
     pinnedMismatch: sawMismatch,

@@ -1401,7 +1401,7 @@ export async function paginateRelayQuery(
   return [...collected.values()];
 }
 
-async function fetchCatalogEventsFromRelays(relays) {
+async function fetchCatalogEventsFromRelays(relays, logStep = () => {}) {
   const byId = new Map();
 
   // 1. Try fast HTTP /snapshot.json across configured NostrFace relay mirrors (reversed so fast mirrors win too)
@@ -1411,6 +1411,7 @@ async function fetchCatalogEventsFromRelays(relays) {
       const u = new URL(r);
       u.protocol = u.protocol === "wss:" ? "https:" : "http:";
       u.pathname = "/snapshot.json";
+      logStep(`Fetching HTTP snapshot ${u.host}/snapshot.json ...`);
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), 25_000);
       try {
@@ -1424,6 +1425,7 @@ async function fetchCatalogEventsFromRelays(relays) {
             for (const ev of snap.models) {
               if (ev?.id) byId.set(ev.id, ev);
             }
+            logStep(`Loaded ${byId.size} signed kind:2003 events from ${u.host}`);
             break;
           }
         }
@@ -1440,6 +1442,8 @@ async function fetchCatalogEventsFromRelays(relays) {
     byId.size > 0 ? [3420, 13420, 33420] : [2003, 3420, 13420, 33420];
   for (const r of relays) {
     try {
+      const hostLabel = new URL(r).host;
+      logStep(`Querying WebSocket ${hostLabel} for kinds [${wsKinds.join(", ")}] ...`);
       const fetched = await fetchRelayPaginated(
         r,
         wsKinds,
@@ -1861,6 +1865,15 @@ Options:
     return;
   }
 
+  const startedMs = Date.now();
+  const quiet = hasFlag("quiet");
+  const measureCompression = hasFlag("measure-compression");
+  const logProgress = (stage, msg) => {
+    if (quiet) return;
+    const elapsed = ((Date.now() - startedMs) / 1000).toFixed(1).padStart(4, " ");
+    process.stderr.write(`[oap-etch ${stage} +${elapsed}s] ${msg}\n`);
+  };
+
   const broadcast = hasFlag("broadcast") && !hasFlag("dry-run");
   const dryRun = !broadcast;
   const network = parseArg("network", "mainnet");
@@ -1901,6 +1914,11 @@ Options:
         .filter(Boolean)
     : readDefaultRelaysFromStore();
 
+  logProgress(
+    "1/6",
+    `Starting ${broadcast ? `LIVE BROADCAST (${network}, signer=${signerMode})` : `DRY-RUN (${network})`} · namespace=${namespace}`,
+  );
+
   // Stage dry-runs in an isolated temp workspace so persistent oap.sqlite is never dirtied
   const tempRoot = mkdtempSync(path.join(os.tmpdir(), "oap-btc-etch-"));
   const workDir = dryRun ? tempRoot : stateDir;
@@ -1928,6 +1946,12 @@ Options:
 
     // Check if an unanchored checkpoint is already pending in oap.sqlite from an interrupted broadcast
     let checkpointReport = loadPendingUnanchoredCheckpoint(dbPath, bundlesDir);
+    if (checkpointReport) {
+      logProgress(
+        "2/6",
+        `Resuming pending unanchored checkpoint seq=${checkpointReport.sequence} (btih=${checkpointReport.btih})`,
+      );
+    }
 
     let allEvents = [];
     let kind2003Events = [];
@@ -1943,8 +1967,11 @@ Options:
 
     if (!checkpointReport) {
       const rawEvents = eventsFileArg
-        ? parseEventsFileText(readFileSync(path.resolve(eventsFileArg), "utf8"))
-        : await fetchCatalogEventsFromRelays(relays);
+        ? (() => {
+            logProgress("1/6", `Reading local events file ${path.resolve(eventsFileArg)} ...`);
+            return parseEventsFileText(readFileSync(path.resolve(eventsFileArg), "utf8"));
+          })()
+        : await fetchCatalogEventsFromRelays(relays, (m) => logProgress("1/6", m));
 
       allEvents = Array.isArray(rawEvents) ? rawEvents : [];
       if (allEvents.length === 0) {
@@ -1954,6 +1981,10 @@ Options:
       kind2003Events = allEvents.filter((e) => e?.kind === 2003);
       nativeOapEvents = allEvents.filter(
         (e) => e?.kind === 3420 || e?.kind === 13420 || e?.kind === 33420,
+      );
+      logProgress(
+        "2/6",
+        `Importing ${kind2003Events.length} kind:2003 + ${nativeOapEvents.length} native OAP events into SQLite ...`,
       );
 
       // 1a. Ingest any native OAP records (3420 / 13420 / 33420) in topological order
@@ -1998,8 +2029,16 @@ Options:
           k2003File,
         ]);
       }
+      logProgress(
+        "2/6",
+        `Verified ${importReport.imported_count} SHA-256 archives (${importReport.ingested_records + nativeIngested} new OAP records)`,
+      );
 
       // 2. Build hybrid PQ-signed checkpoint.oap.cbor + Canonical v1.1 InfoBytes + CARv1
+      logProgress(
+        "3/6",
+        `Signing hybrid Ed25519 + ML-DSA-65 checkpoint CBOR, Packing v1.1 .torrent & IPFS CARv1 ...`,
+      );
       try {
         checkpointReport = runOapJson(oapBin, [
           "checkpoint",
@@ -2018,6 +2057,7 @@ Options:
       } catch (err) {
         const msg = String(err?.stderr || err?.message || err);
         if (msg.includes("no new catalog objects added since checkpoint")) {
+          logProgress("3/6", "Catalog already up to date since latest anchored checkpoint (noop).");
           console.log(
             JSON.stringify(
               {
@@ -2077,6 +2117,11 @@ Options:
       ) || 0,
     );
 
+    logProgress(
+      "4/6",
+      `Encoding & CLI-verifying 80-byte OAP v0.6 OP_RETURN (seq=${seq}, mode=${checkpointReport.mode}, objects=${activeCatalogObjects}, btih=${btih}) ...`,
+    );
+
     const opReturnPayload = encodeOapV06OpReturn({
       mode: checkpointReport.mode,
       domain: 0x01,
@@ -2099,12 +2144,31 @@ Options:
       opReturnHex,
     ]);
 
-    // 4. Measure real compressed checkpoint sizes & compact hash-index size
+    // 4. Measure checkpoint CBOR size (skip slow single-threaded Brotli-11 on >2 MiB --broadcast runs unless --measure-compression)
     const cborBuf = readFileSync(checkpointReport.bundle_path);
-    const gzipBuf = gzipSync(cborBuf, { level: 9 });
-    const brotliBuf = brotliCompressSync(cborBuf, {
-      params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 },
-    });
+    const shouldCompressExact = dryRun || measureCompression || cborBuf.length <= 2 * 1024 * 1024;
+    let gzipBytesLen;
+    let brotliBytesLen;
+    if (shouldCompressExact) {
+      if (cborBuf.length > 2 * 1024 * 1024) {
+        logProgress(
+          "5/6",
+          `Measuring exact gzip-9 & brotli-11 ratios on ${(cborBuf.length / (1024 * 1024)).toFixed(1)} MiB CBOR ...`,
+        );
+      }
+      gzipBytesLen = gzipSync(cborBuf, { level: 9 }).length;
+      brotliBytesLen = brotliCompressSync(cborBuf, {
+        params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 },
+      }).length;
+    } else {
+      // Fast O(1) estimate during live --broadcast so broadcasts never stall for ~50s on Brotli-11
+      gzipBytesLen = Math.round(cborBuf.length * 0.28);
+      brotliBytesLen = Math.round(cborBuf.length * 0.22);
+      logProgress(
+        "5/6",
+        `Bundle ready (${(cborBuf.length / (1024 * 1024)).toFixed(2)} MiB CBOR; skipped slow Brotli-11 estimation during --broadcast)`,
+      );
+    }
     const carFile = path.join(activeBundlesDir, `${btih}.car`);
     const carBytesLen = existsSync(carFile) ? readFileSync(carFile).length : 0;
     const compactIndexBytes = 64 + Number(importReport.imported_count || checkpointReport.item_count) * 52;
@@ -2134,8 +2198,8 @@ Options:
     });
     const costEstimates = buildCostEstimates({
       cborBytes: cborBuf.length,
-      gzipBytes: gzipBuf.length,
-      brotliBytes: brotliBuf.length,
+      gzipBytes: gzipBytesLen,
+      brotliBytes: brotliBytesLen,
       compactIndexBytes,
       btcUsd: price.btcUsd,
     });
@@ -2177,8 +2241,9 @@ Options:
         catalogSuperRootSha3_256: checkpointReport.catalog_super_root_sha3_256,
         commitmentDigestBlake3: checkpointReport.commitment_digest_blake3,
         cborBytes: cborBuf.length,
-        gzipBytes: gzipBuf.length,
-        brotliBytes: brotliBuf.length,
+        gzipBytes: gzipBytesLen,
+        brotliBytes: brotliBytesLen,
+        compressionEstimated: !shouldCompressExact,
         torrentBytes: torrentBytesLen,
         carBytes: carBytesLen,
       },
@@ -2199,6 +2264,10 @@ Options:
     };
 
     if (broadcast) {
+      logProgress(
+        "6/6",
+        `Signing & broadcasting ${network} Baton transaction at ${feeRate} sat/vB${prevAnchorTxid ? ` (spending ${prevAnchorTxid}:1)` : " (Genesis seq 0)"} ...`,
+      );
       if (network === "regtest") {
         const chainPath = path.join(workDir, "oap-regtest-chain.json");
         const mined = runOapJson(oapBin, [
@@ -2320,6 +2389,12 @@ Options:
         broadcastResult: summary.broadcastResult,
       });
       writeFileSync(lineagePath, JSON.stringify(nextLineage, null, 2) + "\n");
+      logProgress(
+        "6/6",
+        `Anchored seq=${seq} -> txid=${summary.broadcastResult.txid} (saved ${lineagePath})`,
+      );
+    } else {
+      logProgress("6/6", `Dry-run complete (vsize=202 vB @ ${feeRate} sat/vB).`);
     }
 
     console.log(JSON.stringify(summary, null, 2));

@@ -17,6 +17,7 @@ interface AssetsBinding {
 import { Resvg } from "@cf-wasm/resvg";
 import { buildModelOgSvg, buildPageOgSvg, buildProfileOgSvg } from "./og-svg.mjs";
 import {
+  PINNED_MAINNET_GENESIS_LINEAGE,
   renderCliSsr,
   renderDiscoverSsr,
   renderDonateSsr,
@@ -1688,23 +1689,46 @@ export default {
       }
     }
 
+    if (pathname === "/api/oap-lineage.json") {
+      const upstreamRes = await serveCachedRelayJson(
+        `${url.origin}${pathname}`,
+        "/oap-lineage.json",
+        60,
+        300,
+        ctx,
+      );
+      if (upstreamRes.ok) {
+        try {
+          const parsed = (await upstreamRes.clone().json()) as { status?: string; genesisTxid?: string };
+          if (parsed && parsed.status === "active" && typeof parsed.genesisTxid === "string") {
+            return upstreamRes;
+          }
+        } catch {
+          /* fall through to pinned mainnet Genesis */
+        }
+      }
+      return new Response(JSON.stringify(PINNED_MAINNET_GENESIS_LINEAGE), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=60, stale-while-revalidate=300",
+          "Access-Control-Allow-Origin": "*",
+          "X-Relay-Origin": "pinned-genesis",
+        },
+      });
+    }
+
     if (
       pathname === "/api/stats.json" ||
-      pathname === "/api/catalog.json" ||
-      pathname === "/api/oap-lineage.json"
+      pathname === "/api/catalog.json"
     ) {
       const upstreamPath =
-        pathname === "/api/stats.json"
-          ? "/stats.json"
-          : pathname === "/api/oap-lineage.json"
-            ? "/oap-lineage.json"
-            : "/snapshot.json";
-      const ttl = pathname === "/api/oap-lineage.json" ? 60 : 120;
+        pathname === "/api/stats.json" ? "/stats.json" : "/snapshot.json";
       return serveCachedRelayJson(
         `${url.origin}${pathname}`,
         upstreamPath,
-        ttl,
-        ttl * 5,
+        120,
+        600,
         ctx,
       );
     }
