@@ -31,7 +31,7 @@ import http from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { getPublicKey, nip19, verifyEvent, type Event } from "nostr-tools";
 import { fileURLToPath } from "node:url";
-import { createWriteStream, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync, existsSync } from "node:fs";
+import { createWriteStream, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { rename as renameAsync } from "node:fs/promises";
 import path from "node:path";
 
@@ -175,8 +175,158 @@ export interface RelayOptions {
   chatLimit?: number;
   /** JSON file for durable storage of all accepted events */
   dataPath?: string;
+  /** Public OAP Bitcoin lineage-state.json file served at GET /oap-lineage.json */
+  lineagePath?: string;
   /** in-process tracker scraper publishing kind-2005 events to this relay */
   scrape?: RelayScrapeOptions;
+}
+
+const DEFAULT_OAP_NAMESPACE = "oap-ns:nostrface.co";
+const DEFAULT_OAP_NAMESPACE_HEX = "c1930f20a2b661dd";
+
+const PRE_GENESIS_LINEAGE_JSON = JSON.stringify({
+  schema: "oap.bitcoin-lineage@0.6",
+  status: "pre_genesis",
+  network: "mainnet",
+  namespace: DEFAULT_OAP_NAMESPACE,
+  namespaceHex: DEFAULT_OAP_NAMESPACE_HEX,
+  batonVout: 1,
+  genesisTxid: null,
+  authorityId: null,
+  latestSequence: null,
+  latestMode: null,
+  latestCheckpointId: null,
+  latestTxid: null,
+  latestBtih: null,
+  latestIpfsCarRootCid: null,
+  activeCatalogObjects: null,
+  itemCount: null,
+  cborBytes: null,
+  catalogSuperRootBlake3: null,
+  commitmentDigestBlake3: null,
+  opReturnHex: null,
+  updatedAt: null,
+  history: [],
+});
+
+export function sanitizePublicLineageJson(raw: unknown): string | null {
+  if (!isPlainObject(raw)) return null;
+  const genesisTxid =
+    typeof raw.genesisTxid === "string" && /^[0-9a-f]{64}$/i.test(raw.genesisTxid.trim())
+      ? raw.genesisTxid.trim().toLowerCase()
+      : null;
+  const latestTxid =
+    typeof raw.latestTxid === "string" && /^[0-9a-f]{64}$/i.test(raw.latestTxid.trim())
+      ? raw.latestTxid.trim().toLowerCase()
+      : genesisTxid;
+  if (!genesisTxid || !latestTxid) return null;
+
+  const strOrNull = (v: unknown): string | null =>
+    typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
+  const numOrNull = (v: unknown): number | null =>
+    typeof v === "number" && Number.isFinite(v) ? v : null;
+
+  const rawHistory = Array.isArray(raw.history) ? raw.history : [];
+  const history = rawHistory
+    .filter((h) => isPlainObject(h) && typeof h.txid === "string" && /^[0-9a-f]{64}$/i.test(h.txid.trim()))
+    .slice(0, 25)
+    .map((h) => ({
+      sequence: Number.isInteger(h.sequence) ? h.sequence : 0,
+      mode: strOrNull(h.mode) ?? "full",
+      txid: String(h.txid).trim().toLowerCase(),
+      prevAnchorTxid:
+        typeof h.prevAnchorTxid === "string" && /^[0-9a-f]{64}$/i.test(h.prevAnchorTxid.trim())
+          ? h.prevAnchorTxid.trim().toLowerCase()
+          : null,
+      batonVout: 1,
+      batonReset: Boolean(h.batonReset),
+      checkpointId: strOrNull(h.checkpointId),
+      btih:
+        typeof h.btih === "string" && /^[0-9a-f]{40}$/i.test(h.btih.trim())
+          ? h.btih.trim().toLowerCase()
+          : null,
+      ipfsCarRootCid: strOrNull(h.ipfsCarRootCid),
+      itemCount: numOrNull(h.itemCount),
+      activeCatalogObjects: numOrNull(h.activeCatalogObjects),
+      cborBytes: numOrNull(h.cborBytes),
+      catalogSuperRootBlake3: strOrNull(h.catalogSuperRootBlake3),
+      commitmentDigestBlake3: strOrNull(h.commitmentDigestBlake3),
+      opReturnHex:
+        typeof h.opReturnHex === "string" && /^[0-9a-f]{112,160}$/i.test(h.opReturnHex.trim())
+          ? h.opReturnHex.trim().toLowerCase()
+          : null,
+      anchoredAt: strOrNull(h.anchoredAt),
+    }));
+
+  return JSON.stringify({
+    schema: "oap.bitcoin-lineage@0.6",
+    status: "active",
+    network: strOrNull(raw.network) ?? "mainnet",
+    namespace: strOrNull(raw.namespace) ?? DEFAULT_OAP_NAMESPACE,
+    namespaceHex:
+      typeof raw.namespaceHex === "string" && /^[0-9a-f]{16}$/i.test(raw.namespaceHex.trim())
+        ? raw.namespaceHex.trim().toLowerCase()
+        : DEFAULT_OAP_NAMESPACE_HEX,
+    authorityId: strOrNull(raw.authorityId),
+    genesisTxid,
+    genesisBtih:
+      typeof raw.genesisBtih === "string" && /^[0-9a-f]{40}$/i.test(raw.genesisBtih.trim())
+        ? raw.genesisBtih.trim().toLowerCase()
+        : null,
+    genesisCheckpointId: strOrNull(raw.genesisCheckpointId),
+    genesisAnchoredAt: strOrNull(raw.genesisAnchoredAt),
+    latestSequence: numOrNull(raw.latestSequence) ?? 0,
+    latestMode: strOrNull(raw.latestMode) ?? "full",
+    latestCheckpointId: strOrNull(raw.latestCheckpointId),
+    latestTxid,
+    latestBtih:
+      typeof raw.latestBtih === "string" && /^[0-9a-f]{40}$/i.test(raw.latestBtih.trim())
+        ? raw.latestBtih.trim().toLowerCase()
+        : null,
+    latestBtmh: strOrNull(raw.latestBtmh),
+    latestMagnetUri: strOrNull(raw.latestMagnetUri),
+    latestIpfsCarRootCid: strOrNull(raw.latestIpfsCarRootCid),
+    prevAnchorTxid:
+      typeof raw.prevAnchorTxid === "string" && /^[0-9a-f]{64}$/i.test(raw.prevAnchorTxid.trim())
+        ? raw.prevAnchorTxid.trim().toLowerCase()
+        : null,
+    batonVout: 1,
+    batonReset: Boolean(raw.batonReset),
+    activeCatalogObjects: numOrNull(raw.activeCatalogObjects),
+    itemCount: numOrNull(raw.itemCount),
+    cborBytes: numOrNull(raw.cborBytes),
+    catalogSuperRootBlake3: strOrNull(raw.catalogSuperRootBlake3),
+    catalogSuperRootSha3_256: strOrNull(raw.catalogSuperRootSha3_256),
+    commitmentDigestBlake3: strOrNull(raw.commitmentDigestBlake3),
+    opReturnHex:
+      typeof raw.opReturnHex === "string" && /^[0-9a-f]{112,160}$/i.test(raw.opReturnHex.trim())
+        ? raw.opReturnHex.trim().toLowerCase()
+        : null,
+    updatedAt: strOrNull(raw.updatedAt),
+    history,
+  });
+}
+
+export function createLineageReader(resolvedLineagePath?: string): () => string {
+  let cachedLineageMtime = -1;
+  let cachedLineageBody = PRE_GENESIS_LINEAGE_JSON;
+  return (): string => {
+    if (!resolvedLineagePath || !existsSync(resolvedLineagePath)) {
+      cachedLineageMtime = -1;
+      cachedLineageBody = PRE_GENESIS_LINEAGE_JSON;
+      return cachedLineageBody;
+    }
+    try {
+      const st = statSync(resolvedLineagePath);
+      if (st.mtimeMs === cachedLineageMtime) return cachedLineageBody;
+      const parsed = JSON.parse(readFileSync(resolvedLineagePath, "utf8"));
+      cachedLineageBody = sanitizePublicLineageJson(parsed) ?? PRE_GENESIS_LINEAGE_JSON;
+      cachedLineageMtime = st.mtimeMs;
+      return cachedLineageBody;
+    } catch {
+      return PRE_GENESIS_LINEAGE_JSON;
+    }
+  };
 }
 
 export interface RelayHandle {
@@ -717,6 +867,14 @@ export async function startRelay(
     return cachedViews;
   };
 
+  const resolvedLineagePath =
+    options.lineagePath ??
+    process.env.NF_OAP_LINEAGE_PATH ??
+    (options.dataPath
+      ? path.join(path.dirname(options.dataPath), "oap-bitcoin", "lineage-state.json")
+      : undefined);
+  const getLineageJson = createLineageReader(resolvedLineagePath);
+
   const server = http.createServer((req, res) => {
     const pathname = (req.url ?? "/").split("?")[0];
     res.setHeader("Access-Control-Allow-Origin", "*");
@@ -744,6 +902,16 @@ export async function startRelay(
       res.writeHead(200, {
         "Content-Type": "application/json; charset=utf-8",
         "Cache-Control": "public, max-age=120",
+      });
+      res.end(body);
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/oap-lineage.json") {
+      const body = getLineageJson();
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=60",
       });
       res.end(body);
       return;
@@ -1176,6 +1344,8 @@ const USAGE = [
   "  --data=EVENTS.json  persist all accepted event kinds to this JSON file;",
   "                    the file is loaded at startup and rewritten atomically",
   "                    after each accepted event (survives restarts)",
+  "  --lineage=FILE.json serve OAP Bitcoin lineage metadata at GET /oap-lineage.json",
+  "                    (default: <dirname(--data)>/oap-bitcoin/lineage-state.json or NF_OAP_LINEAGE_PATH)",
   "  --scrape-interval=D  scrape the trackers of every stored kind-2003 model",
   "                    (newest per id) every D (e.g. 15m, 1h) and publish signed",
   "                    kind-2005 tracker-scrape health events to this relay",
@@ -1215,6 +1385,7 @@ if (resolvedArgv1 && fileURLToPath(import.meta.url) === resolvedArgv1) {
   const port = Number(get("port") ?? 7284);
   const host = get("host") ?? "0.0.0.0";
   const dataPath = get("data");
+  const lineagePath = get("lineage");
   let scrape: RelayScrapeOptions | undefined;
   try {
     const interval = get("scrape-interval");
@@ -1242,7 +1413,7 @@ if (resolvedArgv1 && fileURLToPath(import.meta.url) === resolvedArgv1) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
-  startRelay(port, host, { dataPath, scrape }).then((h) => {
+  startRelay(port, host, { dataPath, lineagePath, scrape }).then((h) => {
     console.log(
       `nf-relay listening on ws://${host}:${h.port}` +
         (dataPath ? ` (persisting to ${dataPath})` : "") +

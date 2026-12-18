@@ -406,10 +406,12 @@ export function AsciiHealthBar({
 export function CopyCommand({
   command,
   compact = false,
+  wrap = false,
   className = "",
 }: {
   command: string;
   compact?: boolean;
+  wrap?: boolean;
   className?: string;
 }) {
   const t = useT();
@@ -425,12 +427,15 @@ export function CopyCommand({
   };
   return (
     <div
-      className={`ow-copy-box flex items-center gap-2 rounded border border-edge-strong bg-panel-subtle font-mono ${
+      className={`ow-copy-box flex ${wrap ? "items-start" : "items-center"} gap-2 rounded border border-edge-strong bg-panel-subtle font-mono ${
         copied ? "ow-copied-flash" : ""
       } ${compact ? "px-2 py-1 text-[11px]" : "px-3 py-2 text-xs"} ${className}`}
     >
       <span className="text-primary select-none shrink-0">$</span>
-      <code className="flex-1 min-w-0 truncate text-ink" title={command}>
+      <code
+        className={`flex-1 min-w-0 ${wrap ? "break-all whitespace-pre-wrap" : "truncate"} text-ink`}
+        title={command}
+      >
         {command}
       </code>
       <button

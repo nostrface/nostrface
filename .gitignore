@@ -6,5 +6,9 @@ cmd-output/
 .DS_Store
 apps/web/preview.log
 apps/web/.wrangler/
+data/oap-bitcoin/
+*.key
+*.key.json
+*.local.key
 *.local.md
 *.local.sh

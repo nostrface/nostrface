@@ -176,6 +176,134 @@ export function encodeTorrentMetainfo(infoBytes, trackers = [], webseeds = []) {
   return Buffer.concat(chunks);
 }
 
+const MAX_LINEAGE_HISTORY = 25;
+
+/**
+ * Build the public, secret-free `lineage-state.json` document served by
+ * `nf-relay` (`GET /oap-lineage.json`) and rendered by `/persistence`.
+ * Preserves the sequence-0 Genesis entry across arbitrarily long histories.
+ */
+export function buildPublicLineageState({
+  prevLineage = null,
+  network,
+  namespace = "oap-ns:nostrface.co",
+  checkpoint,
+  opReturnHex,
+  prevAnchorTxid = "",
+  batonReset = false,
+  broadcastResult,
+  updatedAt = new Date().toISOString(),
+}) {
+  const fullNamespace = namespace.startsWith("oap-ns:")
+    ? namespace
+    : `oap-ns:${namespace}`;
+  const namespaceHex = bytesToHex(deriveOapNamespaceTag(fullNamespace));
+  const seq = Number(checkpoint.sequence);
+  const txid = String(broadcastResult?.txid ?? "").trim().toLowerCase();
+  const prevTxid = prevAnchorTxid
+    ? String(prevAnchorTxid).trim().toLowerCase()
+    : null;
+
+  const entry = {
+    sequence: seq,
+    mode: String(checkpoint.mode ?? (seq === 0 ? "full" : "incremental")),
+    txid,
+    prevAnchorTxid: prevTxid,
+    batonVout: 1,
+    batonReset: Boolean(batonReset),
+    checkpointId: String(checkpoint.checkpointId ?? checkpoint.checkpoint_id ?? ""),
+    btih: String(checkpoint.btih ?? "").trim().toLowerCase(),
+    ipfsCarRootCid: checkpoint.ipfsCarRootCid ?? checkpoint.ipfs_car_root_cid ?? null,
+    itemCount: Number(checkpoint.itemCountField ?? checkpoint.item_count ?? 0),
+    activeCatalogObjects: Number(checkpoint.activeCatalogObjects ?? 0),
+    cborBytes: Number(checkpoint.cborBytes ?? 0),
+    catalogSuperRootBlake3: String(
+      checkpoint.catalogSuperRootBlake3 ?? checkpoint.catalog_super_root_blake3 ?? "",
+    ),
+    commitmentDigestBlake3: String(
+      checkpoint.commitmentDigestBlake3 ?? checkpoint.commitment_digest_blake3 ?? "",
+    ),
+    opReturnHex: String(opReturnHex ?? "").trim().toLowerCase(),
+    anchoredAt: updatedAt,
+  };
+
+  const bySeq = new Map();
+  if (Array.isArray(prevLineage?.history)) {
+    for (const h of prevLineage.history) {
+      if (h && Number.isInteger(Number(h.sequence)) && Number(h.sequence) >= 0) {
+        bySeq.set(Number(h.sequence), h);
+      }
+    }
+  }
+  bySeq.set(seq, entry);
+
+  const sortedDesc = [...bySeq.values()].sort(
+    (a, b) => Number(b.sequence) - Number(a.sequence),
+  );
+  const genesisEntry = bySeq.get(0) ?? null;
+  let history = sortedDesc.slice(0, MAX_LINEAGE_HISTORY);
+  if (
+    genesisEntry &&
+    !history.some((h) => Number(h.sequence) === 0)
+  ) {
+    history = [...sortedDesc.slice(0, MAX_LINEAGE_HISTORY - 1), genesisEntry];
+  }
+
+  const genesisTxid =
+    seq === 0
+      ? txid
+      : String(prevLineage?.genesisTxid ?? genesisEntry?.txid ?? txid)
+          .trim()
+          .toLowerCase();
+  const genesisBtih =
+    seq === 0
+      ? entry.btih
+      : prevLineage?.genesisBtih ?? genesisEntry?.btih ?? null;
+  const genesisCheckpointId =
+    seq === 0
+      ? entry.checkpointId
+      : prevLineage?.genesisCheckpointId ?? genesisEntry?.checkpointId ?? null;
+  const genesisAnchoredAt =
+    seq === 0
+      ? updatedAt
+      : prevLineage?.genesisAnchoredAt ?? genesisEntry?.anchoredAt ?? null;
+
+  return {
+    schema: "oap.bitcoin-lineage@0.6",
+    status: "active",
+    network,
+    namespace: fullNamespace,
+    namespaceHex,
+    authorityId: String(checkpoint.authorityId ?? checkpoint.authority_id ?? ""),
+    genesisTxid,
+    genesisBtih,
+    genesisCheckpointId,
+    genesisAnchoredAt,
+    latestSequence: seq,
+    latestMode: entry.mode,
+    latestCheckpointId: entry.checkpointId,
+    latestTxid: txid,
+    latestBtih: entry.btih,
+    latestBtmh: checkpoint.btmh ?? null,
+    latestMagnetUri: checkpoint.magnetUri ?? checkpoint.magnet_uri ?? null,
+    latestIpfsCarRootCid: entry.ipfsCarRootCid,
+    prevAnchorTxid: prevTxid,
+    batonVout: 1,
+    batonReset: Boolean(batonReset),
+    activeCatalogObjects: entry.activeCatalogObjects,
+    itemCount: entry.itemCount,
+    cborBytes: entry.cborBytes,
+    catalogSuperRootBlake3: entry.catalogSuperRootBlake3,
+    catalogSuperRootSha3_256: String(
+      checkpoint.catalogSuperRootSha3_256 ?? checkpoint.catalog_super_root_sha3_256 ?? "",
+    ),
+    commitmentDigestBlake3: entry.commitmentDigestBlake3,
+    opReturnHex: entry.opReturnHex,
+    updatedAt,
+    history,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Bech32 (BIP-173 SegWit v0) & Base58Check (WIF) primitives
 // ---------------------------------------------------------------------------
@@ -2177,31 +2305,21 @@ Options:
         };
       }
 
-      // Persist lineage tracking metadata
+      // Persist public, secret-free lineage verification metadata
       const prevLineage = existsSync(lineagePath)
         ? JSON.parse(readFileSync(lineagePath, "utf8"))
         : null;
-      const genesisTxid =
-        seq === 0
-          ? summary.broadcastResult.txid
-          : prevLineage?.genesisTxid ?? summary.broadcastResult.txid;
-      writeFileSync(
-        lineagePath,
-        JSON.stringify(
-          {
-            network,
-            namespace,
-            authorityId: checkpointReport.authority_id,
-            genesisTxid,
-            latestSequence: seq,
-            latestTxid: summary.broadcastResult.txid,
-            latestBtih: btih,
-            updatedAt: new Date().toISOString(),
-          },
-          null,
-          2,
-        ) + "\n",
-      );
+      const nextLineage = buildPublicLineageState({
+        prevLineage,
+        network,
+        namespace,
+        checkpoint: summary.checkpoint,
+        opReturnHex,
+        prevAnchorTxid,
+        batonReset,
+        broadcastResult: summary.broadcastResult,
+      });
+      writeFileSync(lineagePath, JSON.stringify(nextLineage, null, 2) + "\n");
     }
 
     console.log(JSON.stringify(summary, null, 2));

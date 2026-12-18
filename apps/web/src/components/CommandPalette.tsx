@@ -16,6 +16,7 @@ import {
   Orbit,
   Search as SearchIcon,
   Settings,
+  ShieldCheck,
   Terminal,
   Upload,
   X,
@@ -107,6 +108,14 @@ const PAGE_AFTER_GUIDES: {
   keywords: string;
   icon: ReactNode;
 }[] = [
+  {
+    id: "page:persistence",
+    titleKey: "shell.palette.page.persistence.title",
+    subtitleKey: "shell.palette.page.persistence.subtitle",
+    to: "/persistence",
+    keywords: "bitcoin persistence oap op_return genesis baton tip checkpoint lineage recover",
+    icon: <ShieldCheck className="w-4 h-4 text-warn" aria-hidden="true" />,
+  },
   {
     id: "page:publish",
     titleKey: "shell.palette.page.publish.title",

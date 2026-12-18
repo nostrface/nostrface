@@ -32,6 +32,7 @@ const {
   renderDonateSsr,
   renderHomeSsr,
   renderModelSsr,
+  renderPersistenceSsr,
   renderPrivacySsr,
   renderSwarmSsr,
   renderTermsSsr,
@@ -113,6 +114,16 @@ async function main() {
     console.error("warning: failed to fetch local relay /stats.json:", err.message);
   }
 
+  let lineage = null;
+  try {
+    const res = await fetch(`${RELAY_HTTP}/oap-lineage.json`, {
+      headers: { Accept: "application/json" },
+    });
+    if (res.ok) lineage = await res.json();
+  } catch {
+    /* optional pre-genesis */
+  }
+
   const baseTitle = stats
     ? `NostrFace (.onion) — ${stats.totalArchives} Open-Weight AI Archives (${humanSize(stats.totalBytes)})`
     : "NostrFace (.onion) — Uncensorable Open-Weight AI Archive";
@@ -161,6 +172,17 @@ async function main() {
       innerHtml: renderCliSsr(opts),
     }),
   );
+  await writePage(
+    "persistence/index.html",
+    injectIntoTemplate(template, {
+      title: "Bitcoin Persistence — NostrFace (.onion)",
+      desc: "OAP v0.6 Bitcoin Genesis transaction and UTXO Baton Tip verification.",
+      innerHtml: renderPersistenceSsr(lineage, opts),
+    }),
+  );
+  if (lineage) {
+    await writePage("api/oap-lineage.json", JSON.stringify(lineage));
+  }
   await writePage(
     "donate/index.html",
     injectIntoTemplate(template, {

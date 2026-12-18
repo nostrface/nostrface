@@ -15,6 +15,7 @@ import Settings from "./pages/Settings";
 import Swarm from "./pages/Swarm";
 import Cli from "./pages/Cli";
 import Guides from "./pages/Guides";
+import Persistence from "./pages/Persistence";
 import Privacy from "./pages/Privacy";
 import Terms from "./pages/Terms";
 import Donate from "./pages/Donate";
@@ -71,6 +72,7 @@ export default function App() {
                 </Suspense>
               }
             />
+            <Route path="/persistence" element={<Persistence />} />
             <Route path="/archive" element={<Archive />} />
             <Route path="/publish" element={<Publish />} />
             <Route path="/cli" element={<Cli />} />
@@ -149,6 +151,13 @@ export default function App() {
             >
               {t("shell.footer.oap")}
             </a>
+            <Link
+              to="/persistence"
+              className="hover:text-primary transition-colors"
+              title={t("shell.footer.persistenceTitle")}
+            >
+              {t("shell.footer.persistence")}
+            </Link>
             <Link to="/guides" className="hover:text-primary transition-colors">
               {t("shell.footer.guides")}
             </Link>

@@ -15,6 +15,7 @@ import {
   btcToSats,
   buildAndSignSegwitAnchorTx,
   buildCostEstimates,
+  buildPublicLineageState,
   bytesToHex,
   classifyInputWeight,
   decodeBitcoinPrivateKey,
@@ -664,4 +665,50 @@ test("paginateRelayQuery doubles limit across a saturated created_at second with
   const result = await paginateRelayQuery(fakeQuery, [2003], 100, 5000);
   assert.equal(result.length, 300);
   assert.ok(seenLimits.includes(200) && seenLimits.includes(400));
+});
+
+test("buildPublicLineageState emits secret-free oap.bitcoin-lineage@0.6 and preserves sequence 0 Genesis across 30+ anchors", () => {
+  let state = null;
+  const genesisTx = "10".repeat(32);
+  for (let seq = 0; seq <= 30; seq++) {
+    const txid = seq === 0 ? genesisTx : seq.toString(16).padStart(2, "0").repeat(32);
+    const prev = seq === 0 ? "" : (seq - 1 === 0 ? genesisTx : (seq - 1).toString(16).padStart(2, "0").repeat(32));
+    state = buildPublicLineageState({
+      prevLineage: state,
+      network: "mainnet",
+      namespace: "oap-ns:nostrface.co",
+      checkpoint: {
+        sequence: seq,
+        mode: seq % 12 === 0 ? "full" : "incremental",
+        checkpointId: `oap-checkpoint:${seq}`,
+        authorityId: "oap-key:authority-pq",
+        btih: seq.toString(16).padStart(2, "0").repeat(20),
+        magnetUri: `magnet:?xt=urn:btih:${seq.toString(16).padStart(2, "0").repeat(20)}`,
+        ipfsCarRootCid: `bafyseq${seq}`,
+        itemCountField: seq === 0 ? 4911 : 12,
+        activeCatalogObjects: 4911 + seq * 12,
+        cborBytes: 1024 * (seq + 1),
+        catalogSuperRootBlake3: "aa".repeat(32),
+        catalogSuperRootSha3_256: "bb".repeat(32),
+        commitmentDigestBlake3: "cc".repeat(32),
+      },
+      opReturnHex: "4f415006" + "dd".repeat(76),
+      prevAnchorTxid: prev,
+      batonReset: false,
+      broadcastResult: { txid, walletKey: "must-never-leak", privKey: "secret" },
+      updatedAt: `2026-12-18T00:${String(seq).padStart(2, "0")}:00.000Z`,
+    });
+  }
+
+  assert.equal(state.schema, "oap.bitcoin-lineage@0.6");
+  assert.equal(state.status, "active");
+  assert.equal(state.namespaceHex, "c1930f20a2b661dd");
+  assert.equal(state.genesisTxid, genesisTx);
+  assert.equal(state.latestSequence, 30);
+  assert.equal(state.history.length, 25);
+  assert.equal(state.history[0].sequence, 30);
+  assert.equal(state.history[state.history.length - 1].sequence, 0);
+  assert.equal(state.history[state.history.length - 1].txid, genesisTx);
+  assert.equal(JSON.stringify(state).includes("must-never-leak"), false);
+  assert.equal(JSON.stringify(state).includes("privKey"), false);
 });

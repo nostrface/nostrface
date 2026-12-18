@@ -29,6 +29,7 @@ import { detail } from "./i18n/slices/detail";
 import { guide } from "./i18n/slices/guide";
 import { home } from "./i18n/slices/home";
 import { hud } from "./i18n/slices/hud";
+import { persistence } from "./i18n/slices/persistence";
 import { scene } from "./i18n/slices/scene";
 import { shell } from "./i18n/slices/shell";
 
@@ -52,6 +53,7 @@ export const messageSlices: { name: string; slice: MessageSlice }[] = [
   { name: "account", slice: account },
   { name: "guide", slice: guide },
   { name: "scene", slice: scene },
+  { name: "persistence", slice: persistence },
 ];
 
 function buildDict(locale: Locale): Record<string, string> {

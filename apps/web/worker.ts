@@ -22,6 +22,7 @@ import {
   renderDonateSsr,
   renderHomeSsr,
   renderModelSsr,
+  renderPersistenceSsr,
   renderPrivacySsr,
   renderSwarmSsr,
   renderTermsSsr,
@@ -410,11 +411,16 @@ async function serveCachedRelayJson(
 }
 
 async function fetchRelayJson<T>(
-  path: "/stats.json" | "/snapshot.json",
+  path: "/stats.json" | "/snapshot.json" | "/oap-lineage.json",
   ttlSeconds = 120,
   ctx?: ExecutionCtx,
 ): Promise<T | null> {
-  const apiPath = path === "/stats.json" ? "/api/stats.json" : "/api/catalog.json";
+  const apiPath =
+    path === "/stats.json"
+      ? "/api/stats.json"
+      : path === "/oap-lineage.json"
+        ? "/api/oap-lineage.json"
+        : "/api/catalog.json";
   try {
     const res = await serveCachedRelayJson(
       `https://nostrface.co${apiPath}`,
@@ -1191,6 +1197,21 @@ function buildPageOgSpec(slug: string, stats: RelayStats | null): PageOgSpec | n
         pills: ["CLIENT-SIDE KEYS", "ZERO ACCOUNTS", "CUSTOM RELAYS", "SOVEREIGN CONFIG"],
         routePath: "/settings",
       };
+    case "persistence":
+      return {
+        kicker: "OAP v0.6 · BITCOIN ANCHOR",
+        accent: "#FFB000",
+        title: "Bitcoin Catalog Persistence & Baton Lineage",
+        subtitle:
+          "Verify the NostrFace catalog Genesis transaction, rolling UTXO Baton Tip, post-quantum checkpoint digests, and offline oap recover commands.",
+        cards: [
+          { label: "WIRE PROFILE", value: "OAP\\x06 80B", sub: "OP_RETURN + BTIH locator", accent: "#FFB000" },
+          { label: "SPOOF DEFENSE", value: "UTXO BATON", sub: "vin[0] spends prev:vout[1]" },
+          { label: "CATALOG SCOPE", value: archivesVal, sub: "Ed25519 + ML-DSA-65 signed" },
+        ],
+        pills: ["GENESIS PINNING", "BATON CONTINUITY", "POST-QUANTUM SIGNED", "OFFLINE RECOVERY"],
+        routePath: "/persistence",
+      };
     default:
       return null;
   }
@@ -1206,6 +1227,7 @@ function buildSitemapXml(stats: RelayStats | null): string {
     "/search",
     "/swarm",
     "/swarm/3d",
+    "/persistence",
     "/cli",
     "/guides",
     ...Object.keys(GUIDE_SSR_META).map((slug) => `/guides/${slug}`),
@@ -1666,13 +1688,23 @@ export default {
       }
     }
 
-    if (pathname === "/api/stats.json" || pathname === "/api/catalog.json") {
-      const upstreamPath = pathname === "/api/stats.json" ? "/stats.json" : "/snapshot.json";
+    if (
+      pathname === "/api/stats.json" ||
+      pathname === "/api/catalog.json" ||
+      pathname === "/api/oap-lineage.json"
+    ) {
+      const upstreamPath =
+        pathname === "/api/stats.json"
+          ? "/stats.json"
+          : pathname === "/api/oap-lineage.json"
+            ? "/oap-lineage.json"
+            : "/snapshot.json";
+      const ttl = pathname === "/api/oap-lineage.json" ? 60 : 120;
       return serveCachedRelayJson(
         `${url.origin}${pathname}`,
         upstreamPath,
-        120,
-        600,
+        ttl,
+        ttl * 5,
         ctx,
       );
     }
@@ -1836,7 +1868,7 @@ export default {
       const cached = await cache.match(cacheKey);
       if (cached) return cached;
 
-      const needsStats = new Set(["models", "datasets", "discover", "discover-3d", "search", "swarm", "swarm-3d", "donate"]).has(slug);
+      const needsStats = new Set(["models", "datasets", "discover", "discover-3d", "search", "swarm", "swarm-3d", "persistence", "donate"]).has(slug);
       const stats = needsStats ? await fetchRelayJson<RelayStats>("/stats.json", 120, ctx) : null;
       const spec = buildPageOgSpec(slug, stats);
       if (!spec) {
@@ -1928,6 +1960,7 @@ export default {
       "discover",
       "search",
       "swarm",
+      "persistence",
       "archive",
       "publish",
       "cli",
@@ -2022,6 +2055,7 @@ export default {
       "/search",
       "/swarm",
       "/swarm/3d",
+      "/persistence",
       "/archive",
       "/publish",
       "/cli",
@@ -2149,6 +2183,14 @@ export default {
       pageOgImage = "https://nostrface.co/og/page/archive.png";
       pageOgAlt = `Archive ${pendingRepo.repoId} on NostrFace — zero-disk SHA-256 verification`;
       fallbackHtml = renderHomeSsr(stats, ssrOpts);
+    } else if (cleanPath === "/persistence") {
+      const lineage = await fetchRelayJson<Record<string, unknown>>("/oap-lineage.json", 60, ctx);
+      pageTitle = "Bitcoin Catalog Persistence & Baton Lineage — NostrFace";
+      pageDesc =
+        "Verify the NostrFace Open Archive Protocol (OAP v0.6) Bitcoin Genesis transaction, rolling UTXO Baton Tip, post-quantum checkpoint digests, and offline recovery commands.";
+      pageOgImage = `${url.origin}/og/page/persistence.png`;
+      pageOgAlt = "NostrFace Bitcoin Catalog Persistence — OAP v0.6 Genesis & Baton Tip Verification";
+      fallbackHtml = renderPersistenceSsr(lineage, ssrOpts);
     } else if (cleanPath === "/archive") {
       pageTitle = "Archive a Hugging Face Repository — NostrFace";
       pageDesc =

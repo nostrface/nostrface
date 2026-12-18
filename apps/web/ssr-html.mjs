@@ -425,3 +425,74 @@ export function renderTermsSsr(opts) {
 </div>`;
   return renderShell({ active: "/terms", body, ...opts });
 }
+
+export function renderPersistenceSsr(lineage, opts) {
+  const httpsScheme = ["https", "://"].join("");
+  const active = lineage && lineage.status === "active" && typeof lineage.genesisTxid === "string";
+  const net = (lineage?.network || "mainnet").toLowerCase();
+  const ns = lineage?.namespace || "oap-ns:nostrface.co";
+  const nsHex = lineage?.namespaceHex || "c1930f20a2b661dd";
+  const genesis = active ? lineage.genesisTxid : "<trusted_genesis_txid>";
+  const authority = active && lineage.authorityId ? lineage.authorityId : "<authority_id>";
+  const tip = active && lineage.latestTxid ? lineage.latestTxid : "Not yet broadcast (awaiting seq 0)";
+  const btih = active && lineage.latestBtih ? lineage.latestBtih : "Not yet broadcast";
+  const opHex = active && lineage.opReturnHex ? lineage.opReturnHex : "<80_byte_op_return_hex>";
+  const seqLabel = active && typeof lineage.latestSequence === "number" ? `SEQ #${lineage.latestSequence}` : "SEQ 0 (STAGED)";
+  const objLabel = active && typeof lineage.activeCatalogObjects === "number" ? String(lineage.activeCatalogObjects) : "Pending Genesis";
+
+  const recoverCmd = `oap recover --network ${shellQuote(net)} --genesis ${active ? shellQuote(genesis) : genesis} --authority ${active && lineage.authorityId ? shellQuote(authority) : authority} --bundles ./bundles --db ./recovered.sqlite`;
+  const decodeCmd = `oap decode-opreturn ${opHex}`;
+
+  const opreturnLink =
+    !opts.isOnion && active && net === "mainnet"
+      ? `<p style="margin-top:8px"><a class="nf-ssr-btn2" href="${escapeHtml(`${httpsScheme}opreturn.xyz/m/${lineage.latestTxid || lineage.genesisTxid}`)}">Inspect on opreturn.xyz &rarr;</a> <a class="nf-ssr-btn2" href="/api/oap-lineage.json">Raw /api/oap-lineage.json</a></p>`
+      : `<p style="margin-top:8px"><a class="nf-ssr-btn2" href="/api/oap-lineage.json">Raw /api/oap-lineage.json</a></p>`;
+
+  const historyRows = (Array.isArray(lineage?.history) ? lineage.history : [])
+    .map(
+      (h) => `<tr>
+  <td><strong>#${escapeHtml(h.sequence)}</strong>${h.sequence === 0 ? ` <span class="nf-ssr-chip">GENESIS</span>` : ""}</td>
+  <td><span class="nf-ssr-chip">${escapeHtml(h.mode === "incremental" ? "0x02 DELTA" : "0x01 FULL")}</span></td>
+  <td style="word-break:break-all"><code>${escapeHtml(h.txid)}</code></td>
+  <td style="word-break:break-all"><code>${escapeHtml(h.prevAnchorTxid ? `${h.prevAnchorTxid}:1` : "—")}</code></td>
+  <td style="word-break:break-all"><code>${escapeHtml(h.btih || "—")}</code></td>
+</tr>`,
+    )
+    .join("");
+
+  const body = `
+<span class="nf-ssr-badge">OAP v0.6 &middot; BITCOIN OP_RETURN PERSISTENT LAYER</span>
+<h1>Bitcoin Catalog Persistence &amp; Baton Lineage</h1>
+<p class="lead">Consensus-ordered checkpoints anchor the signed NostrFace catalog onto Bitcoin via 80-byte <code>OAP\\x06</code> <code>OP_RETURN</code> commitments and a rolling UTXO baton (<code>vin[0] &rarr; prev:vout[1]</code>).</p>
+<div class="nf-ssr-kpis">
+  <div class="nf-ssr-kpi"><small>Bitcoin Network</small><strong>${escapeHtml(net.toUpperCase())}</strong></div>
+  <div class="nf-ssr-kpi"><small>Namespace (${escapeHtml(nsHex)})</small><strong style="font-size:15px">${escapeHtml(ns)}</strong></div>
+  <div class="nf-ssr-kpi"><small>Latest Sequence</small><strong class="${active ? "nf-ok" : "nf-warn"}">${escapeHtml(seqLabel)}</strong></div>
+  <div class="nf-ssr-kpi"><small>Verified OAP Objects</small><strong>${escapeHtml(objLabel)}</strong></div>
+</div>
+<div class="nf-ssr-box">
+  <div class="nf-ssr-sub">ROOT OF TRUST (SEQUENCE 0) &amp; ROLLING BATON TIP</div>
+  <p style="word-break:break-all;margin:6px 0"><strong>Genesis TXID (seq 0):</strong> <code>${escapeHtml(active ? lineage.genesisTxid : "Not yet broadcast (awaiting seq 0)")}</code></p>
+  <p style="word-break:break-all;margin:6px 0"><strong>Hybrid PQ Authority ID:</strong> <code>${escapeHtml(active && lineage.authorityId ? lineage.authorityId : "Not yet broadcast")}</code></p>
+  <p style="word-break:break-all;margin:6px 0"><strong>Latest Baton Tip TXID:</strong> <code>${escapeHtml(tip)}</code></p>
+  <p style="word-break:break-all;margin:6px 0"><strong>Checkpoint Torrent BTIH:</strong> <code>${escapeHtml(btih)}</code></p>
+  ${opreturnLink}
+</div>
+<div class="nf-ssr-box">
+  <div class="nf-ssr-sub">AUTONOMOUS OFFLINE RECOVERY &amp; VERIFICATION</div>
+  <code class="nf-ssr-cmd" style="white-space:pre-wrap;word-break:break-all"><b>$</b> ${escapeHtml(recoverCmd)}</code>
+  <code class="nf-ssr-cmd" style="white-space:pre-wrap;word-break:break-all"><b>$</b> ${escapeHtml(decodeCmd)}</code>
+</div>
+${
+  historyRows
+    ? `<h2>Verified Checkpoint Lineage History</h2>
+<div class="nf-ssr-tblwrap"><table>
+  <thead><tr><th>Seq</th><th>Mode</th><th>Bitcoin TXID</th><th>vin[0] Baton Spend</th><th>Bundle BTIH</th></tr></thead>
+  <tbody>${historyRows}</tbody>
+</table></div>`
+    : ""
+}`;
+
+  return renderShell({ active: "/persistence", body, ...opts });
+}
+

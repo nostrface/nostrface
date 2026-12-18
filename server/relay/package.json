@@ -21,7 +21,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "echo \"(relay exercised via scripts/e2e)\" && exit 0"
+    "test": "node --test test/lineage.test.mjs"
   },
   "dependencies": {
     "@nostrface/core": "workspace:*",
