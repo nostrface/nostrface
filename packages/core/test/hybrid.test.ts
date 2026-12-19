@@ -441,6 +441,6 @@ describe("v2 magnets", () => {
     expect(resolveTrackers()).toEqual([...DEFAULT_TRACKERS]);
     expect(resolveTrackers({ trackers: ["x", "x", " "], noDefaultTrackers: true })).toEqual(["x"]);
     expect(resolveTrackers({ trackers: [DEFAULT_TRACKERS[1]] })[0]).toBe(DEFAULT_TRACKERS[1]);
-    expect(DEFAULT_TRACKERS).toHaveLength(4);
+    expect(DEFAULT_TRACKERS).toHaveLength(5);
   });
 });

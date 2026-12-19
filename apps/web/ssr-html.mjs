@@ -11,6 +11,7 @@
  */
 
 const DEFAULT_TRACKERS = [
+  "udp://tracker.nostrface.co:6969/announce",
   "udp://tracker.opentrackr.org:1337/announce",
   "udp://open.stealth.si:80/announce",
   "udp://tracker.torrent.eu.org:451/announce",

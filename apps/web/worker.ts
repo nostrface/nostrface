@@ -550,6 +550,7 @@ function magnetForSummary(a: ArchiveSummary): string {
   }
   parts.push(`dn=${encodeURIComponent(a.modelId || a.title)}`);
   if (a.totalSize > 0) parts.push(`xl=${a.totalSize}`);
+  parts.push(`tr=${encodeURIComponent("udp://tracker.nostrface.co:6969/announce")}`);
   parts.push("tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce");
   parts.push("tr=udp%3A%2F%2Fopen.stealth.si%3A80%2Fannounce");
   return `magnet:?${parts.join("&")}`;
