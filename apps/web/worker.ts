@@ -1710,7 +1710,12 @@ export default {
       return resp;
     }
 
-    if (pathname === "/api/archive/queue" || pathname === "/api/archive/health" || pathname === "/api/archive/enqueue") {
+    if (
+      pathname === "/api/archive/queue" ||
+      pathname === "/api/archive/health" ||
+      pathname === "/api/archive/enqueue" ||
+      pathname === "/api/archive/scrape"
+    ) {
       if (request.method === "OPTIONS") {
         return new Response(null, {
           status: 204,

@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import {
   isValidOapContentId,
+  classifyHealth,
   classifyTrust,
   computeSliceCoverage,
   DEFAULT_IPFS_GATEWAYS,
@@ -458,6 +459,65 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   };
 
   const [seedingMsg, setSeedingMsg] = useState<UiNotice>(null);
+  const [scrapingSwarm, setScrapingSwarm] = useState(false);
+  const [swarmRefreshMsg, setSwarmRefreshMsg] = useState<string | null>(null);
+  const [liveSwarm, setLiveSwarm] = useState<{
+    infoHashHex: string;
+    seeders: number;
+    leechers: number;
+    trackers: string[];
+    scrapedAt: number;
+  } | null>(null);
+
+  const refreshSwarm = async () => {
+    if (!activeModel || scrapingSwarm) return;
+    setScrapingSwarm(true);
+    setSwarmRefreshMsg(null);
+    try {
+      const res = await fetch("/api/archive/scrape", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          infoHashHex: activeModel.infoHashHex,
+          infoHashV2Hex: activeModel.infoHashV2,
+          modelId: activeModel.modelId,
+          trackers: activeModel.trackers,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        seeders?: number;
+        leechers?: number;
+        trackers?: string[];
+        scrapedAt?: number;
+        published?: boolean;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      const trackers = Array.isArray(data.trackers) ? data.trackers : [];
+      if (trackers.length > 0) {
+        setLiveSwarm({
+          infoHashHex: activeModel.infoHashHex.toLowerCase(),
+          seeders: Number(data.seeders || 0),
+          leechers: Number(data.leechers || 0),
+          trackers,
+          scrapedAt: Number(data.scrapedAt || Math.floor(Date.now() / 1000)),
+        });
+        setSwarmRefreshMsg(
+          `${data.seeders ?? 0} seeders · ${data.leechers ?? 0} leechers (${trackers.length} tracker${trackers.length === 1 ? "" : "s"})`,
+        );
+      } else {
+        setSwarmRefreshMsg("No trackers answered within timeout.");
+      }
+    } catch (err) {
+      setSwarmRefreshMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScrapingSwarm(false);
+    }
+  };
+
   const seedThis = async () => {
     if (!activeModel) return;
     setSeedingMsg(null);
@@ -550,7 +610,20 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   const upstreamClaimRepo = upstreamHfRepoOf(m);
   const magnet = magnetFor(m);
   const shaCount = m.files.filter((f) => f.sha256).length;
-  const health = resolveHealth(m, healthIndex);
+  const baseHealth = resolveHealth(m, healthIndex);
+  const health =
+    liveSwarm && liveSwarm.infoHashHex === m.infoHashHex.toLowerCase() &&
+    (baseHealth.source === "none" || (baseHealth.scrapedAt ?? 0) < liveSwarm.scrapedAt)
+      ? {
+          ...baseHealth,
+          source: "claimed" as const,
+          health: classifyHealth(liveSwarm.seeders),
+          seeders: liveSwarm.seeders,
+          leechers: liveSwarm.leechers,
+          scrapedAt: liveSwarm.scrapedAt,
+          trackers: liveSwarm.trackers,
+        }
+      : baseHealth;
   const slices = partitionModelSlices(m.files);
   const sliceCoverage = computeSliceCoverage(slices, health.seeders, statuses);
   const webSeedList = displayWebSeedsFor(m);
@@ -1916,21 +1989,96 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
           )}
 
           {activeTab === "seeding" && (
-            <div role="tabpanel" className="space-y-4">
-              <div className="flex items-center justify-between gap-3 flex-wrap">
-                <p className="font-mono text-xs text-ink-dim">
-                  {t("detail.seeding.intro")}
-                </p>
-                <Button variant="secondary" size="sm" onClick={seedThis}>
-                  <Radio className="w-3.5 h-3.5" aria-hidden="true" />
-                  {t("detail.seeding.announce")}
-                </Button>
+            <div role="tabpanel" className="space-y-5">
+              {/* BitTorrent swarm summary strip */}
+              <div className="rounded border border-edge bg-panel-subtle p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                    <Activity className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+                    <span>{t("detail.seeding.swarmTitle")}</span>
+                  </div>
+                  {!isOnionBrowser() && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={refreshSwarm}
+                      disabled={scrapingSwarm}
+                    >
+                      <RefreshCw
+                        className={`w-3 h-3 ${scrapingSwarm ? "animate-spin" : ""}`}
+                        aria-hidden="true"
+                      />
+                      {scrapingSwarm ? t("detail.seeding.refreshing") : t("detail.seeding.refresh")}
+                    </Button>
+                  )}
+                </div>
+                {health.source === "none" ? (
+                  <p className="font-mono text-xs text-ink-dim">{t("detail.seeding.swarmNone")}</p>
+                ) : (
+                  <div className="flex items-center justify-between gap-3 flex-wrap font-mono text-xs">
+                    <span className="text-ink font-semibold tabular-nums">
+                      {t("detail.seeding.swarmCounts", {
+                        seeders: health.seeders,
+                        leechers: health.leechers,
+                      })}
+                    </span>
+                    <span className="text-[11px] text-ink-faint">
+                      {health.trackers.length > 0
+                        ? t("detail.swarm.answeredBy", { count: health.trackers.length })
+                        : null}
+                      {health.scrapedAt
+                        ? `${health.trackers.length > 0 ? " · " : ""}${t("detail.swarm.scraped", { time: relativeTime(health.scrapedAt) })}`
+                        : null}
+                    </span>
+                  </div>
+                )}
+                {swarmRefreshMsg && (
+                  <p className="font-mono text-[11px] text-primary">{swarmRefreshMsg}</p>
+                )}
               </div>
-              {statuses.length === 0 ? (
-                <p className="font-mono text-xs text-ink-faint">
-                  {t("detail.seeding.empty")}
+
+              {/* Quick-start seeding strip */}
+              <div className="rounded border border-edge bg-panel-subtle p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                    <Terminal className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+                    <span>{t("detail.seeding.startTitle")}</span>
+                  </div>
+                  <a
+                    href={magnet}
+                    className="inline-flex items-center gap-1.5 rounded border border-edge bg-panel px-2.5 py-1 font-mono text-[11px] text-ink hover:border-primary/60 hover:text-primary transition-colors"
+                  >
+                    <Magnet className="w-3 h-3" aria-hidden="true" />
+                    {t("detail.seeding.openMagnet")}
+                  </a>
+                </div>
+                <CopyCommand command={`nf seed ${m.modelId}`} />
+                <p className="font-mono text-[11px] text-ink-faint">
+                  {t("detail.seeding.zapHint")}
                 </p>
-              ) : (() => {
+              </div>
+
+              {/* Nostr kind:2005 seeding pledges */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="space-y-1">
+                    <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                      {t("detail.seeding.pledgesTitle")}
+                    </div>
+                    <p className="font-mono text-xs text-ink-dim">
+                      {t("detail.seeding.intro")}
+                    </p>
+                  </div>
+                  <Button variant="secondary" size="sm" onClick={seedThis}>
+                    <Radio className="w-3.5 h-3.5" aria-hidden="true" />
+                    {t("detail.seeding.announce")}
+                  </Button>
+                </div>
+                {statuses.length === 0 ? (
+                  <p className="font-mono text-xs text-ink-faint">
+                    {t("detail.seeding.empty")}
+                  </p>
+                ) : (() => {
                 const ranked = rankSeeders(statuses, (pubkey) => ({
                   trusted: getSocialRelation(pubkey).isTrustedAuthority,
                   hidden: shouldHideAuthor(pubkey),
@@ -1981,6 +2129,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                   </div>
                 );
               })()}
+              </div>
             </div>
           )}
 
@@ -2050,13 +2199,32 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
             </div>
 
             {health.source === "none" ? (
-              <div className="rounded border border-edge bg-panel-subtle p-3.5 font-mono text-xs text-ink-dim space-y-1.5">
+              <div className="rounded border border-edge bg-panel-subtle p-3.5 font-mono text-xs text-ink-dim space-y-2">
                 <p>{t("detail.swarm.none")}</p>
                 <p className="text-ink-faint">
                   {fill(t("detail.swarm.run"), {
                     cmd: <code className="text-ink">nf scrape {m.modelId} --publish</code>,
                   })}
                 </p>
+                {!isOnionBrowser() && (
+                  <div className="pt-1 space-y-1">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={refreshSwarm}
+                      disabled={scrapingSwarm}
+                    >
+                      <RefreshCw
+                        className={`w-3 h-3 ${scrapingSwarm ? "animate-spin" : ""}`}
+                        aria-hidden="true"
+                      />
+                      {scrapingSwarm ? t("detail.seeding.refreshing") : t("detail.seeding.refresh")}
+                    </Button>
+                    {swarmRefreshMsg && (
+                      <p className="font-mono text-[11px] text-primary">{swarmRefreshMsg}</p>
+                    )}
+                  </div>
+                )}
               </div>
             ) : (
               <>

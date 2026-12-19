@@ -733,3 +733,53 @@ export async function runInMemoryMetadataSelfTest(infoBytes) {
   const info = parseTorrentInfoDict(new Uint8Array(gotBytes));
   return { infoHashHex, info, infoBytes: gotBytes };
 }
+
+/**
+ * Lightweight tracker-only swarm scrape (UDP BEP-15 + HTTP BEP-3 announce).
+ * Queries up to `maxTrackers` trackers in parallel and returns the highest
+ * reported seeder/leecher counts along with the list of responding trackers.
+ */
+export async function scrapeSwarmCounts(
+  infoHashHex,
+  extraTrackers = [],
+  { timeoutMs = 4500, maxTrackers = 8, allowPrivateIps = false } = {},
+) {
+  const cleanHash = String(infoHashHex || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(cleanHash)) {
+    throw new Error("Invalid BitTorrent v1 infohash (expected 40-char hex)");
+  }
+  const infoHashBuf = Buffer.from(cleanHash, "hex");
+  const peerId = Buffer.concat([Buffer.from("-NF0400-", "ascii"), randomBytes(12)]);
+  const trackers = [...new Set([...(Array.isArray(extraTrackers) ? extraTrackers : []), ...DEFAULT_TRACKERS])]
+    .filter((tr) => typeof tr === "string" && (tr.startsWith("udp://") || tr.startsWith("http://") || tr.startsWith("https://")))
+    .slice(0, maxTrackers);
+
+  const results = await Promise.allSettled(
+    trackers.map((tr) =>
+      tr.startsWith("udp://")
+        ? announceUdpTracker(tr, infoHashBuf, peerId, { timeoutMs, allowPrivateIps })
+        : announceHttpTracker(tr, infoHashBuf, peerId, { timeoutMs, allowPrivateIps }),
+    ),
+  );
+
+  let maxSeeders = 0;
+  let maxLeechers = 0;
+  const answered = [];
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i];
+    if (r.status !== "fulfilled" || !r.value) continue;
+    const { seeders = 0, leechers = 0, tracker } = r.value;
+    answered.push(tracker || trackers[i]);
+    if (seeders > maxSeeders || (seeders === maxSeeders && leechers > maxLeechers)) {
+      maxSeeders = seeders;
+      maxLeechers = leechers;
+    }
+  }
+
+  return {
+    seeders: maxSeeders,
+    leechers: maxLeechers,
+    trackers: answered,
+    queried: trackers.length,
+  };
+}

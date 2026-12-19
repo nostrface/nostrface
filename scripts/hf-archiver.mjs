@@ -62,6 +62,7 @@ const {
   magnetArchiveModelId,
   resolveMagnetMetadata,
   runInMemoryMetadataSelfTest,
+  scrapeSwarmCounts,
   validateAiTorrentFiles,
 } = await import(pathToFileURL(path.join(__dirname, "magnet-metadata.mjs")).href);
 
@@ -1574,8 +1575,10 @@ function saveState() {
   }
 }
 
-// Per-IP rate limiter
+// Per-IP rate limiter & per-infohash swarm-scrape cooldown
 const ipBuckets = new Map();
+const SCRAPE_COOLDOWN_MS = 5 * 60_000;
+const scrapeCache = new Map();
 function checkRateLimit(ip) {
   if (!ip || ip === "127.0.0.1" || ip === "::1") return true;
   const now = Date.now();
@@ -2599,6 +2602,90 @@ function startServer() {
 
     if (req.method === "GET" && pathname === "/queue") {
       sendJson(res, 200, buildQueueResponse());
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/scrape") {
+      const ip = clientIp(req);
+      if (!checkRateLimit(ip)) {
+        sendJson(res, 429, {
+          ok: false,
+          error: "Rate limit exceeded. Please wait a few minutes before scraping again.",
+        });
+        return;
+      }
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : "Invalid JSON" });
+        return;
+      }
+      const infoHashHex = String(body?.infoHashHex || "").trim().toLowerCase();
+      if (!/^[0-9a-f]{40}$/.test(infoHashHex)) {
+        sendJson(res, 400, { ok: false, error: "infoHashHex must be a 40-character hex BitTorrent v1 infohash" });
+        return;
+      }
+      const infoHashV2Hex = typeof body?.infoHashV2Hex === "string" && /^[0-9a-f]{64}$/i.test(body.infoHashV2Hex.trim())
+        ? body.infoHashV2Hex.trim().toLowerCase()
+        : undefined;
+      const modelId = typeof body?.modelId === "string" ? body.modelId.trim().slice(0, 200) : undefined;
+      const reqTrackers = Array.isArray(body?.trackers)
+        ? body.trackers.filter((t) => typeof t === "string").slice(0, 10)
+        : [];
+
+      const nowMs = Date.now();
+      const cached = scrapeCache.get(infoHashHex);
+      if (cached && nowMs - cached.ts < SCRAPE_COOLDOWN_MS) {
+        sendJson(res, 200, { ...cached.payload, cached: true });
+        return;
+      }
+
+      try {
+        const scraped = await scrapeSwarmCounts(infoHashHex, reqTrackers, { timeoutMs: 4500, maxTrackers: 8 });
+        let published = false;
+        let eventId = null;
+        const scrapedAt = Math.floor(Date.now() / 1000);
+        if (scraped.trackers.length > 0) {
+          const healthEvent = createSwarmHealthEvent(
+            {
+              infoHashHex,
+              ...(infoHashV2Hex ? { infoHashV2Hex } : {}),
+              ...(modelId ? { modelId } : {}),
+              seeders: scraped.seeders,
+              leechers: scraped.leechers,
+              completed: 0,
+              trackers: scraped.trackers.slice(0, 6),
+            },
+            sk,
+          );
+          const accepted = await publishSignedEventToRelays(
+            healthEvent,
+            Buffer.byteLength(JSON.stringify(healthEvent), "utf8"),
+          );
+          published = accepted.length > 0;
+          eventId = healthEvent.id;
+        }
+        const payload = {
+          ok: true,
+          infoHashHex,
+          seeders: scraped.seeders,
+          leechers: scraped.leechers,
+          trackers: scraped.trackers,
+          queried: scraped.queried,
+          scrapedAt,
+          published,
+          eventId,
+        };
+        scrapeCache.set(infoHashHex, { ts: nowMs, payload });
+        if (scrapeCache.size > 500) {
+          const oldestKey = scrapeCache.keys().next().value;
+          if (oldestKey) scrapeCache.delete(oldestKey);
+        }
+        sendJson(res, 200, payload);
+      } catch (err) {
+        sendJson(res, 502, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
       return;
     }
 

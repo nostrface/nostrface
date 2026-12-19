@@ -35,7 +35,70 @@ JS
 esac
 echo "$role preflight passed"
 [[ "$mode" != --check ]] || exit 0
-[[ "$mode" == --activate && "$release" == /opt/nostrface-releases/* ]]
+[[ "$release" == /opt/nostrface-releases/* ]]
+
+archiver_health() {
+  node --env-file=/etc/nostrface/archiver.env --input-type=module - "$1" <<'JS'
+const res = await fetch("http://127.0.0.1:" + (process.env.ARCHIVER_PORT || 7778) + "/health", {
+  headers: {"x-archiver-secret": process.env.ARCHIVER_SECRET || ""}, signal: AbortSignal.timeout(4000)
+});
+const health = await res.json();
+if (!res.ok || !health.ok) process.exit(1);
+if (process.argv[2] === "idle" && (health.stats?.running !== 0 || health.stats?.queued !== 0)) {
+  console.error("Live archiver is busy or missing queue statistics. No restart performed.");
+  process.exit(1);
+}
+JS
+}
+
+archiver_state_idle() {
+  node -e '
+    const {jobs} = JSON.parse(require("fs").readFileSync(process.argv[1]));
+    if (!Array.isArray(jobs) || jobs.some(j => ["running","queued"].includes(j.status))) {
+      process.exit(1);
+    }
+  ' "$state"
+}
+
+if [[ "$mode" == --schedule ]]; then
+  [[ "$role" == archiver ]] || { echo "--schedule is only supported for archiver" >&2; exit 2; }
+  [[ -x "$release/activate-service.sh" ]] || { echo "Missing $release/activate-service.sh" >&2; exit 1; }
+  if archiver_state_idle 2>/dev/null && archiver_health idle 2>/dev/null; then
+    echo "Archiver is already idle — activating immediately."
+    exec bash "$release/activate-service.sh" archiver "$release" --activate
+  fi
+  unit_upgrade="nostrface-archiver-upgrade.service"
+  systemctl stop "$unit_upgrade" 2>/dev/null || true
+  systemctl reset-failed "$unit_upgrade" 2>/dev/null || true
+  watcher="$release/wait-and-activate.sh"
+  cat > "$watcher" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+release='$release'
+state='$state'
+for attempt in \$(seq 1 4320); do
+  if node -e 'const {jobs}=JSON.parse(require("fs").readFileSync(process.argv[1])); process.exit(Array.isArray(jobs) && !jobs.some(j => ["running","queued"].includes(j.status)) ? 0 : 1)' "\$state" 2>/dev/null && \\
+     node --env-file=/etc/nostrface/archiver.env --input-type=module -e 'const r=await fetch("http://127.0.0.1:"+(process.env.ARCHIVER_PORT||7778)+"/health",{headers:{"x-archiver-secret":process.env.ARCHIVER_SECRET||""},signal:AbortSignal.timeout(4000)}); const h=await r.json(); process.exit(r.ok && h.ok && h.stats?.running===0 && h.stats?.queued===0 ? 0 : 1);' 2>/dev/null; then
+    echo "[\$(date -u +%FT%TZ)] Archiver idle — activating \$release"
+    exec bash "\$release/activate-service.sh" archiver "\$release" --activate
+  fi
+  sleep 20
+done
+echo "[\$(date -u +%FT%TZ)] Timed out after 24h waiting for archiver to become idle." >&2
+exit 1
+EOF
+  chmod 700 "$watcher"
+  systemd-run --unit=nostrface-archiver-upgrade \
+    --description="NostrFace deferred archiver upgrade ($release)" \
+    --collect \
+    "$watcher"
+  echo "Scheduled archiver upgrade for $release once current tasks finish."
+  echo "Check status:  systemctl status nostrface-archiver-upgrade"
+  echo "Follow logs:   journalctl -u nostrface-archiver-upgrade -f"
+  exit 0
+fi
+
+[[ "$mode" == --activate ]]
 unit=nostrface-$role.service
 systemctl is-active --quiet "$unit"
 exec 9>"/run/lock/nostrface-$role.lock"
@@ -61,29 +124,12 @@ if [[ "$role" == relay ]]; then
 else
   # An interrupted HF download would start again from zero. Fail closed
   # if we cannot account for the daemon's persisted work.
-  node -e '
-    const {jobs} = JSON.parse(require("fs").readFileSync(process.argv[1]));
-    if (!Array.isArray(jobs) || jobs.some(j => ["running","queued"].includes(j.status))) {
-      console.error("Archiver busy or queue unreadable. No restart performed.");
-      process.exit(1);
-    }
-  ' "$state"
+  if ! archiver_state_idle; then
+    echo "Archiver busy or queue unreadable. No restart performed." >&2
+    exit 1
+  fi
 fi
 cp -p "$state" "$backup/state.json"
-
-archiver_health() {
-  node --env-file=/etc/nostrface/archiver.env --input-type=module - "$1" <<'JS'
-const res = await fetch("http://127.0.0.1:" + (process.env.ARCHIVER_PORT || 7778) + "/health", {
-  headers: {"x-archiver-secret": process.env.ARCHIVER_SECRET || ""}, signal: AbortSignal.timeout(4000)
-});
-const health = await res.json();
-if (!res.ok || !health.ok) process.exit(1);
-if (process.argv[2] === "idle" && (health.stats?.running !== 0 || health.stats?.queued !== 0)) {
-  console.error("Live archiver is busy or missing queue statistics. No restart performed.");
-  process.exit(1);
-}
-JS
-}
 
 rollback() {
   local rc=$?
@@ -94,7 +140,7 @@ rollback() {
     cp -a "$backup/${file##*/}" "$live/$file.restore.$$" &&
       mv -Tf "$live/$file.restore.$$" "$live/$file"
   done
-  if [[ -n "$config" ]]; then
+  if [[ "$config" != "" ]]; then
     cp -p "$backup/nginx.conf" "$config" && nginx -t && systemctl reload nginx
   fi
   systemctl restart "$unit"
