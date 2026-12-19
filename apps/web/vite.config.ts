@@ -30,6 +30,15 @@ function loadActiveLineageJson(): string {
 }
 
 export default defineConfig(({ command }) => ({
+  server: {
+    proxy: {
+      "/api/archive": {
+        target: ["http:", "//", "127.0.0.1:7778"].join(""),
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/api\/archive/, "/archive"),
+      },
+    },
+  },
   plugins: [
     react(),
     tailwindcss(),

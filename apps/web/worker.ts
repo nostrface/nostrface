@@ -1758,8 +1758,19 @@ export default {
     }
 
     // Edge-cached, SSRF-locked text/code preview proxy for Model Card (README.md) & config files.
-    // Strictly allowlists huggingface.co /resolve/ URLs and caps payload at 512 KiB.
+    // Allowlists Hugging Face /resolve/, OpenFace /ws/, and default IPFS /ipfs/ gateways (capped at 512 KiB),
+    // and caches strictly 200 OK responses in caches.default so transient 429/5xx never poison a PoP.
     if (pathname === "/api/file-preview") {
+      if (request.method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, OPTIONS",
+            "Access-Control-Allow-Headers": "Accept",
+          },
+        });
+      }
       const targetRaw = url.searchParams.get("url") ?? "";
       let targetUrl: URL;
       try {
@@ -1767,58 +1778,204 @@ export default {
       } catch {
         return new Response(JSON.stringify({ error: "invalid_url" }), {
           status: 400,
-          headers: { "Content-Type": "application/json; charset=utf-8" },
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Access-Control-Allow-Origin": "*",
+            "X-NostrFace-Preview": "1",
+          },
         });
       }
-      const allowedHost =
-        targetUrl.protocol === "https:" &&
-        (targetUrl.hostname === "huggingface.co" || targetUrl.hostname === "hf.co") &&
+
+      const host = targetUrl.hostname.toLowerCase();
+      const pathSegs = targetUrl.pathname.split("/");
+      let hasTraversal = false;
+      for (const seg of pathSegs) {
+        try {
+          const dec = decodeURIComponent(seg);
+          if (dec === ".." || dec.includes("/..")) {
+            hasTraversal = true;
+            break;
+          }
+        } catch {
+          hasTraversal = true;
+          break;
+        }
+      }
+      const isHfResolve =
+        (host === "huggingface.co" || host === "hf.co") &&
         targetUrl.pathname.includes("/resolve/");
-      if (!allowedHost) {
+      const isOpenFaceWs = host === "openface.co" && targetUrl.pathname.startsWith("/ws/");
+      const isAllowedIpfs =
+        (host === "ipfs.orbitor.dev" || host === "ipfs.filebase.io" || host === "dweb.link") &&
+        targetUrl.pathname.startsWith("/ipfs/");
+      const allowedTarget =
+        targetUrl.protocol === "https:" &&
+        targetUrl.port === "" &&
+        !targetUrl.username &&
+        !targetUrl.password &&
+        !hasTraversal &&
+        (isHfResolve || isOpenFaceWs || isAllowedIpfs);
+      if (!allowedTarget) {
         return new Response(JSON.stringify({ error: "host_not_allowed" }), {
           status: 403,
-          headers: { "Content-Type": "application/json; charset=utf-8" },
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Access-Control-Allow-Origin": "*",
+            "X-NostrFace-Preview": "1",
+          },
         });
+      }
+
+      const normalizedTarget = targetUrl.toString();
+      const cache = edgeCache();
+      const cacheKey = new Request(
+        `${url.origin}/api/file-preview?url=${encodeURIComponent(normalizedTarget)}`,
+        { method: "GET" },
+      );
+      if (cache) {
+        const hit = await cache.match(cacheKey);
+        if (hit && hit.status === 200) {
+          const hitHeaders = new Headers(hit.headers);
+          hitHeaders.set("X-Edge-Cache", "HIT");
+          hitHeaders.set("X-NostrFace-Preview", "1");
+          return new Response(hit.body, { status: 200, headers: hitHeaders });
+        }
       }
 
       const MAX_PREVIEW_BYTES = 524_288; // 512 KiB
       try {
-        const upstream = await fetch(targetUrl.toString(), {
-          cf: { cacheTtl: 3600, cacheEverything: true },
-          headers: { "User-Agent": "NostrFace-Preview/1.0" },
+        const upstream = await fetch(normalizedTarget, {
+          cf: {
+            cacheTtlByStatus: {
+              "200-299": 3600,
+              "404": 60,
+              "500-599": 0,
+            },
+          },
+          headers: {
+            "User-Agent": "NostrFace-Preview/1.1",
+            Accept: "text/plain, application/json, */*;q=0.8",
+          },
           redirect: "follow",
+          signal: AbortSignal.timeout(12000),
         } as RequestInit);
+
         if (!upstream.ok) {
-          return new Response(JSON.stringify({ error: `upstream_${upstream.status}` }), {
-            status: upstream.status === 404 ? 404 : 502,
-            headers: { "Content-Type": "application/json; charset=utf-8" },
-          });
+          const passThrough = new Set([401, 403, 404, 413, 429, 451]);
+          const outStatus = passThrough.has(upstream.status) ? upstream.status : 502;
+          return new Response(
+            JSON.stringify({ error: `upstream_${upstream.status}`, upstreamStatus: upstream.status }),
+            {
+              status: outStatus,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": upstream.status === 404 ? "public, max-age=60" : "no-store",
+                "Access-Control-Allow-Origin": "*",
+                "X-NostrFace-Preview": "1",
+              },
+            },
+          );
         }
+
         const cl = Number(upstream.headers.get("content-length") ?? "0");
         if (Number.isFinite(cl) && cl > MAX_PREVIEW_BYTES) {
+          try {
+            await upstream.body?.cancel();
+          } catch {
+            /* ignore */
+          }
           return new Response(JSON.stringify({ error: "file_too_large", maxBytes: MAX_PREVIEW_BYTES }), {
             status: 413,
-            headers: { "Content-Type": "application/json; charset=utf-8" },
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "*",
+              "X-NostrFace-Preview": "1",
+            },
           });
         }
-        const buf = await upstream.arrayBuffer();
-        if (buf.byteLength > MAX_PREVIEW_BYTES) {
-          return new Response(JSON.stringify({ error: "file_too_large", maxBytes: MAX_PREVIEW_BYTES }), {
-            status: 413,
-            headers: { "Content-Type": "application/json; charset=utf-8" },
-          });
+
+        let buf: Uint8Array;
+        if (upstream.body) {
+          const reader = upstream.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let total = 0;
+          let tooLarge = false;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (!value || value.byteLength === 0) continue;
+              total += value.byteLength;
+              if (total > MAX_PREVIEW_BYTES) {
+                tooLarge = true;
+                await reader.cancel();
+                break;
+              }
+              chunks.push(value);
+            }
+          } finally {
+            try {
+              reader.releaseLock();
+            } catch {
+              /* ignore */
+            }
+          }
+          if (tooLarge) {
+            return new Response(JSON.stringify({ error: "file_too_large", maxBytes: MAX_PREVIEW_BYTES }), {
+              status: 413,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Access-Control-Allow-Origin": "*",
+                "X-NostrFace-Preview": "1",
+              },
+            });
+          }
+          buf = new Uint8Array(total);
+          let off = 0;
+          for (const c of chunks) {
+            buf.set(c, off);
+            off += c.byteLength;
+          }
+        } else {
+          const ab = await upstream.arrayBuffer();
+          if (ab.byteLength > MAX_PREVIEW_BYTES) {
+            return new Response(JSON.stringify({ error: "file_too_large", maxBytes: MAX_PREVIEW_BYTES }), {
+              status: 413,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Access-Control-Allow-Origin": "*",
+                "X-NostrFace-Preview": "1",
+              },
+            });
+          }
+          buf = new Uint8Array(ab);
         }
-        return new Response(buf, {
+
+        const res = new Response(buf as unknown as BodyInit, {
+          status: 200,
           headers: {
             "Content-Type": "text/plain; charset=utf-8",
             "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400",
+            "X-NostrFace-Preview": "1",
+            "X-Edge-Cache": "MISS",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400",
           },
         });
+        if (cache) {
+          const putPromise = cache.put(cacheKey, res.clone()).catch(() => undefined);
+          ctx.waitUntil(putPromise);
+        }
+        return res;
       } catch {
         return new Response(JSON.stringify({ error: "upstream_fetch_failed" }), {
           status: 502,
-          headers: { "Content-Type": "application/json; charset=utf-8" },
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+            "X-NostrFace-Preview": "1",
+          },
         });
       }
     }

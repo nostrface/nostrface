@@ -21,8 +21,13 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import type { ParsedModelEvent } from "@nostrface/core";
+import {
+  DEFAULT_IPFS_GATEWAYS,
+  ipfsGatewayUrls,
+  type ParsedModelEvent,
+} from "@nostrface/core";
 import type { CatalogIndex } from "../lib/feed";
+import { upstreamHfRepoOf } from "../lib/publishers";
 import { Badge, Button, LoadingLine } from "./ui";
 import { humanSize, shellQuote } from "../lib/format";
 import { t as tr, tCount, useT } from "../lib/i18n";
@@ -106,33 +111,119 @@ export function isPreviewableFile(name: string, size: number): boolean {
   return PREVIEW_EXTS.has(base.slice(dot));
 }
 
-export function resolvePreviewUrl(m: ParsedModelEvent, fileName: string): string | null {
+/**
+ * Build ordered HTTPS preview candidate URLs across all mirrors declared on a signed
+ * kind:2003 event:
+ *   1. Pinned flat Hugging Face `/resolve/` WebSeeds
+ *   2. Canonical Hugging Face `/resolve/` URL (stripping any `--subset` suffix)
+ *   3. Surviving independent HTTPS WebSeeds (e.g. OpenFace `/ws/` permanent archive)
+ *   4. Public IPFS directory gateways (`ipfs.orbitor.dev`, `ipfs.filebase.io`, `dweb.link`)
+ */
+export function resolvePreviewUrls(m: ParsedModelEvent, fileName: string): string[] {
   const encPath = fileName
     .split("/")
+    .filter((seg) => seg.length > 0)
     .map((seg) => encodeURIComponent(seg))
     .join("/");
+  if (!encPath) return [];
 
-  // Prefer pinned flat HF webseed published directly on the signed kind:2003 event
-  for (const w of m.webSeedEntries) {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+
+  // 1. Pinned flat HF webseed published directly on the signed kind:2003 event
+  for (const w of m.webSeedEntries ?? []) {
     if (!w.flat) continue;
     try {
       const u = new URL(w.url);
-      if ((u.hostname === "huggingface.co" || u.hostname === "hf.co") && u.pathname.includes("/resolve/")) {
-        const base = w.url.endsWith("/") ? w.url : w.url + "/";
-        return base + encPath;
+      const host = u.hostname.toLowerCase();
+      if (
+        u.protocol === "https:" &&
+        (host === "huggingface.co" || host === "hf.co") &&
+        u.pathname.includes("/resolve/")
+      ) {
+        const base = w.url.endsWith("/") ? w.url : `${w.url}/`;
+        push(base + encPath);
       }
     } catch {
       /* ignore invalid */
     }
   }
 
-  // Fallback to canonical HF resolve URL using event revision (or main)
-  if (/^[^/\s]+\/[^/\s]+$/.test(m.modelId)) {
-    const prefix = m.type === "dataset" ? `datasets/${m.modelId}` : m.modelId;
+  // 2. Canonical HF resolve URL (strips `--subset` via upstreamHfRepoOf)
+  const baseRepo = upstreamHfRepoOf(m);
+  if (baseRepo) {
+    const prefix = m.type === "dataset" ? `datasets/${baseRepo}` : baseRepo;
     const rev = m.revision && /^[0-9a-f]{7,40}$/i.test(m.revision) ? m.revision : "main";
-    return `https://huggingface.co/${prefix}/resolve/${rev}/${encPath}`;
+    push(`https://huggingface.co/${prefix}/resolve/${rev}/${encPath}`);
   }
-  return null;
+
+  // 3. Independent HTTPS WebSeeds (e.g. OpenFace permanent archive; skip nostrface.co/ws/
+  //    since it is a stateless 302 redirect to the same HF URL above).
+  const canonicalRoot = m.modelId
+    ? `${m.modelId.replace(/^\/+|\/+$/g, "").replace(/\//g, "--")}${
+        m.revision && /^[0-9a-f]{7,40}$/i.test(m.revision) ? `@${m.revision.slice(0, 12)}` : ""
+      }`
+    : "";
+  for (const w of m.webSeedEntries ?? []) {
+    try {
+      const u = new URL(w.url);
+      const host = u.hostname.toLowerCase();
+      if (u.protocol !== "https:") continue;
+      if (host === "huggingface.co" || host === "hf.co") continue;
+      if ((host === "nostrface.co" || host === "www.nostrface.co") && u.pathname.startsWith("/ws/")) {
+        continue;
+      }
+      const base = w.url.endsWith("/") ? w.url : `${w.url}/`;
+      push(base + encPath);
+      if (!w.flat && canonicalRoot) {
+        push(`${base}${encodeURIComponent(canonicalRoot)}/${encPath}`);
+      }
+    } catch {
+      /* ignore invalid */
+    }
+  }
+
+  // 4. Content-addressed IPFS directory CIDs
+  for (const cid of m.ipfsCids ?? []) {
+    for (const gwUrl of ipfsGatewayUrls(cid, fileName, DEFAULT_IPFS_GATEWAYS)) {
+      push(gwUrl);
+    }
+  }
+
+  return out;
+}
+
+export function resolvePreviewUrl(m: ParsedModelEvent, fileName: string): string | null {
+  return resolvePreviewUrls(m, fileName)[0] ?? null;
+}
+
+function isEdgeProxyAllowlisted(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "https:" || u.port !== "" || u.username || u.password) return false;
+    const host = u.hostname.toLowerCase();
+    if ((host === "huggingface.co" || host === "hf.co") && u.pathname.includes("/resolve/")) {
+      return true;
+    }
+    if (host === "openface.co" && u.pathname.startsWith("/ws/")) {
+      return true;
+    }
+    if (
+      (host === "ipfs.orbitor.dev" || host === "ipfs.filebase.io" || host === "dweb.link") &&
+      u.pathname.startsWith("/ipfs/")
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export interface PreviewState {
@@ -165,6 +256,12 @@ function previewMessage(
 }
 
 const memoryPreviewCache = new Map<string, PreviewState>();
+const inflightPreviewCache = new Map<string, Promise<PreviewState>>();
+
+export function __clearPreviewCacheForTests(): void {
+  memoryPreviewCache.clear();
+  inflightPreviewCache.clear();
+}
 
 async function sha256HexBrowser(buf: ArrayBuffer): Promise<string | null> {
   if (typeof crypto === "undefined" || !crypto.subtle) return null;
@@ -174,58 +271,240 @@ async function sha256HexBrowser(buf: ArrayBuffer): Promise<string | null> {
     .join("");
 }
 
+async function readBoundedArrayBuffer(
+  res: Response,
+  maxBytes: number,
+): Promise<ArrayBuffer | "too_large"> {
+  const cl = Number(res.headers.get("content-length") ?? "0");
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    try {
+      await res.body?.cancel();
+    } catch {
+      /* ignore */
+    }
+    return "too_large";
+  }
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const ab = await res.arrayBuffer();
+    return ab.byteLength > maxBytes ? "too_large" : ab;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return "too_large";
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return merged.buffer;
+}
+
+function statusPriority(code: number): number {
+  if (code === 401 || code === 403 || code === 451) return 5;
+  if (code === 404) return 4;
+  if (code === 429) return 3;
+  if (code > 0 && code !== 502) return 2;
+  if (code === 502) return 1;
+  return 0;
+}
+
+function errorStateFromHttpStatus(code: number): PreviewState {
+  if (code === 404) return { status: "error", errorKey: "detail.preview.notFound" };
+  if (code === 413) return { status: "error", errorKey: "detail.preview.tooBig" };
+  if (code === 401 || code === 403 || code === 451) {
+    return {
+      status: "error",
+      errorKey: "detail.preview.rescued",
+      errorVars: { status: code },
+    };
+  }
+  if (code === 429) {
+    return {
+      status: "error",
+      errorKey: "detail.preview.rateLimited",
+      errorVars: { status: code },
+    };
+  }
+  return {
+    status: "error",
+    errorKey: "detail.preview.http",
+    errorVars: { status: code },
+  };
+}
+
 export async function fetchVerifiedPreview(
-  hfUrl: string,
+  urlsOrSingle: string | readonly string[],
   expectedSha256?: string,
+  options?: { fetchImpl?: typeof fetch; useProxy?: boolean },
 ): Promise<PreviewState> {
   if (isOnionBrowser()) {
     return { status: "onion-blocked" };
   }
-  const cacheKey = `${hfUrl}::${expectedSha256 ?? ""}`;
+  const rawList = typeof urlsOrSingle === "string" ? [urlsOrSingle] : urlsOrSingle;
+  const candidates = Array.from(
+    new Set(rawList.map((u) => u.trim()).filter((u) => u.length > 0)),
+  );
+  if (candidates.length === 0) {
+    return { status: "error", errorKey: "detail.preview.noWebseed" };
+  }
+
+  const cacheKey = `${candidates.join("|")}::${expectedSha256 ?? ""}`;
   const hit = memoryPreviewCache.get(cacheKey);
   if (hit) return hit;
 
-  try {
-    const endpoint = import.meta.env.DEV
-      ? hfUrl
-      : `/api/file-preview?url=${encodeURIComponent(hfUrl)}`;
-    const res = await fetch(endpoint);
-    if (!res.ok) {
-      if (res.status === 404) return { status: "error", errorKey: "detail.preview.notFound" };
-      if (res.status === 413) return { status: "error", errorKey: "detail.preview.tooBig" };
-      return {
-        status: "error",
-        errorKey: "detail.preview.http",
-        errorVars: { status: res.status },
-      };
-    }
-    const buf = await res.arrayBuffer();
-    if (buf.byteLength > MAX_PREVIEW_BYTES) {
-      return { status: "error", errorKey: "detail.preview.tooBig" };
-    }
-    const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
-    let shaStatus: "matched" | "mismatch" | "unpinned" = "unpinned";
-    let actualSha256: string | undefined;
-    if (expectedSha256 && /^[0-9a-f]{64}$/i.test(expectedSha256)) {
-      const actual = await sha256HexBrowser(buf);
-      if (actual) {
-        actualSha256 = actual;
-        shaStatus = actual.toLowerCase() === expectedSha256.toLowerCase() ? "matched" : "mismatch";
+  const inflight = !options ? inflightPreviewCache.get(cacheKey) : undefined;
+  if (inflight) return inflight;
+
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+  const useProxy = options?.useProxy ?? !import.meta.env.DEV;
+  const pinnedSha =
+    expectedSha256 && /^[0-9a-f]{64}$/i.test(expectedSha256)
+      ? expectedSha256.toLowerCase()
+      : undefined;
+
+  const run = (async (): Promise<PreviewState> => {
+    let bestHttpStatus = 0;
+    let lastNetworkError: string | undefined;
+    let mismatchFallback: PreviewState | null = null;
+
+    const recordStatus = (code: number) => {
+      if (statusPriority(code) > statusPriority(bestHttpStatus)) {
+        bestHttpStatus = code;
+      }
+    };
+
+    for (const candidateUrl of candidates) {
+      const attempts: { endpoint: string; viaProxy: boolean }[] = [];
+      if (useProxy && isEdgeProxyAllowlisted(candidateUrl)) {
+        attempts.push({
+          endpoint: `/api/file-preview?url=${encodeURIComponent(candidateUrl)}`,
+          viaProxy: true,
+        });
+      }
+      attempts.push({ endpoint: candidateUrl, viaProxy: false });
+
+      for (const attempt of attempts) {
+        try {
+          const res = await fetchImpl(
+            attempt.endpoint,
+            attempt.viaProxy
+              ? undefined
+              : { credentials: "omit", referrerPolicy: "no-referrer" },
+          );
+
+          if (!res.ok) {
+            if (res.status === 413) {
+              return { status: "error", errorKey: "detail.preview.tooBig" };
+            }
+            recordStatus(res.status);
+            // Authoritative 404 from our Worker proxy means this mirror lacks the file;
+            // skip redundant direct browser fetch to the same URL and move to next mirror.
+            if (
+              attempt.viaProxy &&
+              res.status === 404 &&
+              res.headers.get("x-nostrface-preview") === "1"
+            ) {
+              break;
+            }
+            continue;
+          }
+
+          // Static gateways without our Worker (e.g. Nsite `--fallback index.html` or `vite preview`)
+          // return 200 text/html for `/api/file-preview`. Ignore and fall back to direct CORS fetch.
+          if (attempt.viaProxy) {
+            const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+            const fromWorker = res.headers.get("x-nostrface-preview") === "1";
+            if (!fromWorker && ct.includes("text/html")) {
+              try {
+                await res.body?.cancel();
+              } catch {
+                /* ignore */
+              }
+              continue;
+            }
+          }
+
+          const buf = await readBoundedArrayBuffer(res, MAX_PREVIEW_BYTES);
+          if (buf === "too_large") {
+            return { status: "error", errorKey: "detail.preview.tooBig" };
+          }
+
+          const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+          let shaStatus: "matched" | "mismatch" | "unpinned" = "unpinned";
+          let actualSha256: string | undefined;
+          if (pinnedSha) {
+            const actual = await sha256HexBrowser(buf);
+            if (actual) {
+              actualSha256 = actual;
+              shaStatus = actual.toLowerCase() === pinnedSha ? "matched" : "mismatch";
+            }
+          }
+
+          const readyState: PreviewState = {
+            status: "ready",
+            text,
+            byteLength: buf.byteLength,
+            shaStatus,
+            actualSha256,
+          };
+
+          if (shaStatus === "mismatch") {
+            // Keep searching remaining attempts/mirrors for an authentic SHA-256 match
+            mismatchFallback = readyState;
+            continue;
+          }
+
+          memoryPreviewCache.set(cacheKey, readyState);
+          return readyState;
+        } catch (err) {
+          if (err instanceof Error && err.message) {
+            lastNetworkError = err.message;
+          }
+        }
       }
     }
-    const state: PreviewState = {
-      status: "ready",
-      text,
-      byteLength: buf.byteLength,
-      shaStatus,
-      actualSha256,
-    };
-    memoryPreviewCache.set(cacheKey, state);
-    return state;
-  } catch (err) {
-    if (err instanceof Error && err.message) return { status: "error", error: err.message };
+
+    if (mismatchFallback) {
+      return mismatchFallback;
+    }
+    if (bestHttpStatus > 0) {
+      return errorStateFromHttpStatus(bestHttpStatus);
+    }
+    if (lastNetworkError) {
+      return { status: "error", error: lastNetworkError };
+    }
     return { status: "error", errorKey: "detail.preview.network" };
+  })();
+
+  if (!options) {
+    inflightPreviewCache.set(cacheKey, run);
+    try {
+      return await run;
+    } finally {
+      inflightPreviewCache.delete(cacheKey);
+    }
   }
+  return run;
 }
 
 /** Strip YAML frontmatter (`--- ... ---`) commonly found at the top of HF README.md files. */
@@ -1203,7 +1482,8 @@ export function CodeFileViewer({
   const [prettyJson, setPrettyJson] = useState(true);
   const [copied, setCopied] = useState(false);
 
-  const hfUrl = useMemo(() => resolvePreviewUrl(model, file.name), [model, file.name]);
+  const previewUrls = useMemo(() => resolvePreviewUrls(model, file.name), [model, file.name]);
+  const previewKey = previewUrls.join("|");
   const isJson = file.name.toLowerCase().endsWith(".json");
   const isPython = file.name.toLowerCase().endsWith(".py");
   const syntaxLang = useMemo(() => detectSyntaxLang(file.name), [file.name]);
@@ -1211,19 +1491,19 @@ export function CodeFileViewer({
   const pyFiles = useMemo(() => findPreviewablePythonFiles(model.files), [model.files]);
 
   useEffect(() => {
-    if (!hfUrl) {
+    if (previewUrls.length === 0) {
       setState({ status: "error", errorKey: "detail.preview.noWebseed" });
       return;
     }
     let cancelled = false;
     setState({ status: "loading" });
-    fetchVerifiedPreview(hfUrl, file.sha256).then((next) => {
+    fetchVerifiedPreview(previewUrls, file.sha256).then((next) => {
       if (!cancelled) setState(next);
     });
     return () => {
       cancelled = true;
     };
-  }, [hfUrl, file.sha256]);
+  }, [previewKey, file.sha256]);
 
   const renderedText = useMemo(() => {
     if (state.status !== "ready" || !state.text) return "";
@@ -1500,29 +1780,32 @@ export function ModelCardViewer({
       .slice(0, 5);
   }, [model.files, readmeFile]);
 
-  const readmeUrl = useMemo(
-    () => (readmeFile ? resolvePreviewUrl(model, readmeFile.name) : null),
+  const readmeUrls = useMemo(
+    () => (readmeFile ? resolvePreviewUrls(model, readmeFile.name) : []),
     [model, readmeFile],
   );
+  const readmeKey = readmeUrls.join("|");
 
   const [state, setState] = useState<PreviewState>(() =>
-    readmeUrl ? { status: "loading" } : { status: "error", errorKey: "detail.card.noReadmeShort" },
+    readmeUrls.length > 0
+      ? { status: "loading" }
+      : { status: "error", errorKey: "detail.card.noReadmeShort" },
   );
 
   useEffect(() => {
-    if (!readmeFile || !readmeUrl) {
+    if (!readmeFile || readmeUrls.length === 0) {
       setState({ status: "error", errorKey: "detail.card.noReadme" });
       return;
     }
     let cancelled = false;
     setState({ status: "loading" });
-    fetchVerifiedPreview(readmeUrl, readmeFile.sha256).then((next) => {
+    fetchVerifiedPreview(readmeUrls, readmeFile.sha256).then((next) => {
       if (!cancelled) setState(next);
     });
     return () => {
       cancelled = true;
     };
-  }, [readmeFile, readmeUrl]);
+  }, [readmeFile, readmeKey]);
 
   const signedContent = model.event.content?.trim();
 

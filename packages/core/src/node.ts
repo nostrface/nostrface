@@ -24,6 +24,16 @@ export {
   type Bencodable,
 } from "./bencode.js";
 export {
+  bdecode,
+  parseTorrentInfoDict,
+  parseTorrentMetainfo,
+  type BencodeDecoded,
+  type BdecodeResult,
+  type ParsedTorrentFileEntry,
+  type ParsedTorrentInfo,
+  type ParsedTorrentMetainfo,
+} from "./browser/bdecode.js";
+export {
   setDigest,
   webCryptoDigest,
   type Digest,

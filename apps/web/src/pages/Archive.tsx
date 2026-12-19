@@ -29,14 +29,17 @@ import { usePageTitle, useT } from "../lib/i18n";
 
 interface ArchiveJob {
   id: string;
+  kind?: "hf" | "magnet";
+  magnetUri?: string;
+  displayName?: string;
   repoId: string;
-  hfRepoId?: string;
+  hfRepoId?: string | null;
   subpath?: string | null;
   type: "model" | "dataset";
   revision: string;
   commitSha: string;
   source: "user" | "trending";
-  lane?: "fast" | "heavy";
+  lane?: "fast" | "heavy" | "magnet";
   status: "queued" | "running" | "completed" | "failed";
   filesTotal: number;
   filesDone: number;
@@ -163,10 +166,13 @@ export default function Archive() {
     return () => clearInterval(id);
   }, [fetchQueue, onion]);
 
+  const isMagnetInput = urlInput.trim().toLowerCase().startsWith("magnet:?");
+
   const enqueueArchive = async (
     payload: { url: string; type: "model" | "dataset"; revision: string },
     opts?: { clearInput?: boolean; retryJobId?: string },
   ) => {
+    const submittingMagnet = payload.url.trim().toLowerCase().startsWith("magnet:?");
     if (opts?.retryJobId) {
       setRetryingId(opts.retryJobId);
     } else {
@@ -174,7 +180,9 @@ export default function Archive() {
     }
     setFeedback({
       tone: "info",
-      message: t("browse.archive.checkingMeta", { url: payload.url }),
+      message: submittingMagnet
+        ? t("browse.archive.checkingMagnet")
+        : t("browse.archive.checkingMeta", { url: payload.url }),
     });
     try {
       const res = await fetch(`${apiBase}/api/archive/enqueue`, {
@@ -194,7 +202,7 @@ export default function Archive() {
         setFeedback({
           tone: "ok",
           message: t("browse.archive.already", {
-            revision: String(data.existing?.revision || "").slice(0, 12),
+            revision: String(data.existing?.revision || data.existing?.infoHash || "").slice(0, 12),
           }),
           link: data.existing?.url,
         });
@@ -206,11 +214,17 @@ export default function Archive() {
       } else {
         setFeedback({
           tone: "ok",
-          message: t("browse.job.enqueued", {
-            name: data.job?.repoId ?? "",
-            size: humanSize(data.job?.bytesTotal || 0),
-            files: data.job?.filesTotal || 0,
-          }),
+          message:
+            data.job?.kind === "magnet"
+              ? t("browse.archive.enqueuedMagnet", {
+                  name: data.job?.displayName || data.job?.repoId || "",
+                  btih: String(data.job?.infoHash || "").slice(0, 12),
+                })
+              : t("browse.job.enqueued", {
+                  name: data.job?.repoId ?? "",
+                  size: humanSize(data.job?.bytesTotal || 0),
+                  files: data.job?.filesTotal || 0,
+                }),
         });
         if (opts?.clearInput) setUrlInput("");
       }
@@ -234,18 +248,26 @@ export default function Archive() {
     const trimmed = urlInput.trim();
     if (!trimmed) return;
     await enqueueArchive(
-      { url: trimmed, type: repoType, revision: revision.trim() || "main" },
+      {
+        url: trimmed,
+        type: repoType,
+        revision: trimmed.toLowerCase().startsWith("magnet:?") ? "" : revision.trim() || "main",
+      },
       { clearInput: true },
     );
   };
 
   const retryJob = async (job: ArchiveJob) => {
-    const rev = job.revision || "main";
-    const baseRepo = job.hfRepoId || job.repoId;
-    const url = job.subpath
-      ? `https://huggingface.co/${job.type === "dataset" ? "datasets/" : ""}${baseRepo}/tree/${rev}/${job.subpath}`
-      : baseRepo;
-    await enqueueArchive({ url, type: job.type, revision: rev }, { retryJobId: job.id });
+    if (job.kind === "magnet" && job.magnetUri) {
+      await enqueueArchive({ url: job.magnetUri, type: job.type, revision: "" }, { retryJobId: job.id });
+    } else {
+      const rev = job.revision || "main";
+      const baseRepo = job.hfRepoId || job.repoId;
+      const url = job.subpath
+        ? `https://huggingface.co/${job.type === "dataset" ? "datasets/" : ""}${baseRepo}/tree/${rev}/${job.subpath}`
+        : baseRepo;
+      await enqueueArchive({ url, type: job.type, revision: rev }, { retryJobId: job.id });
+    }
     if (typeof window !== "undefined") {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
@@ -315,15 +337,17 @@ export default function Archive() {
                   <option value="model">{t("browse.type.model")}</option>
                   <option value="dataset">{t("browse.type.dataset")}</option>
                 </select>
-                <input
-                  type="text"
-                  value={revision}
-                  onChange={(e) => setRevision(e.target.value)}
-                  placeholder={t("browse.archive.revisionPlaceholder")}
-                  aria-label={t("browse.archive.revisionAria")}
-                  className={`${inputClass} flex-1 sm:flex-none sm:w-24`}
-                  disabled={submitting}
-                />
+                {!isMagnetInput && (
+                  <input
+                    type="text"
+                    value={revision}
+                    onChange={(e) => setRevision(e.target.value)}
+                    placeholder={t("browse.archive.revisionPlaceholder")}
+                    aria-label={t("browse.archive.revisionAria")}
+                    className={`${inputClass} flex-1 sm:flex-none sm:w-24`}
+                    disabled={submitting}
+                  />
+                )}
                 <Button
                   type="submit"
                   variant="primary"
@@ -344,6 +368,12 @@ export default function Archive() {
                 </Button>
               </div>
             </div>
+
+            {isMagnetInput && !feedback && (
+              <div className="rounded border border-info/40 bg-info-tint px-3 py-1.5 font-mono text-[11px] text-info">
+                {t("browse.archive.magnetDetected")}
+              </div>
+            )}
 
             {feedback && (
               <div
@@ -424,8 +454,12 @@ export default function Archive() {
                     <span className="font-mono text-sm font-bold text-ink break-all">{job.repoId}</span>
                     <Badge tone="verified">{t("browse.archive.streaming")}</Badge>
                     {job.lane && (
-                      <Badge tone={job.lane === "fast" ? "info" : "claimed"}>
-                        {job.lane === "fast" ? t("browse.lane.fast") : t("browse.lane.heavy")}
+                      <Badge tone={job.lane === "magnet" ? "wot" : job.lane === "fast" ? "info" : "claimed"}>
+                        {job.lane === "magnet"
+                          ? t("browse.lane.magnet")
+                          : job.lane === "fast"
+                            ? t("browse.lane.fast")
+                            : t("browse.lane.heavy")}
                       </Badge>
                     )}
                     <Badge tone={job.source === "trending" ? "wot" : "info"}>
@@ -433,22 +467,29 @@ export default function Archive() {
                     </Badge>
                   </div>
                   <span className="font-mono text-xs text-primary tabular-nums">
-                    {job.mbPerSec > 0 ? `${job.mbPerSec.toFixed(1)} MiB/s` : t("browse.job.connecting")}
+                    {job.kind === "magnet" && job.bytesTotal === 0
+                      ? `btih:${String(job.infoHash || "").slice(0, 12)}`
+                      : job.mbPerSec > 0
+                        ? `${job.mbPerSec.toFixed(1)} MiB/s`
+                        : t("browse.job.connecting")}
                   </span>
                 </div>
 
                 <div className="space-y-1.5">
                   <div className="h-2 w-full rounded bg-panel-subtle border border-edge overflow-hidden">
                     <div
-                      className="h-full bg-primary transition-all duration-500"
-                      style={{ width: `${pct.toFixed(1)}%` }}
+                      className={`h-full bg-primary transition-all duration-500 ${job.kind === "magnet" && job.bytesTotal === 0 ? "animate-pulse" : ""}`}
+                      style={{ width: `${job.kind === "magnet" && job.bytesTotal === 0 ? 35 : pct.toFixed(1)}%` }}
                     />
                   </div>
                   <div className="flex items-center justify-between gap-2 flex-wrap font-mono text-[11px] text-ink-dim">
                     <span className="tabular-nums">
-                      {humanSize(job.bytesDone)} / {humanSize(job.bytesTotal)} ({pct.toFixed(1)}
-                      %) · {job.filesDone}/{job.filesTotal} {t("browse.unit.files")}
-                      {!!job.cachedBytes && ` · ${humanSize(job.cachedBytes)} ${t("browse.unit.reused")}`}
+                      {job.kind === "magnet" && job.filesTotal === 0
+                        ? t("browse.archive.magnetMeta", {
+                            type: t(job.type === "dataset" ? "browse.type.datasetLower" : "browse.type.modelLower"),
+                            btih: String(job.infoHash || "").slice(0, 12),
+                          })
+                        : `${humanSize(job.bytesDone)} / ${humanSize(job.bytesTotal)} (${pct.toFixed(1)}%) · ${job.filesDone}/${job.filesTotal} ${t("browse.unit.files")}${job.cachedBytes ? ` · ${humanSize(job.cachedBytes)} ${t("browse.unit.reused")}` : ""}`}
                     </span>
                     {job.currentFile && (
                       <span className="text-ink-faint break-all">{job.currentFile}</span>
@@ -512,17 +553,25 @@ export default function Archive() {
                       <span className="font-mono text-xs font-semibold text-ink break-all">
                         {job.repoId}
                       </span>
+                      {job.kind === "magnet" && (
+                        <Badge tone="wot">{t("browse.lane.magnet")}</Badge>
+                      )}
                       <Badge tone={job.source === "trending" ? "wot" : "info"}>
                         {job.source === "trending" ? t("browse.archive.trending") : t("browse.archive.user")}
                       </Badge>
                     </div>
                     <div className="font-mono text-[11px] text-ink-faint">
-                      {t("browse.job.meta", {
-                        type: t(job.type === "dataset" ? "browse.type.datasetLower" : "browse.type.modelLower"),
-                        revision: job.commitSha.slice(0, 12),
-                        files: job.filesTotal,
-                        size: humanSize(job.bytesTotal),
-                      })}
+                      {job.kind === "magnet" && job.filesTotal === 0
+                        ? t("browse.archive.magnetMeta", {
+                            type: t(job.type === "dataset" ? "browse.type.datasetLower" : "browse.type.modelLower"),
+                            btih: String(job.infoHash || job.commitSha || "").slice(0, 12),
+                          })
+                        : t("browse.job.meta", {
+                            type: t(job.type === "dataset" ? "browse.type.datasetLower" : "browse.type.modelLower"),
+                            revision: job.commitSha.slice(0, 12),
+                            files: job.filesTotal,
+                            size: humanSize(job.bytesTotal),
+                          })}
                     </div>
                   </div>
                   <span className="inline-flex items-center gap-1 rounded border border-edge-strong bg-panel px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink-dim">
@@ -551,6 +600,9 @@ export default function Archive() {
                         <span className="font-mono text-xs font-semibold text-ink break-all">
                           {job.repoId}
                         </span>
+                        {job.kind === "magnet" && (
+                          <Badge tone="wot">{t("browse.lane.magnet")}</Badge>
+                        )}
                         {job.source === "trending" && (
                           <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-ink-faint">
                             <Sparkles className="w-2.5 h-2.5 text-warn" aria-hidden="true" />

@@ -12,7 +12,7 @@ for pkg in packages/core server/relay; do
   cp "$pkg/package.json" "$stage/$pkg/"
   cp -R "$pkg/dist" "$stage/$pkg/"
 done
-cp scripts/{relay-sync,hf-archiver,hf-hash-worker}.mjs "$stage/scripts/"
+cp scripts/{relay-sync,hf-archiver,hf-hash-worker,magnet-metadata}.mjs "$stage/scripts/"
 (
   cd "$stage"
   # The deployed services use pure JS. Do not copy platform-specific addons,

@@ -53,6 +53,14 @@ const { createOapArchiveEvents } = await import(
   pathToFileURL(path.join(CORE_DIR, "oap-records.js")).href
 );
 const { RelayPool } = await import(pathToFileURL(path.join(CORE_DIR, "relay.js")).href);
+const { parseMagnet } = await import(pathToFileURL(path.join(CORE_DIR, "magnet-uri.js")).href);
+const {
+  isMagnetInput,
+  magnetArchiveModelId,
+  resolveMagnetMetadata,
+  runInMemoryMetadataSelfTest,
+  validateAiTorrentFiles,
+} = await import(pathToFileURL(path.join(__dirname, "magnet-metadata.mjs")).href);
 
 // Resolve nostr-tools from packages/core (works cleanly under pnpm strict node_modules)
 const coreRequire = createRequire(path.join(REPO_ROOT, "packages/core/package.json"));
@@ -892,6 +900,56 @@ async function runSelfTest() {
     throw new Error("SELF-TEST FAIL (subfolder parsing / CanonicalSubsetName mismatch)");
   }
 
+  // 6. Magnet URI parsing, anti-squatting modelId, AI-payload filter, and loopback BEP-9 ut_metadata
+  const wrappedTweetMagnet =
+    "magnet:?\nxt=urn:btih:66f8046518b7b7963b242c99211962727538ffaf&dn=Atomic\nChat.NemoChonk-Nano-95B-A7B-Preview.Uncensored-IQ2_S.GGUF&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce";
+  const parsedTweetMagnet = parseMagnet(wrappedTweetMagnet);
+  if (
+    !isMagnetInput(wrappedTweetMagnet) ||
+    parsedTweetMagnet.infoHashHex !== "66f8046518b7b7963b242c99211962727538ffaf" ||
+    parsedTweetMagnet.trackers[0] !== "udp://tracker.opentrackr.org:1337/announce"
+  ) {
+    throw new Error("SELF-TEST FAIL (magnet URI parse mismatch)");
+  }
+  const b32Magnet = parseMagnet("magnet:?xt=urn:btih:M34AIZIYW63ZMOZEFSMSCGLCOJ2TR75P");
+  if (b32Magnet.infoHashHex !== "66f8046518b7b7963b242c99211962727538ffaf") {
+    throw new Error(`SELF-TEST FAIL (base32 magnet decode: ${b32Magnet.infoHashHex})`);
+  }
+  const squatProofId = magnetArchiveModelId(
+    "AtomicChat.NemoChonk-Nano-95B-A7B-Preview.Uncensored-IQ2_S.GGUF",
+    parsedTweetMagnet.infoHashHex,
+  );
+  if (squatProofId !== "magnet/atomicchat-nemochonk-nano-95b-a7b-preview-uncensored-iq2-s-66f80465") {
+    throw new Error(`SELF-TEST FAIL (magnetArchiveModelId mismatch: ${squatProofId})`);
+  }
+  if (
+    !validateAiTorrentFiles([{ name: "model-IQ2_S.gguf", size: 1024 }]).ok ||
+    !validateAiTorrentFiles([
+      { name: "config.json", size: 128 },
+      { name: "pytorch_model.bin", size: 4096 },
+    ]).ok ||
+    validateAiTorrentFiles([{ name: "movie.mkv", size: 1024 }, { name: "model.gguf", size: 1024 }]).ok ||
+    validateAiTorrentFiles([{ name: "setup.exe", size: 1024 }]).ok ||
+    validateAiTorrentFiles([{ name: "archive.zip", size: 1024 }]).ok
+  ) {
+    throw new Error("SELF-TEST FAIL (validateAiTorrentFiles guard mismatch)");
+  }
+  const mockInfoDict = new BencodeDict();
+  mockInfoDict.set("length", 42_000_000_000);
+  mockInfoDict.set("name", "NemoChonk-Nano-95B-IQ2_S.gguf");
+  mockInfoDict.set("piece length", 4194304);
+  mockInfoDict.set("pieces", bencodeRawString(Buffer.alloc(20, 0xaa)));
+  const mockInfoBytes = bencode(mockInfoDict);
+  const resolved = await runInMemoryMetadataSelfTest(mockInfoBytes);
+  if (
+    resolved.info.files.length !== 1 ||
+    resolved.info.files[0].name !== "NemoChonk-Nano-95B-IQ2_S.gguf" ||
+    resolved.info.totalSize !== 42_000_000_000 ||
+    !resolved.infoBytes.equals(mockInfoBytes)
+  ) {
+    throw new Error("SELF-TEST FAIL (in-memory BEP-9 ut_metadata resolution mismatch)");
+  }
+
   console.log(
     JSON.stringify({
       selfTest: "PASS",
@@ -905,6 +963,7 @@ async function runSelfTest() {
       single: { v1: actualSingle.infoHashV1, v2: actualSingle.infoHashV2 },
       hashCache: "PASS",
       subset: "PASS",
+      magnetBep9: "PASS",
       eventId: signed.id,
     }),
   );
@@ -1168,6 +1227,9 @@ function recordArchivedInCache(repoId, type, commitSha, info) {
   if (commitSha) {
     catalogCache.byKey.set(`${base}:${commitSha.toLowerCase()}`, info);
   }
+  if (info?.infoHash) {
+    catalogCache.byKey.set(`btih:${String(info.infoHash).toLowerCase()}`, info);
+  }
 }
 
 async function refreshCatalogCache(force = false) {
@@ -1199,6 +1261,10 @@ async function refreshCatalogCache(force = false) {
         if (parsed.revision) {
           nextMap.set(`${base}:${parsed.revision.toLowerCase()}`, info);
         }
+        if (parsed.infoHashHex) {
+          const btihKey = `btih:${parsed.infoHashHex.toLowerCase()}`;
+          if (!nextMap.has(btihKey)) nextMap.set(btihKey, info);
+        }
       }
       catalogCache.byKey = nextMap;
       catalogCache.fetchedAt = Date.now();
@@ -1220,6 +1286,12 @@ async function findExistingArchive(repoId, type, commitSha) {
     return null;
   }
   return catalogCache.byKey.get(base) || null;
+}
+
+async function findExistingByBtih(infoHashHex) {
+  if (!infoHashHex) return null;
+  await refreshCatalogCache();
+  return catalogCache.byKey.get(`btih:${String(infoHashHex).toLowerCase()}`) || null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1514,7 +1586,7 @@ function checkRateLimit(ip) {
 // ---------------------------------------------------------------------------
 // Enqueue & 2-Lane Worker Loop (fast lane <= 20 GiB + heavy lane > 20 GiB)
 // ---------------------------------------------------------------------------
-const activeLanes = { fast: false, heavy: false };
+const activeLanes = { fast: false, heavy: false, magnet: false };
 
 async function enqueueRepo({
   repoId,
@@ -1611,18 +1683,91 @@ async function enqueueRepo({
   return { status: "queued", job };
 }
 
+async function enqueueMagnet({ magnetUri, type = "model", source = "user" }) {
+  const cleanUri = String(magnetUri || "").replace(/[\r\n]+/g, "").trim();
+  const parsed = parseMagnet(cleanUri);
+  if (!parsed.infoHashHex) {
+    throw new Error("Magnet URI must include a BitTorrent v1 infohash (urn:btih)");
+  }
+  const btih = parsed.infoHashHex.toLowerCase();
+  const existingArchive = await findExistingByBtih(btih);
+  if (existingArchive) {
+    return { status: "already_archived", existing: existingArchive };
+  }
+
+  const dup = state.jobs.find(
+    (j) =>
+      (j.status === "queued" || j.status === "running") &&
+      j.kind === "magnet" &&
+      String(j.infoHash || "").toLowerCase() === btih,
+  );
+  if (dup) {
+    return { status: dup.status, job: dup };
+  }
+
+  const queuedCount = state.jobs.filter((j) => j.status === "queued").length;
+  if (queuedCount >= MAX_QUEUED_JOBS) {
+    throw new Error(`Archiver queue is full (${MAX_QUEUED_JOBS} pending jobs); try again shortly`);
+  }
+
+  const modelId = magnetArchiveModelId(parsed.name, btih);
+  const job = {
+    id: randomBytes(6).toString("hex"),
+    kind: "magnet",
+    magnetUri: cleanUri,
+    displayName: parsed.name || btih.slice(0, 16),
+    repoId: modelId,
+    hfRepoId: null,
+    subpath: null,
+    type: type === "dataset" ? "dataset" : "model",
+    revision: btih.slice(0, 12),
+    commitSha: btih.slice(0, 12),
+    source,
+    priority: 10,
+    status: "queued",
+    filesTotal: 0,
+    filesDone: 0,
+    bytesTotal: parsed.length || 0,
+    bytesDone: 0,
+    currentFile: "Resolving BEP-9 swarm metadata…",
+    mbPerSec: 0,
+    createdAt: Math.floor(Date.now() / 1000),
+    startedAt: null,
+    completedAt: null,
+    infoHash: btih,
+    infoHashV2: parsed.infoHashV2Hex || null,
+    oapContentId: null,
+    eventId: null,
+    url: type === "dataset" ? `/datasets/${modelId}` : `/${modelId}`,
+    error: null,
+  };
+
+  state.jobs = state.jobs.filter(
+    (j) => !(j.status === "failed" && j.kind === "magnet" && String(j.infoHash || "").toLowerCase() === btih),
+  );
+  state.jobs.unshift(job);
+  saveState();
+  void kickWorker();
+  return { status: "queued", job };
+}
+
 function pickNextQueuedJob(lane) {
   const queued = state.jobs.filter((j) => j.status === "queued");
   if (queued.length === 0) return null;
   const sortFn = (a, b) => b.priority - a.priority || a.createdAt - b.createdAt;
+  if (lane === "magnet") {
+    return queued.filter((j) => j.kind === "magnet").sort(sortFn)[0] || null;
+  }
+  const hfQueued = queued.filter((j) => j.kind !== "magnet");
+  if (hfQueued.length === 0) return null;
   if (lane === "fast") {
-    const small = queued.filter((j) => j.bytesTotal <= FAST_LANE_MAX_BYTES).sort(sortFn);
+    const small = hfQueued.filter((j) => j.bytesTotal <= FAST_LANE_MAX_BYTES).sort(sortFn);
     return small[0] || null;
   }
-  // Heavy lane prefers > FAST_LANE_MAX_BYTES, falling back to any queued job if no heavy job is waiting.
-  const heavy = queued.filter((j) => j.bytesTotal > FAST_LANE_MAX_BYTES).sort(sortFn);
+  // Heavy lane prefers > FAST_LANE_MAX_BYTES, falling back to any queued HF job if no heavy job is waiting.
+  const heavy = hfQueued.filter((j) => j.bytesTotal > FAST_LANE_MAX_BYTES).sort(sortFn);
   if (heavy.length > 0) return heavy[0];
-  return [...queued].sort(sortFn)[0] || null;
+  return [...hfQueued].sort(sortFn)[0] || null;
 }
 
 async function processJob(job, sk, lane) {
@@ -1926,6 +2071,151 @@ async function processJob(job, sk, lane) {
   );
 }
 
+async function publishSignedEventToRelays(signed, signedBytes) {
+  const acceptedBy = [];
+  const rejectReasons = [];
+  await Promise.all(
+    PUBLISH_RELAYS.map(async (relayUrl) => {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const pool = new RelayPool([relayUrl], { timeoutMs: 15_000 });
+        try {
+          await pool.connect();
+          const pub = await pool.publish(signed);
+          if (pub.accepted) {
+            acceptedBy.push(relayUrl);
+            return;
+          }
+          const reason =
+            pub.results?.map((r) => `${r.relay}:${r.message || "rejected"}`).join("; ") ||
+            "rejected";
+          rejectReasons.push(`${relayUrl}: ${reason}`);
+          console.error(
+            `[archiver] relay publish rejected (${relayUrl}, attempt ${attempt}/3, ${signedBytes} B): ${reason}`,
+          );
+        } catch (err) {
+          rejectReasons.push(`${relayUrl}: ${err.message}`);
+          console.error(
+            `[archiver] relay publish warn (${relayUrl}, attempt ${attempt}/3): ${err.message}`,
+          );
+        } finally {
+          pool.close();
+        }
+        if (attempt < 3) {
+          await new Promise((r) => setTimeout(r, attempt * 2500));
+        }
+      }
+    }),
+  );
+  if (acceptedBy.length === 0) {
+    const detail = rejectReasons[0] ? ` (${rejectReasons[0]})` : "";
+    throw new Error(`Signed event was not accepted by any relay${detail}`);
+  }
+  return acceptedBy;
+}
+
+async function processMagnetJob(job, sk) {
+  job.status = "running";
+  job.lane = "magnet";
+  job.startedAt = Math.floor(Date.now() / 1000);
+  job.currentFile = "Querying BitTorrent trackers & BEP-9 peers…";
+  job.error = null;
+  saveState();
+
+  const t0 = Date.now();
+  console.error(`[archiver:magnet] START ${job.id} btih:${job.infoHash}`);
+
+  if (!job.force) {
+    const existing = await findExistingByBtih(job.infoHash);
+    if (existing) {
+      job.status = "completed";
+      job.completedAt = Math.floor(Date.now() / 1000);
+      job.infoHash = existing.infoHash;
+      job.infoHashV2 = existing.infoHashV2;
+      job.eventId = existing.eventId;
+      job.url = existing.url;
+      job.currentFile = null;
+      saveState();
+      return;
+    }
+  }
+
+  const resolved = await resolveMagnetMetadata(job.magnetUri, { timeoutMs: 25_000 });
+  const { info, parsedMagnet, infoHashV1, infoHashV2 } = resolved;
+  const check = validateAiTorrentFiles(info.files);
+  if (!check.ok) {
+    throw new Error(check.reason);
+  }
+  if (info.files.length > MAX_FILES_PER_REPO) {
+    throw new Error(`Torrent has ${info.files.length} files (exceeds ${MAX_FILES_PER_REPO} limit)`);
+  }
+  if (info.totalSize > MAX_USER_REPO_BYTES) {
+    throw new Error(
+      `Torrent is ${(info.totalSize / 1024 ** 3).toFixed(1)} GiB (exceeds ${(MAX_USER_REPO_BYTES / 1024 ** 3).toFixed(0)} GiB limit)`,
+    );
+  }
+
+  const displayTitle = info.name || parsedMagnet.name || `magnet-${infoHashV1.slice(0, 12)}`;
+  const modelId = magnetArchiveModelId(displayTitle, infoHashV1);
+  job.repoId = modelId;
+  job.displayName = displayTitle;
+  job.url = job.type === "dataset" ? `/datasets/${modelId}` : `/${modelId}`;
+  job.filesTotal = info.files.length;
+  job.filesDone = info.files.length;
+  job.bytesTotal = info.totalSize;
+  job.bytesDone = info.totalSize;
+  job.currentFile = "Signing & publishing NIP-35 event…";
+  saveState();
+
+  const mergedTrackers = [...new Set([...parsedMagnet.trackers, ...DEFAULT_TRACKERS])];
+  const filesForEvent = info.files.map((f) => ({
+    name: f.name,
+    size: f.size,
+    ...(f.piecesRoot ? { piecesRoot: f.piecesRoot } : {}),
+  }));
+  const detectedFormats = detectFormats(filesForEvent.map((f) => f.name), job.type);
+  const input = {
+    type: job.type,
+    modelId,
+    title: displayTitle,
+    infoHashHex: infoHashV1,
+    ...(infoHashV2 ? { infoHashV2Hex: infoHashV2 } : {}),
+    totalSize: info.totalSize,
+    formats: detectedFormats,
+    quantization: detectQuantization(displayTitle, filesForEvent.map((f) => ({ path: f.name }))),
+    params: detectParams(displayTitle, null),
+    description: `Archived from BitTorrent magnet swarm (btih:${infoHashV1.slice(0, 12)} · ${info.files.length} verified BEP-9 file${info.files.length === 1 ? "" : "s"}). Preserves the original publisher infohash.`,
+    trackers: mergedTrackers,
+    ...(parsedMagnet.webSeeds.length > 0 ? { webSeeds: parsedMagnet.webSeeds } : {}),
+    files: filesForEvent,
+  };
+
+  const signed = createModelEvent(input, sk);
+  const signedBytes = Buffer.byteLength(JSON.stringify(signed), "utf8");
+  const acceptedBy = await publishSignedEventToRelays(signed, signedBytes);
+
+  job.status = "completed";
+  job.completedAt = Math.floor(Date.now() / 1000);
+  job.currentFile = null;
+  job.infoHash = infoHashV1;
+  job.infoHashV2 = infoHashV2 || null;
+  job.eventId = signed.id;
+  job.acceptedBy = acceptedBy;
+  recordArchivedInCache(modelId, job.type, infoHashV1.slice(0, 12), {
+    infoHash: infoHashV1,
+    infoHashV2: infoHashV2 || null,
+    oapContentId: null,
+    revision: infoHashV1.slice(0, 12),
+    eventId: signed.id,
+    url: job.url,
+  });
+  saveState();
+
+  const dt = Math.max(0.1, (Date.now() - t0) / 1000);
+  console.error(
+    `[archiver:magnet] DONE ${job.id} ${modelId} (${(info.totalSize / 1024 ** 3).toFixed(2)} GiB, ${info.files.length} files in ${dt.toFixed(1)}s) -> ${infoHashV1}`,
+  );
+}
+
 async function runLane(lane, sk) {
   if (activeLanes[lane]) return;
   activeLanes[lane] = true;
@@ -1934,7 +2224,11 @@ async function runLane(lane, sk) {
       const next = pickNextQueuedJob(lane);
       if (!next) break;
       try {
-        await processJob(next, sk, lane);
+        if (next.kind === "magnet") {
+          await processMagnetJob(next, sk);
+        } else {
+          await processJob(next, sk, lane);
+        }
       } catch (err) {
         next.status = "failed";
         next.completedAt = Math.floor(Date.now() / 1000);
@@ -1946,7 +2240,7 @@ async function runLane(lane, sk) {
     }
   } finally {
     activeLanes[lane] = false;
-    // If both lanes are now idle and no jobs remain queued, schedule a debounced auto-refill
+    // If both HF lanes are now idle and no jobs remain queued, schedule a debounced auto-refill
     if (
       TRENDING_ENABLED &&
       !activeLanes.fast &&
@@ -1966,6 +2260,7 @@ async function kickWorker() {
   }
   void runLane("fast", sk);
   void runLane("heavy", sk);
+  void runLane("magnet", sk);
 }
 
 // ---------------------------------------------------------------------------
@@ -2208,9 +2503,10 @@ function checkSharedSecret(req) {
 }
 
 function buildQueueResponse() {
+  const laneOrder = { magnet: 0, fast: 1, heavy: 2 };
   const running = state.jobs
     .filter((j) => j.status === "running")
-    .sort((a, b) => (a.lane === "fast" ? -1 : 1) - (b.lane === "fast" ? -1 : 1));
+    .sort((a, b) => (laneOrder[a.lane] ?? 9) - (laneOrder[b.lane] ?? 9));
   const queued = state.jobs
     .filter((j) => j.status === "queued")
     .sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt);
@@ -2227,7 +2523,7 @@ function buildQueueResponse() {
     history,
     stats: {
       running: running.length,
-      lanes: 2,
+      lanes: 3,
       fastLaneMaxBytes: FAST_LANE_MAX_BYTES,
       queued: queued.length,
       completed: state.jobs.filter((j) => j.status === "completed").length,
@@ -2289,16 +2585,25 @@ function startServer() {
       }
       try {
         const body = await readJsonBody(req);
-        const raw = body.url || body.repo || body.modelId || "";
-        const parsed = parseHfInput(raw, body.type, body.revision, body.subpath || body.subset);
-        const result = await enqueueRepo({
-          repoId: parsed.repoId,
-          type: parsed.type,
-          revision: parsed.revision,
-          subpath: parsed.subpath,
-          source: "user",
-          maxBytes: MAX_USER_REPO_BYTES,
-        });
+        const raw = body.url || body.repo || body.modelId || body.magnet || "";
+        let result;
+        if (isMagnetInput(raw)) {
+          result = await enqueueMagnet({
+            magnetUri: raw,
+            type: body.type === "dataset" ? "dataset" : "model",
+            source: "user",
+          });
+        } else {
+          const parsed = parseHfInput(raw, body.type, body.revision, body.subpath || body.subset);
+          result = await enqueueRepo({
+            repoId: parsed.repoId,
+            type: parsed.type,
+            revision: parsed.revision,
+            subpath: parsed.subpath,
+            source: "user",
+            maxBytes: MAX_USER_REPO_BYTES,
+          });
+        }
         sendJson(res, 200, { ok: true, ...result });
       } catch (err) {
         sendJson(res, 400, { ok: false, error: err?.message || String(err) });

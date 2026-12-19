@@ -60,9 +60,32 @@ export function createMagnet(options: MagnetOptions): string {
   return `magnet:?${parts.join("&")}`;
 }
 
-export function parseMagnet(uri: string): ParsedMagnet {
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+function base32ToHex(b32: string): string | null {
+  const s = b32.toUpperCase();
+  if (!/^[A-Z2-7]{32}$/.test(s)) return null;
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    const idx = BASE32_ALPHABET.indexOf(s[i]);
+    if (idx < 0) return null;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((value >>> bits) & 0xff);
+    }
+  }
+  if (out.length !== 20) return null;
+  return out.map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function parseMagnet(rawUri: string): ParsedMagnet {
+  const uri = String(rawUri || "").replace(/[\r\n]+/g, "").trim();
   const prefix = "magnet:?";
-  if (!uri.startsWith(prefix)) throw new Error("parseMagnet: not a magnet URI");
+  if (!uri.toLowerCase().startsWith(prefix)) throw new Error("parseMagnet: not a magnet URI");
   const params = new URLSearchParams(uri.slice(prefix.length));
   const xts = params.getAll("xt");
   if (xts.length === 0) throw new Error("parseMagnet: missing xt");
@@ -70,14 +93,20 @@ export function parseMagnet(uri: string): ParsedMagnet {
   let infoHashHex: string | undefined;
   let infoHashV2Hex: string | undefined;
   for (const xt of xts) {
-    if (xt.startsWith("urn:btih:")) {
-      const hex = xt.slice("urn:btih:".length);
-      if (!/^[0-9a-fA-F]{40}$/.test(hex)) {
-        throw new Error("parseMagnet: invalid infohash (expected 40 hex chars)");
+    const lowerXt = xt.toLowerCase();
+    if (lowerXt.startsWith("urn:btih:")) {
+      const rawHash = xt.slice("urn:btih:".length).trim();
+      if (/^[0-9a-fA-F]{40}$/.test(rawHash)) {
+        infoHashHex ??= rawHash.toLowerCase();
+      } else {
+        const decoded = base32ToHex(rawHash);
+        if (!decoded) {
+          throw new Error("parseMagnet: invalid infohash (expected 40 hex or 32 base32 chars)");
+        }
+        infoHashHex ??= decoded;
       }
-      infoHashHex ??= hex.toLowerCase();
-    } else if (xt.startsWith("urn:btmh:")) {
-      const mh = xt.slice("urn:btmh:".length).toLowerCase();
+    } else if (lowerXt.startsWith("urn:btmh:")) {
+      const mh = lowerXt.slice("urn:btmh:".length).trim();
       if (!mh.startsWith(BTMH_SHA256_PREFIX) || !V2_RE.test(mh.slice(4))) {
         throw new Error("parseMagnet: invalid v2 infohash (expected urn:btmh:1220<64 hex>)");
       }
@@ -96,11 +125,12 @@ export function parseMagnet(uri: string): ParsedMagnet {
     for (const p of legacyJoined ? pieces : [raw]) if (p) webSeeds.push(p);
   }
   const xl = params.get("xl");
+  const xlNum = xl && /^\d+$/.test(xl) ? Number(xl) : undefined;
   const out: ParsedMagnet = {
     name: params.get("dn") ?? undefined,
-    trackers: params.getAll("tr"),
+    trackers: params.getAll("tr").map((t) => t.trim()).filter(Boolean),
     webSeeds,
-    length: xl ? Number(xl) : undefined,
+    length: xlNum !== undefined && Number.isSafeInteger(xlNum) ? xlNum : undefined,
   };
   if (infoHashHex) out.infoHashHex = infoHashHex;
   if (infoHashV2Hex) out.infoHashV2Hex = infoHashV2Hex;

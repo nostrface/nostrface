@@ -27,6 +27,9 @@ import {
   buildTorrentAsync,
   sha256Blob,
   createMagnet,
+  parseMagnet,
+  parseTorrentMetainfo,
+  bytesToHex,
   detectFormats,
   resolveTrackers,
   DEFAULT_TRACKERS,
@@ -50,7 +53,8 @@ import { tCount, usePageTitle, useT } from "../lib/i18n";
 interface HashedFile {
   name: string;
   size: number;
-  sha256: string;
+  sha256?: string;
+  piecesRoot?: string;
 }
 
 const PIECE_LENGTH = 1 << 18; // 256 KiB
@@ -59,6 +63,9 @@ const QUANT_PRESETS = ["Q4_K_M", "Q5_K_M", "Q8_0", "FP16", "BF16"];
 export default function Publish() {
   const t = useT();
   usePageTitle(t("account.publish.title"));
+  const [sourceMode, setSourceMode] = useState<"files" | "magnet">("files");
+  const [magnetText, setMagnetText] = useState("");
+  const [importedSize, setImportedSize] = useState<number>(0);
   const [files, setFiles] = useState<File[]>([]);
   const [hashed, setHashed] = useState<HashedFile[]>([]);
   const [hashing, setHashing] = useState(false);
@@ -80,8 +87,9 @@ export default function Publish() {
 
   const [metainfo, setMetainfo] = useState<{
     infoHashHex: string;
+    infoHashV2Hex?: string;
     magnet: string;
-    torrentBytes: Uint8Array;
+    torrentBytes?: Uint8Array;
   } | null>(null);
   const [computing, setComputing] = useState(false);
 
@@ -118,13 +126,116 @@ export default function Publish() {
     () => detectFormats(hashed.map((h) => h.name), itemType),
     [hashed, itemType],
   );
-  const totalSize = useMemo(() => hashed.reduce((n, h) => n + h.size, 0), [hashed]);
+  const totalSize = useMemo(() => {
+    const sum = hashed.reduce((n, h) => n + h.size, 0);
+    return sum > 0 ? sum : importedSize;
+  }, [hashed, importedSize]);
+
+  const switchSourceMode = (mode: "files" | "magnet") => {
+    setSourceMode(mode);
+    setHashError(null);
+    setSignedEvent(null);
+    setPublishLog([]);
+    if (mode === "files") {
+      setMagnetText("");
+      setImportedSize(0);
+      setMetainfo(null);
+      setHashed([]);
+    } else {
+      setFiles([]);
+      setHashed([]);
+      setMetainfo(null);
+    }
+  };
+
+  const onMagnetChange = (raw: string) => {
+    setMagnetText(raw);
+    setHashError(null);
+    setSignedEvent(null);
+    setPublishLog([]);
+    const clean = raw.replace(/[\r\n]+/g, "").trim();
+    if (!clean) {
+      setMetainfo(null);
+      setImportedSize(0);
+      return;
+    }
+    try {
+      const parsed = parseMagnet(clean);
+      const infoHashHex = parsed.infoHashHex ?? parsed.infoHashV2Hex ?? "";
+      const mergedTrackers = [...new Set([...parsed.trackers, ...DEFAULT_TRACKERS])];
+      setTrackersText(mergedTrackers.join("\n"));
+      if (parsed.webSeeds.length > 0) setWebSeedsText(parsed.webSeeds.join("\n"));
+      if (parsed.name && !title) setTitle(parsed.name);
+      setImportedSize(parsed.length ?? 0);
+      const rebuilt = createMagnet({
+        infoHashHex: parsed.infoHashHex,
+        infoHashV2Hex: parsed.infoHashV2Hex,
+        name: parsed.name || title || undefined,
+        trackers: mergedTrackers,
+        webSeeds: parsed.webSeeds.length > 0 ? parsed.webSeeds : undefined,
+        length: parsed.length,
+      });
+      setMetainfo({
+        infoHashHex,
+        infoHashV2Hex: parsed.infoHashV2Hex,
+        magnet: rebuilt,
+      });
+    } catch (err) {
+      setMetainfo(null);
+      setHashError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const onTorrentFile = async (list: FileList | null) => {
+    const file = list?.[0];
+    if (!file) return;
+    setHashError(null);
+    setSignedEvent(null);
+    setPublishLog([]);
+    try {
+      const rawBytes = new Uint8Array(await file.arrayBuffer());
+      const parsed = parseTorrentMetainfo(rawBytes);
+      const infoBuf = new Uint8Array(parsed.infoBytes);
+      const sha1Buf = await crypto.subtle.digest("SHA-1", infoBuf);
+      const infoHashHex = bytesToHex(new Uint8Array(sha1Buf));
+      let infoHashV2Hex: string | undefined;
+      if (parsed.metaVersion === 2) {
+        const sha256Buf = await crypto.subtle.digest("SHA-256", infoBuf);
+        infoHashV2Hex = bytesToHex(new Uint8Array(sha256Buf));
+      }
+      const mergedTrackers = [...new Set([...parsed.trackers, ...DEFAULT_TRACKERS])];
+      setTrackersText(mergedTrackers.join("\n"));
+      if (parsed.webSeeds.length > 0) setWebSeedsText(parsed.webSeeds.join("\n"));
+      if (parsed.name && !title) setTitle(parsed.name);
+      setHashed(parsed.files.map((f) => ({ name: f.name, size: f.size, piecesRoot: f.piecesRoot })));
+      setImportedSize(parsed.totalSize);
+      const magnet = createMagnet({
+        infoHashHex,
+        infoHashV2Hex,
+        name: parsed.name || title || undefined,
+        trackers: mergedTrackers,
+        webSeeds: parsed.webSeeds.length > 0 ? parsed.webSeeds : undefined,
+        length: parsed.totalSize > 0 ? parsed.totalSize : undefined,
+      });
+      setMagnetText(magnet);
+      setMetainfo({
+        infoHashHex,
+        infoHashV2Hex,
+        magnet,
+        torrentBytes: rawBytes,
+      });
+    } catch (err) {
+      setMetainfo(null);
+      setHashError(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const onFiles = async (list: FileList | null) => {
     if (!list || list.length === 0) return;
     const arr = Array.from(list);
     setFiles(arr);
     setHashed([]);
+    setImportedSize(0);
     setHashError(null);
     setMetainfo(null);
     setSignedEvent(null);
@@ -186,6 +297,7 @@ export default function Publish() {
       title: title || modelId || "untitled",
       modelId: modelId || "org/artifact-name",
       infoHashHex: metainfo?.infoHashHex ?? "0".repeat(40),
+      infoHashV2Hex: metainfo?.infoHashV2Hex,
       type: itemType,
       formats: formats.length > 0 ? formats : undefined,
       totalSize: totalSize > 0 ? totalSize : undefined,
@@ -196,7 +308,12 @@ export default function Publish() {
       architecture: itemType === "model" ? architecture || undefined : undefined,
       quantization: itemType === "model" ? quantization || undefined : undefined,
       params: itemType === "model" ? params || undefined : undefined,
-      files: hashed.map((h) => ({ name: h.name, size: h.size, sha256: h.sha256 })),
+      files: hashed.map((h) => ({
+        name: h.name,
+        size: h.size,
+        ...(h.sha256 ? { sha256: h.sha256 } : {}),
+        ...(h.piecesRoot ? { piecesRoot: h.piecesRoot } : {}),
+      })),
       webSeeds: webSeeds.length > 0 ? webSeeds : undefined,
       ipfsCids: ipfsCids.length > 0 ? ipfsCids : undefined,
       description,
@@ -242,9 +359,10 @@ export default function Publish() {
   }, [signedEvent, publishInput, description, metainfo, nip07]);
 
   const idValid = /^[0-9a-z/_-]+\/[0-9a-z._-]+$/i.test(modelId.trim());
-  const canPublish = metainfo !== null && idValid && hashed.length > 0;
+  const canPublish =
+    metainfo !== null && idValid && (sourceMode === "magnet" || hashed.length > 0);
 
-  const step1Done = hashed.length > 0 && !hashing;
+  const step1Done = sourceMode === "magnet" ? metainfo !== null : hashed.length > 0 && !hashing;
   const step2Done = idValid && Boolean(title.trim());
   const step3Done = metainfo !== null;
   const step4Done = signedEvent !== null;
@@ -327,7 +445,7 @@ export default function Publish() {
   }, [nip07]);
 
   const downloadTorrent = () => {
-    if (!metainfo) return;
+    if (!metainfo?.torrentBytes) return;
     const blob = new Blob([metainfo.torrentBytes as BlobPart], {
       type: "application/x-bittorrent",
     });
@@ -438,32 +556,72 @@ export default function Publish() {
       {/* 2-Column Wizard + Live Event Preview */}
       <div className="grid grid-cols-1 xl:grid-cols-[1fr_440px] gap-5 items-start">
         <div className="space-y-4 min-w-0">
-          {/* 01. Source Files */}
+          {/* 01. Source Files or Existing Magnet / .torrent */}
           <Panel className="p-5 space-y-3.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <h2 className="font-mono text-xs font-semibold uppercase tracking-widest text-ink flex items-center gap-2">
                 <span className="w-1.5 h-1.5 bg-primary rounded-[1px]" aria-hidden="true" />
                 {t("account.publish.filesTitle")}
               </h2>
-              <span className="font-mono text-[10px] text-ink-faint">{t("account.publish.webcrypto")}</span>
+              <Segmented<"files" | "magnet">
+                ariaLabel={t("account.publish.sourceAria")}
+                value={sourceMode}
+                onChange={switchSourceMode}
+                options={[
+                  { value: "files", label: t("account.publish.sourceFiles") },
+                  { value: "magnet", label: t("account.publish.sourceMagnet") },
+                ]}
+              />
             </div>
 
-            <label className="flex flex-col items-center justify-center gap-2 rounded border border-dashed border-edge-strong bg-panel-subtle px-4 py-6 text-center hover:border-primary transition-colors cursor-pointer">
-              <FileUp className="w-5 h-5 text-primary" aria-hidden="true" />
-              <span className="font-mono text-xs text-ink">
-                {t("account.publish.selectFiles")}
-              </span>
-              <span className="font-mono text-[10px] text-ink-faint">
-                {t("account.publish.selectHintBefore")} <code className="text-ink-dim">nf publish</code>{" "}
-                {t("account.publish.selectHintAfter")}
-              </span>
-              <input
-                type="file"
-                multiple
-                onChange={(e) => onFiles(e.target.files)}
-                className="sr-only"
-              />
-            </label>
+            {sourceMode === "files" ? (
+              <label className="flex flex-col items-center justify-center gap-2 rounded border border-dashed border-edge-strong bg-panel-subtle px-4 py-6 text-center hover:border-primary transition-colors cursor-pointer">
+                <FileUp className="w-5 h-5 text-primary" aria-hidden="true" />
+                <span className="font-mono text-xs text-ink">
+                  {t("account.publish.selectFiles")}
+                </span>
+                <span className="font-mono text-[10px] text-ink-faint">
+                  {t("account.publish.selectHintBefore")} <code className="text-ink-dim">nf publish</code>{" "}
+                  {t("account.publish.selectHintAfter")}
+                </span>
+                <input
+                  type="file"
+                  multiple
+                  onChange={(e) => onFiles(e.target.files)}
+                  className="sr-only"
+                />
+              </label>
+            ) : (
+              <div className="space-y-3">
+                <label className="block space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                  {t("account.publish.magnetLabel")}
+                  <textarea
+                    className={`${inputClass} font-mono text-[11px]`}
+                    rows={3}
+                    value={magnetText}
+                    onChange={(e) => onMagnetChange(e.target.value)}
+                    placeholder={t("account.publish.magnetPlaceholder")}
+                  />
+                </label>
+                <label className="flex items-center justify-center gap-2 rounded border border-dashed border-edge-strong bg-panel-subtle px-4 py-3 text-center hover:border-primary transition-colors cursor-pointer">
+                  <FileUp className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
+                  <span className="font-mono text-[11px] text-ink-dim">
+                    {t("account.publish.torrentUpload")}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".torrent,application/x-bittorrent"
+                    onChange={(e) => void onTorrentFile(e.target.files)}
+                    className="sr-only"
+                  />
+                </label>
+                {metainfo && (
+                  <div className="rounded border border-ok/40 bg-ok-tint px-3 py-2 font-mono text-[11px] text-ok">
+                    {t("account.publish.magnetPreserved")} · btih:{metainfo.infoHashHex.slice(0, 12)}
+                  </div>
+                )}
+              </div>
+            )}
 
             {hashing && (
               <p className="font-mono text-xs text-primary">
@@ -489,7 +647,9 @@ export default function Publish() {
                         <td className="py-1.5 px-2 text-right text-ink-dim whitespace-nowrap">
                           {humanSize(h.size)}
                         </td>
-                        <td className="py-1.5 px-3 text-ok break-all">{h.sha256}</td>
+                        <td className="py-1.5 px-3 text-ok break-all">
+                          {h.sha256 ?? (h.piecesRoot ? `v2:${h.piecesRoot.slice(0, 16)}…` : "—")}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -687,14 +847,20 @@ export default function Publish() {
             </label>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <Button
-                variant="secondary"
-                disabled={files.length === 0 || computing}
-                onClick={computeTorrent}
-              >
-                {computing ? t("account.publish.computing") : t("account.publish.compute")}
-              </Button>
-              {metainfo && (
+              {sourceMode === "files" ? (
+                <Button
+                  variant="secondary"
+                  disabled={files.length === 0 || computing}
+                  onClick={computeTorrent}
+                >
+                  {computing ? t("account.publish.computing") : t("account.publish.compute")}
+                </Button>
+              ) : (
+                metainfo && (
+                  <Badge tone="verified">{t("account.publish.magnetPreserved")}</Badge>
+                )
+              )}
+              {metainfo?.torrentBytes && (
                 <Button variant="ghost" onClick={downloadTorrent}>
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   {t("account.publish.downloadTorrent")}
@@ -753,11 +919,13 @@ export default function Publish() {
 
             {!canPublish && (
               <p className="font-mono text-[11px] text-ink-faint">
-                {files.length === 0
-                  ? t("account.publish.needFiles")
-                  : !idValid
-                    ? t("account.publish.needId")
-                    : t("account.publish.needMeta")}
+                {sourceMode === "magnet" && !metainfo
+                  ? t("account.publish.needMagnet")
+                  : sourceMode === "files" && files.length === 0
+                    ? t("account.publish.needFiles")
+                    : !idValid
+                      ? t("account.publish.needId")
+                      : t("account.publish.needMeta")}
               </p>
             )}
 

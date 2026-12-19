@@ -9,6 +9,7 @@
  */
 
 export * from "./browser/bencode.js";
+export * from "./browser/bdecode.js";
 export * from "./browser/crypto.js";
 export * from "./browser/magnet.js";
 export * from "./browser/relay.js";
