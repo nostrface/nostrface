@@ -26,6 +26,7 @@ import {
 import { Badge, Button, Panel, inputClass } from "../components/ui";
 import { humanSize, relativeTime } from "../lib/format";
 import { usePageTitle, useT } from "../lib/i18n";
+import { useTabActive } from "../lib/tabActivity";
 
 interface ArchiveJob {
   id: string;
@@ -159,12 +160,14 @@ export default function Archive() {
     }
   }, [apiBase, onion, t]);
 
+  const tabActive = useTabActive();
+
   useEffect(() => {
+    if (onion || !tabActive) return;
     void fetchQueue();
-    if (onion) return;
     const id = setInterval(() => void fetchQueue(), 4000);
     return () => clearInterval(id);
-  }, [fetchQueue, onion]);
+  }, [fetchQueue, onion, tabActive]);
 
   const isMagnetInput = urlInput.trim().toLowerCase().startsWith("magnet:?");
 

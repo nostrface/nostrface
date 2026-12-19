@@ -1450,6 +1450,7 @@ function buildReadmeBadgeSvg(rightLabel: string, rightBg: string, titleText: str
 
 async function handleReadmeBadge(
   pathname: string,
+  origin: string,
   ctx: ExecutionCtx,
 ): Promise<Response | null> {
   if (!pathname.startsWith("/badge/") || !pathname.endsWith(".svg")) return null;
@@ -1471,6 +1472,75 @@ async function handleReadmeBadge(
     match = stats?.archives.find(
       (a) => a.infoHashHex.toLowerCase() === h || a.infoHashV2?.toLowerCase() === h,
     );
+    if (!match) {
+      try {
+        const res = await serveCachedRelayJson(
+          `${origin}/api/model/${encodeURIComponent(h)}.json`,
+          `/model/${encodeURIComponent(h)}.json`,
+          60,
+          300,
+          ctx,
+        );
+        if (res.ok) {
+          const data = (await res.json()) as {
+            model?: Partial<ArchiveSummary>;
+            summary?: Partial<ArchiveSummary>;
+            event?: RawEvent;
+            health?: { seeders?: number; leechers?: number };
+          };
+          const base = data.model ?? data.summary;
+          if (base && (base.modelId || base.infoHashHex)) {
+            match = {
+              modelId: base.modelId || h,
+              title: base.title || base.modelId || h,
+              type: base.type === "dataset" ? "dataset" : "model",
+              infoHashHex: base.infoHashHex || h,
+              infoHashV2: base.infoHashV2 ?? null,
+              totalSize: Number(base.totalSize || 0),
+              formats: base.formats ?? [],
+              license: base.license ?? null,
+              architecture: base.architecture ?? null,
+              quantization: base.quantization ?? null,
+              params: base.params ?? null,
+              filesCount: Number(base.filesCount || 0),
+              seeders: Number(base.seeders ?? data.health?.seeders ?? 0),
+              leechers: Number(base.leechers ?? data.health?.leechers ?? 0),
+              pullCmd: "",
+              url: "",
+              createdAt: Number(base.createdAt || 0),
+            };
+          } else if (data.event && Array.isArray(data.event.tags)) {
+            const tags = data.event.tags;
+            const tagVal = (k: string) => tags.find((t) => t[0] === k)?.[1] ?? "";
+            const fileSizeSum = tags
+              .filter((t) => t[0] === "file" && t[2])
+              .reduce((s, t) => s + (Number(t[2]) || 0), 0);
+            const totalSize = Number(tagVal("size") || 0) || fileSizeSum;
+            match = {
+              modelId: tagVal("d") || tagVal("title") || h,
+              title: tagVal("title") || tagVal("d") || h,
+              type: tagVal("type") === "dataset" ? "dataset" : "model",
+              infoHashHex: h,
+              infoHashV2: null,
+              totalSize,
+              formats: [],
+              license: null,
+              architecture: null,
+              quantization: null,
+              params: null,
+              filesCount: tags.filter((t) => t[0] === "file").length,
+              seeders: Number(data.health?.seeders ?? 0),
+              leechers: Number(data.health?.leechers ?? 0),
+              pullCmd: "",
+              url: "",
+              createdAt: Number(data.event.created_at || 0),
+            };
+          }
+        }
+      } catch {
+        /* ignore fallback error */
+      }
+    }
   } else {
     let targetType: "model" | "dataset" | null = null;
     let idPair: string | null = null;
@@ -1511,7 +1581,9 @@ async function handleReadmeBadge(
     status: 200,
     headers: {
       "Content-Type": "image/svg+xml; charset=utf-8",
-      "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
+      "Cache-Control": match
+        ? "public, max-age=300, stale-while-revalidate=600"
+        : "public, max-age=15",
       "Access-Control-Allow-Origin": "*",
       "X-Content-Type-Options": "nosniff",
     },
@@ -1545,7 +1617,7 @@ export default {
     if (wsRes) return wsRes;
 
     // Live README SVG Badge (/badge/<infohash>.svg or /badge/<org>/<repo>.svg)
-    const badgeRes = await handleReadmeBadge(pathname, ctx);
+    const badgeRes = await handleReadmeBadge(pathname, url.origin, ctx);
     if (badgeRes) return badgeRes;
 
     if (pathname === "/llms.txt") {

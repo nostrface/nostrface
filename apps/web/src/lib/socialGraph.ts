@@ -46,6 +46,7 @@ import {
   saveSocialGraphSettings,
   type SocialGraphSettings,
 } from "./store";
+import { isTabActive, subscribeTabActivity } from "./tabActivity";
 
 const RECEIPT = socialGraphReceiptJson as MobileGraphReceipt;
 
@@ -435,10 +436,13 @@ function ensureWindowListeners(): void {
     void ensureLiveRootSubscription();
   };
   const onWake = () => {
-    if (typeof document !== "undefined" && document.hidden) return;
+    if (!isTabActive()) return;
     if (!liveRootSub || (!liveRootSub.connected && !liveRootSub.connecting)) {
       liveReconnectAttempts = 0;
       void ensureLiveRootSubscription();
+    }
+    if (graphInstance && !stopCatchup && !isOnionOrigin() && loadSocialGraphSettings().relayGraphSync) {
+      void startBackgroundCatchup();
     }
   };
 
@@ -447,9 +451,15 @@ function ensureWindowListeners(): void {
   window.addEventListener(SOCIAL_GRAPH_SETTINGS_CHANGED_EVENT, onSettingsChanged);
   window.addEventListener(RELAYS_CHANGED_EVENT, onRelaysChanged);
   window.addEventListener("online", onWake);
-  if (typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", onWake);
-  }
+  subscribeTabActivity((active) => {
+    if (!active) {
+      stopCatchup?.();
+      stopCatchup = null;
+      stopLiveRootSubscription();
+    } else {
+      onWake();
+    }
+  });
 }
 
 function getTrackedOwnPubkey(): string | null {
@@ -881,18 +891,19 @@ async function startBackgroundCatchup(): Promise<void> {
   stopCatchup?.();
   stopCatchup = null;
 
-  if (isOnionOrigin()) return;
+  if (isOnionOrigin() || !isTabActive()) return;
   const settings = loadSocialGraphSettings();
   if (!settings.relayGraphSync || !graphInstance) return;
 
   try {
     const { startGraphSync } = await import("nostr-social-graph/publicGraphSync");
-    if (isOnionOrigin() || !loadSocialGraphSettings().relayGraphSync || !graphInstance) return;
+    if (isOnionOrigin() || !isTabActive() || !loadSocialGraphSettings().relayGraphSync || !graphInstance) return;
     stopCatchup = startGraphSync({
       getGraph: () => graphInstance!,
       relays: [...PUBLIC_GRAPH_SYNC_RELAYS],
-      maxAuthors: 500,
-      maxBytes: 2 * 1024 * 1024,
+      intervalMs: 30 * 60_000,
+      maxAuthors: 100,
+      maxBytes: 512 * 1024,
       onEvent: (ev) => {
         const event = ev as unknown as Event;
         untouchedFallback = false;
@@ -1271,7 +1282,7 @@ export async function startLiveRootSubscription(
 
 async function ensureLiveRootSubscription(): Promise<void> {
   const pubkey = getTrackedOwnPubkey();
-  if (!pubkey) {
+  if (!pubkey || !isTabActive()) {
     stopLiveRootSubscription();
     return;
   }

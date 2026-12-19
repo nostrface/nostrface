@@ -571,8 +571,14 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     ? m.modelId.split("/", 2)
     : ["", m.modelId];
 
-  const hasHfRepoId = Boolean(orgPart && namePart && !orgPart.includes(" ") && !namePart.includes(" "));
-  const canonicalUrl = hasHfRepoId
+  const isMagnetArchive = m.modelId.toLowerCase().startsWith("magnet/");
+  const hasCanonicalSlug = Boolean(orgPart && namePart && !orgPart.includes(" ") && !namePart.includes(" "));
+  const hasHfRepoId = Boolean(!isMagnetArchive && hasCanonicalSlug);
+  const supportsSlices =
+    Boolean(m.infoHashV2) ||
+    m.files.some((f) => f.name.includes("/.pad/") || f.name.startsWith(".pad/"));
+  const activeTab: DetailTab = tab === "slices" && !supportsSlices ? "files" : tab;
+  const canonicalUrl = hasCanonicalSlug
     ? `https://nostrface.co/${m.type === "dataset" ? "datasets/" : ""}${orgPart}/${namePart}`
     : `https://nostrface.co/model/${m.infoHashHex.toLowerCase()}`;
   const badgePath = hasHfRepoId
@@ -638,7 +644,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
               <>
                 <span>/</span>
                 <Link
-                  to={`/search?q=${encodeURIComponent(orgPart)}`}
+                  to={`/search?q=${encodeURIComponent(isMagnetArchive ? "magnet/" : orgPart)}`}
                   className="hover:text-primary"
                 >
                   {orgPart}
@@ -1458,7 +1464,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
         <div className="px-4 sm:px-5 pt-2">
           <Tabs<DetailTab>
             ariaLabel={t("detail.tabs.aria")}
-            value={tab}
+            value={activeTab}
             onChange={setTab}
             options={[
               { value: "card", label: t("detail.tabs.card") },
@@ -1470,7 +1476,9 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                     ? t("detail.tabs.lineageCount", { count: lineage.totalMatched })
                     : t("detail.tabs.lineage"),
               },
-              { value: "slices", label: t("detail.tabs.slices", { count: slices.length }) },
+              ...(supportsSlices
+                ? [{ value: "slices" as const, label: t("detail.tabs.slices", { count: slices.length }) }]
+                : []),
               { value: "comments", label: tCount("detail.tabs.comments", comments.length) },
               { value: "seeding", label: tCount("detail.tabs.seeding", statuses.length) },
               { value: "reports", label: t("detail.tabs.reports") },
@@ -1479,7 +1487,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
         </div>
 
         <div className="p-4 sm:p-5">
-          {tab === "card" && (
+          {activeTab === "card" && (
             <div role="tabpanel">
               <ModelCardViewer
                 model={m}
@@ -1492,13 +1500,13 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
             </div>
           )}
 
-          {tab === "lineage" && lineage && (
+          {activeTab === "lineage" && lineage && (
             <div role="tabpanel">
               <ModelLineageGraph lineage={lineage} healthIndex={healthIndex} />
             </div>
           )}
 
-          {tab === "files" && (
+          {activeTab === "files" && (
             <div role="tabpanel" className="space-y-4">
               {previewFile && (
                 <div ref={previewAnchorRef} className="scroll-mt-20">
@@ -1620,7 +1628,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
             </div>
           )}
 
-          {tab === "slices" && (
+          {activeTab === "slices" && supportsSlices && (
             <div role="tabpanel" className="space-y-4">
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1841,7 +1849,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
             </div>
           )}
 
-          {tab === "comments" && (
+          {activeTab === "comments" && (
             <div role="tabpanel" className="space-y-4">
               <div className="flex flex-col sm:flex-row gap-2">
                 <textarea
@@ -1907,7 +1915,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
             </div>
           )}
 
-          {tab === "seeding" && (
+          {activeTab === "seeding" && (
             <div role="tabpanel" className="space-y-4">
               <div className="flex items-center justify-between gap-3 flex-wrap">
                 <p className="font-mono text-xs text-ink-dim">
@@ -1976,7 +1984,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
             </div>
           )}
 
-          {tab === "reports" && (
+          {activeTab === "reports" && (
             <div role="tabpanel" className="space-y-5">
               <div className="space-y-2.5">
                 <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint">
@@ -2145,11 +2153,11 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
 
             <div className="space-y-2">
               <div className="rounded border border-edge bg-panel-subtle p-2.5 flex items-center justify-between gap-2">
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="font-mono text-[9px] uppercase tracking-widest text-ink-faint">
                     {t("detail.torrent.v1Label")}
                   </div>
-                  <div className="font-mono text-[11px] text-primary break-all mt-0.5">
+                  <div className="font-mono text-[11px] text-primary overflow-x-auto whitespace-nowrap mt-0.5">
                     btih:{m.infoHashHex}
                   </div>
                 </div>
@@ -2169,11 +2177,11 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
 
               {m.infoHashV2 && (
                 <div className="rounded border border-edge bg-panel-subtle p-2.5 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="font-mono text-[9px] uppercase tracking-widest text-ink-faint">
                       {t("detail.torrent.v2Label")}
                     </div>
-                    <div className="font-mono text-[11px] text-info break-all mt-0.5">
+                    <div className="font-mono text-[11px] text-info overflow-x-auto whitespace-nowrap mt-0.5">
                       btmh:1220{m.infoHashV2}
                     </div>
                   </div>

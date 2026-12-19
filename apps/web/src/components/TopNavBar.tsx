@@ -21,6 +21,7 @@ import SocialDistanceBadge from "./SocialDistanceBadge";
 import { openCommandPalette } from "./CommandPalette";
 import { LocaleToggle } from "./LocaleToggle";
 import { useT } from "../lib/i18n";
+import { isTabActive } from "../lib/tabActivity";
 
 const NAV_ITEMS = [
   { to: "/models", labelKey: "shell.nav.models", end: false },
@@ -85,7 +86,10 @@ export default function TopNavBar() {
       }
     };
     resolveIdentity();
-    const poll = setInterval(resolveIdentity, 3000);
+    const poll = setInterval(() => {
+      if (!isTabActive()) return;
+      void resolveIdentity();
+    }, 3000);
     return () => {
       cancelled = true;
       clearInterval(poll);

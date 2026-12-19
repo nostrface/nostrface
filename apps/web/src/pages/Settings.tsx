@@ -68,6 +68,7 @@ import { useTheme, type ThemePref } from "../lib/theme";
 import { Badge, Button, MonoInput, Panel, StatusDot } from "../components/ui";
 import PublisherBadge from "../components/PublisherBadge";
 import { humanSize, relativeTime, toNpub, truncHex } from "../lib/format";
+import { isTabActive } from "../lib/tabActivity";
 import {
   LOCALE_IDS,
   LOCALE_META,
@@ -189,7 +190,10 @@ export default function Settings() {
       }
     };
     check();
-    const t = setInterval(check, 2000);
+    const t = setInterval(() => {
+      if (!isTabActive()) return;
+      void check();
+    }, 2000);
     return () => {
       cancelled = true;
       clearInterval(t);

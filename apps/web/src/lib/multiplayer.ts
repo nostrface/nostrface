@@ -33,6 +33,7 @@
 import { finalizeEvent, type Event, type EventTemplate } from "nostr-tools";
 import { RelayPool } from "@nostrface/core";
 import { DEFAULT_RELAYS } from "./store";
+import { isTabActive } from "./tabActivity";
 
 // ---------------------------------------------------------------------------
 // Constants (plan §3.13 协议草案)
@@ -338,6 +339,7 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
   }
 
   function tick(): void {
+    if (!isTabActive()) return;
     const t = now();
     let dropped = false;
     for (const [sid, peer] of peers) {

@@ -21,6 +21,7 @@ import {
 import { Badge, Button, Panel } from "./ui";
 import { humanSize } from "../lib/format";
 import { useT } from "../lib/i18n";
+import { useTabActive } from "../lib/tabActivity";
 
 interface QueueJob {
   id: string;
@@ -114,12 +115,14 @@ export default function ArchivePendingCard({
     }
   }, [modelId, routeType, effectiveType, onion]);
 
+  const tabActive = useTabActive();
+
   useEffect(() => {
+    if (onion || !tabActive) return;
     void pollQueue();
-    if (onion) return;
     const id = setInterval(() => void pollQueue(), 4000);
     return () => clearInterval(id);
-  }, [pollQueue, onion]);
+  }, [pollQueue, onion, tabActive]);
 
   const handleEnqueue = async () => {
     setEnqueuing(true);

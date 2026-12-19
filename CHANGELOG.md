@@ -4,8 +4,13 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
-## Unreleased (2026-12-19) — Magnet Archiving, Magnet / `.torrent` Publishing & File Preview Fix
+## Unreleased (2026-12-19) — Inactive-Tab Mode, Simplified `/publish`, Magnet Polish & Archiving
 
+- Add an inactive-tab controller (`tabActivity.ts`) that pauses background social-graph sync (also throttled to 30m / 100 authors / 512 KiB), closes idle `PublicChatWidget` WebSocket pools, and suspends background polling when tabs are hidden, frozen, or idle for 5 minutes to prevent overnight bandwidth drain.
+- Rewrite `/publish` into a single-screen flow with a unified local-file / `.torrent` / `magnet:?` drop-or-paste box, automatic SHA-256 + BEP-3 metainfo generation, inferred metadata across 3 core fields, a collapsed `Advanced options` drawer, and inline 1-click Sign & Publish (with updated `en`/`fr`/`de`/`zh` copy).
+- Fix `magnet/*` model detail pages: exclude magnet archives from Hugging Face claim/update checks, scope `magnet/` breadcrumbs, switch magnet badges to `/badge/<btih>.svg`, gate `#slices` on BEP-47/52 torrents, and stop `btih:`/`btmh:` single-character wrapping.
+- Fix README badges returning `not archived` on fresh entries by falling back to `/model/<hash>.json` on `stats.json` misses and shortening `not archived` cache TTL to 15s (`worker.ts`).
+- Capture UDP/HTTP tracker `seeders`/`leechers` during BEP-9 magnet resolution (`scripts/magnet-metadata.mjs`) and publish an initial signed `kind:2005` swarm-health event from `scripts/hf-archiver.mjs`.
 - Support archiving BitTorrent `magnet:?` links on `/archive` via an isolated `magnet` lane with pure-JS BEP-15/BEP-3 tracker discovery, BEP-10/BEP-9 `ut_metadata` resolution, strict `SHA1(info) === btih` verification, anti-squatting `magnet/<slug>-<btih8>` IDs, and AI-payload filtering (`98dcc1e`).
 - Add a **Magnet / `.torrent`** mode to `/publish` (with in-browser zero-dependency bencode parsing and RFC 4648 Base32 `btih` support) so labs can publish existing magnet links or `.torrent` files without re-packing or altering `btih`/`btmh` (`98dcc1e`).
 - Fix `/api/file-preview` HTTP `502` errors by adding redirect-following upstream fetches with HF resolve fallback and clearer error states (`98dcc1e`).

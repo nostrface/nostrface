@@ -165,22 +165,23 @@ export async function announceUdpTracker(
   peerId,
   { timeoutMs = 4500, allowPrivateIps = false } = {},
 ) {
+  const empty = () => ({ peers: [], seeders: 0, leechers: 0, tracker: trackerUrl });
   let u;
   try {
     u = new URL(trackerUrl);
   } catch {
-    return [];
+    return empty();
   }
-  if (u.protocol !== "udp:") return [];
+  if (u.protocol !== "udp:") return empty();
   const port = Number(u.port || "80");
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) return [];
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return empty();
 
   let address;
   try {
     const resolved = await dns.lookup(u.hostname, { family: 4 });
     address = resolved.address;
   } catch {
-    return [];
+    return empty();
   }
 
   return new Promise((resolve) => {
@@ -190,7 +191,7 @@ export async function announceUdpTracker(
     const txId = randomBytes(4).readUInt32BE(0);
     let announceTxId = 0;
 
-    const finish = (peers) => {
+    const finish = (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -199,12 +200,12 @@ export async function announceUdpTracker(
       } catch {
         /* ignore */
       }
-      resolve(peers);
+      resolve(result);
     };
 
-    const timer = setTimeout(() => finish([]), timeoutMs);
+    const timer = setTimeout(() => finish(empty()), timeoutMs);
 
-    sock.on("error", () => finish([]));
+    sock.on("error", () => finish(empty()));
 
     sock.on("message", (msg) => {
       if (stage === "connect") {
@@ -231,14 +232,21 @@ export async function announceUdpTracker(
         req.writeInt32BE(50, 92); // num_want
         req.writeUInt16BE(6881, 96); // port
         sock.send(req, port, address, (err) => {
-          if (err) finish([]);
+          if (err) finish(empty());
         });
       } else if (stage === "announce") {
         if (msg.length < 20) return;
         const action = msg.readUInt32BE(0);
         const rxTx = msg.readUInt32BE(4);
         if (action !== 1 || rxTx !== announceTxId) return;
-        finish(parseCompactPeers(new Uint8Array(msg.subarray(20)), allowPrivateIps));
+        const leechers = msg.readUInt32BE(12);
+        const seeders = msg.readUInt32BE(16);
+        finish({
+          peers: parseCompactPeers(new Uint8Array(msg.subarray(20)), allowPrivateIps),
+          seeders,
+          leechers,
+          tracker: trackerUrl,
+        });
       }
     });
 
@@ -247,7 +255,7 @@ export async function announceUdpTracker(
     connectReq.writeUInt32BE(0, 8); // action = connect
     connectReq.writeUInt32BE(txId, 12);
     sock.send(connectReq, port, address, (err) => {
-      if (err) finish([]);
+      if (err) finish(empty());
     });
   });
 }
@@ -262,13 +270,14 @@ export async function announceHttpTracker(
   peerId,
   { timeoutMs = 4500, allowPrivateIps = false } = {},
 ) {
+  const empty = () => ({ peers: [], seeders: 0, leechers: 0, tracker: trackerUrl });
   let u;
   try {
     u = new URL(trackerUrl);
   } catch {
-    return [];
+    return empty();
   }
-  if (u.protocol !== "http:" && u.protocol !== "https:") return [];
+  if (u.protocol !== "http:" && u.protocol !== "https:") return empty();
   const sep = trackerUrl.includes("?") ? "&" : "?";
   const url =
     `${trackerUrl}${sep}info_hash=${percentEncodeBytes(infoHashBuf)}` +
@@ -280,18 +289,19 @@ export async function announceHttpTracker(
       headers: { "User-Agent": "nostrface-archiver/1.0" },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return [];
+    if (!res.ok) return empty();
     const buf = new Uint8Array(await res.arrayBuffer());
     const { value } = bdecode(buf);
     if (!value || typeof value !== "object" || Array.isArray(value) || value instanceof Uint8Array) {
-      return [];
+      return empty();
     }
+    const seeders = typeof value.complete === "number" ? Math.max(0, value.complete) : 0;
+    const leechers = typeof value.incomplete === "number" ? Math.max(0, value.incomplete) : 0;
     const rawPeers = value.peers;
+    let peers = [];
     if (rawPeers instanceof Uint8Array) {
-      return parseCompactPeers(rawPeers, allowPrivateIps);
-    }
-    if (Array.isArray(rawPeers)) {
-      const peers = [];
+      peers = parseCompactPeers(rawPeers, allowPrivateIps);
+    } else if (Array.isArray(rawPeers)) {
       const dec = new TextDecoder();
       for (const p of rawPeers) {
         if (!p || typeof p !== "object" || Array.isArray(p) || p instanceof Uint8Array) continue;
@@ -301,11 +311,10 @@ export async function announceHttpTracker(
         if (!allowPrivateIps && isPrivateOrInvalidIpv4(host)) continue;
         peers.push({ host, port });
       }
-      return peers;
     }
-    return [];
+    return { peers, seeders, leechers, tracker: trackerUrl };
   } catch {
-    return [];
+    return empty();
   }
 }
 
@@ -569,6 +578,9 @@ export async function resolveMagnetMetadata(
   }
 
   let trackersQueried = 0;
+  let maxSeeders = 0;
+  let maxLeechers = 0;
+  let bestTracker = null;
   if (peerMap.size === 0 && trackers.length > 0) {
     const selected = trackers.slice(0, 10);
     trackersQueried = selected.length;
@@ -581,8 +593,14 @@ export async function resolveMagnetMetadata(
       ),
     );
     for (const r of results) {
-      if (r.status !== "fulfilled") continue;
-      for (const p of r.value) {
+      if (r.status !== "fulfilled" || !r.value) continue;
+      const { peers: trPeers, seeders = 0, leechers = 0, tracker } = r.value;
+      if (seeders > maxSeeders || (seeders === maxSeeders && leechers > maxLeechers)) {
+        maxSeeders = seeders;
+        maxLeechers = leechers;
+        bestTracker = tracker || null;
+      }
+      for (const p of trPeers || []) {
         peerMap.set(`${p.host}:${p.port}`, p);
       }
     }
@@ -641,6 +659,7 @@ export async function resolveMagnetMetadata(
     infoHashV2,
     peersTried,
     trackersQueried,
+    swarmStats: { seeders: maxSeeders, leechers: maxLeechers, tracker: bestTracker },
   };
 }
 

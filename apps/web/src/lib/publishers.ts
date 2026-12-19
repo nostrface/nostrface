@@ -256,6 +256,7 @@ const labClaimCache = new Map<string, Promise<UpstreamLabClaimResult>>();
 export function upstreamHfRepoOf(model: Pick<ParsedModelEvent, "modelId" | "type">): string | null {
   const raw = (model.modelId || "").trim();
   const base = raw.includes("--") ? raw.slice(0, raw.indexOf("--")) : raw;
+  if (base.toLowerCase().startsWith("magnet/")) return null;
   if (!/^[^/\s]+\/[^/\s]+$/.test(base)) return null;
   return base;
 }

@@ -58,6 +58,7 @@ import { observeProfileEvent, rememberProfile, useProfile } from "../lib/profile
 import { coolName } from "../lib/coolName";
 import { relativeTime, toNpub, truncPubkey } from "../lib/format";
 import { useT } from "../lib/i18n";
+import { useTabActive } from "../lib/tabActivity";
 import {
   BUILTIN_CHAT_CHANNELS,
   MAX_CHAT_MESSAGE_LENGTH,
@@ -260,6 +261,7 @@ export default function PublicChatWidget({
   const t = useT();
   const location = useLocation();
   const ui = usePublicChatUiState();
+  const tabActive = useTabActive();
   const sg = useSocialGraph();
   void sg.version;
 
@@ -450,9 +452,19 @@ export default function PublicChatWidget({
     [channels],
   );
 
-  // Live NIP-28 relay connection (strictly configured relays -> Tor .onion safe)
+  // Live NIP-28 relay connection (strictly configured relays -> Tor .onion safe;
+  // disconnects cleanly when tab is hidden or idle so background tabs use zero data)
   useEffect(() => {
     if (typeof window === "undefined" || typeof WebSocket === "undefined") {
+      return;
+    }
+    if (!tabActive) {
+      subRef.current?.close();
+      subRef.current = null;
+      poolRef.current?.close();
+      poolRef.current = null;
+      setConnState("offline");
+      setOnlineRelayCount(0);
       return;
     }
 
@@ -560,7 +572,7 @@ export default function PublicChatWidget({
       poolRef.current?.close();
       poolRef.current = null;
     };
-  }, [subscribedIdsKey, ingestEvent, relaysOverride]);
+  }, [subscribedIdsKey, ingestEvent, relaysOverride, tabActive]);
 
   // Visible messages per channel (chronological, WoT/mute filtered)
   const visibleByChannel = useMemo(() => {

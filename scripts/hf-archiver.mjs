@@ -44,6 +44,9 @@ const {
   detectFormats,
   parseModelEvent,
 } = await import(pathToFileURL(path.join(CORE_DIR, "nip35.js")).href);
+const { createSwarmHealthEvent } = await import(
+  pathToFileURL(path.join(CORE_DIR, "health.js")).href
+);
 const {
   OAP_LOCATION_EVENT_KIND,
   OAP_MANIFEST_EVENT_KIND,
@@ -2192,6 +2195,31 @@ async function processMagnetJob(job, sk) {
   const signed = createModelEvent(input, sk);
   const signedBytes = Buffer.byteLength(JSON.stringify(signed), "utf8");
   const acceptedBy = await publishSignedEventToRelays(signed, signedBytes);
+
+  if (resolved.swarmStats && (resolved.swarmStats.seeders > 0 || resolved.swarmStats.leechers > 0)) {
+    try {
+      const healthEvent = createSwarmHealthEvent(
+        {
+          infoHashHex: infoHashV1,
+          ...(infoHashV2 ? { infoHashV2Hex: infoHashV2 } : {}),
+          modelId,
+          seeders: resolved.swarmStats.seeders,
+          leechers: resolved.swarmStats.leechers,
+          completed: 0,
+          trackers: resolved.swarmStats.tracker
+            ? [resolved.swarmStats.tracker]
+            : mergedTrackers.slice(0, 4),
+        },
+        sk,
+      );
+      await publishSignedEventToRelays(
+        healthEvent,
+        Buffer.byteLength(JSON.stringify(healthEvent), "utf8"),
+      );
+    } catch (err) {
+      console.error(`[archiver:magnet] swarm health publish warn: ${err?.message || err}`);
+    }
+  }
 
   job.status = "completed";
   job.completedAt = Math.floor(Date.now() / 1000);

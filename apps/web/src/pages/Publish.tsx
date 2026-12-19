@@ -1,20 +1,23 @@
 /**
- * Publish — OpenWeights v2 Terminal Archive.
- * 4-step visual stepper (Files -> Metadata -> Torrent -> Sign & Publish) + sticky right-hand
- * live kind-2003 JSON preview. Preserves all browser WebCrypto SHA-256 hashing, BEP-3 metainfo
- * building, NIP-07 / localStorage key signing, and relay pool publishing.
+ * Publish — Simplified single-screen OpenWeights v2 publisher.
+ * Unified drop/paste box (local files / .torrent / magnet:?) -> auto-inferred metadata +
+ * 3 visible core fields + collapsed Advanced options drawer -> 1-click Sign & Publish.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type DragEvent } from "react";
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Copy,
   Download,
   FileUp,
   KeyRound,
+  Magnet,
   ShieldCheck,
   Upload,
+  X,
 } from "lucide-react";
 import {
   buildModelTags,
@@ -37,6 +40,7 @@ import {
 } from "@nostrface/core";
 import type { Event } from "nostr-tools";
 import { loadRelays } from "../lib/store";
+import { isTabActive } from "../lib/tabActivity";
 import { Link } from "react-router-dom";
 import {
   Badge,
@@ -59,24 +63,107 @@ interface HashedFile {
 
 const PIECE_LENGTH = 1 << 18; // 256 KiB
 const QUANT_PRESETS = ["Q4_K_M", "Q5_K_M", "Q8_0", "FP16", "BF16"];
+const DATASET_EXT_RE = /\.(?:parquet|arrow|jsonl|ndjson|csv|tsv)(?:\.(?:gz|zst|bz2|xz))?$/i;
+
+function inferMetadataFromInput(rawName: string, fileNames: string[], infoHashHex?: string) {
+  const hay = `${rawName} ${fileNames.join(" ")}`;
+  const stripped = rawName
+    .trim()
+    .replace(/\.(?:gguf|safetensors|torrent|bin|onnx|parquet)$/i, "");
+
+  // Infer type (dataset vs model)
+  const datasetHits = fileNames.filter((n) => DATASET_EXT_RE.test(n)).length;
+  const type: ModelType =
+    fileNames.length > 0 && datasetHits > fileNames.length / 2 ? "dataset" : "model";
+
+  // Infer valid org/name modelId
+  let suggestedId = "";
+  if (stripped.includes("/")) {
+    const [o, r] = stripped.split("/", 2);
+    const cleanO = o.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+    const cleanR = r.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+    if (cleanO && cleanR) suggestedId = `${cleanO}/${cleanR}`;
+  } else if (stripped.includes("--")) {
+    const [o, r] = stripped.split("--", 2);
+    const cleanO = o.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+    const cleanR = r.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+    if (cleanO && cleanR) suggestedId = `${cleanO}/${cleanR}`;
+  }
+  if (!suggestedId && stripped) {
+    const slug = stripped
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 64)
+      .replace(/-+$/, "");
+    if (slug) {
+      suggestedId = infoHashHex
+        ? `community/${slug}-${infoHashHex.slice(0, 8).toLowerCase()}`
+        : `community/${slug}`;
+    }
+  }
+
+  // Infer quantization
+  let quantization = "";
+  const qMatch =
+    hay.match(/\b(NVFP4|MXFP4|FP4|FP8|BF16|FP16|INT4|INT8|W4A16|W8A8|AWQ|GPTQ|EXL2)\b/i) ||
+    hay.match(/\b(I?Q[1-8]_[0-9A-Z_]+)\b/i);
+  if (qMatch) quantization = qMatch[1].toUpperCase();
+
+  // Infer parameter count
+  let params = "";
+  const pMatch = hay.match(/(?:^|[-_.\s/])(\d+(?:\.\d+)?[BM])(?=$|[-_.\s/])/i);
+  if (pMatch) params = pMatch[1].toUpperCase();
+
+  // Infer architecture
+  let architecture = "";
+  const archPatterns: [RegExp, string][] = [
+    [/\bdeepseek/i, "deepseek"],
+    [/\bqwen/i, "qwen"],
+    [/\bllama|nemotron|nemochonk/i, "llama"],
+    [/\bmistral|mixtral/i, "mistral"],
+    [/\bgemma/i, "gemma"],
+    [/\bphi[-_ ]?[1-4]/i, "phi"],
+    [/\bflux/i, "flux"],
+    [/\bwhisper/i, "whisper"],
+  ];
+  for (const [re, name] of archPatterns) {
+    if (re.test(hay)) {
+      architecture = name;
+      break;
+    }
+  }
+
+  return {
+    type,
+    title: stripped || rawName.trim(),
+    modelId: suggestedId,
+    quantization,
+    params,
+    architecture,
+  };
+}
 
 export default function Publish() {
   const t = useT();
   usePageTitle(t("account.publish.title"));
-  const [sourceMode, setSourceMode] = useState<"files" | "magnet">("files");
+
+  const [sourceKind, setSourceKind] = useState<"none" | "files" | "torrent" | "magnet">("none");
   const [magnetText, setMagnetText] = useState("");
   const [importedSize, setImportedSize] = useState<number>(0);
   const [files, setFiles] = useState<File[]>([]);
   const [hashed, setHashed] = useState<HashedFile[]>([]);
   const [hashing, setHashing] = useState(false);
+  const [computing, setComputing] = useState(false);
   const [hashError, setHashError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
 
   const [itemType, setItemType] = useState<ModelType>("model");
   const [title, setTitle] = useState("");
   const [modelId, setModelId] = useState("");
   const [license, setLicense] = useState("Apache-2.0");
-  const [architecture, setArchitecture] = useState("llama");
-  const [quantization, setQuantization] = useState("Q4_K_M");
+  const [architecture, setArchitecture] = useState("");
+  const [quantization, setQuantization] = useState("");
   const [params, setParams] = useState("");
   const [webSeedsText, setWebSeedsText] = useState("");
   const [ipfsCidsText, setIpfsCidsText] = useState("");
@@ -84,6 +171,8 @@ export default function Publish() {
   const [trackersText, setTrackersText] = useState(DEFAULT_TRACKERS.join("\n"));
   const [revision, setRevision] = useState("");
   const [upstream, setUpstream] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
 
   const [metainfo, setMetainfo] = useState<{
     infoHashHex: string;
@@ -91,12 +180,12 @@ export default function Publish() {
     magnet: string;
     torrentBytes?: Uint8Array;
   } | null>(null);
-  const [computing, setComputing] = useState(false);
 
   const [nip07, setNip07] = useState(() => isNip07Available());
   const [signedEvent, setSignedEvent] = useState<Event | null>(null);
   const [publishLog, setPublishLog] = useState<string[]>([]);
   const [publishing, setPublishing] = useState(false);
+  const [publishAccepted, setPublishAccepted] = useState(false);
   const [publishError, setPublishError] = useState<string | null>(null);
   const [copiedJson, setCopiedJson] = useState(false);
 
@@ -131,21 +220,28 @@ export default function Publish() {
     return sum > 0 ? sum : importedSize;
   }, [hashed, importedSize]);
 
-  const switchSourceMode = (mode: "files" | "magnet") => {
-    setSourceMode(mode);
+  const applyInferred = (rawName: string, fileNames: string[], infoHashHex?: string) => {
+    const inf = inferMetadataFromInput(rawName, fileNames, infoHashHex);
+    setItemType(inf.type);
+    if (inf.title && !title) setTitle(inf.title);
+    if (inf.modelId && !modelId) setModelId(inf.modelId);
+    if (inf.quantization && !quantization) setQuantization(inf.quantization);
+    if (inf.params && !params) setParams(inf.params);
+    if (inf.architecture && !architecture) setArchitecture(inf.architecture);
+  };
+
+  const resetSource = () => {
+    setSourceKind("none");
+    setMagnetText("");
+    setFiles([]);
+    setHashed([]);
+    setImportedSize(0);
+    setMetainfo(null);
     setHashError(null);
     setSignedEvent(null);
     setPublishLog([]);
-    if (mode === "files") {
-      setMagnetText("");
-      setImportedSize(0);
-      setMetainfo(null);
-      setHashed([]);
-    } else {
-      setFiles([]);
-      setHashed([]);
-      setMetainfo(null);
-    }
+    setPublishAccepted(false);
+    setPublishError(null);
   };
 
   const onMagnetChange = (raw: string) => {
@@ -153,20 +249,27 @@ export default function Publish() {
     setHashError(null);
     setSignedEvent(null);
     setPublishLog([]);
+    setPublishAccepted(false);
     const clean = raw.replace(/[\r\n]+/g, "").trim();
     if (!clean) {
-      setMetainfo(null);
-      setImportedSize(0);
+      if (sourceKind === "magnet") {
+        setSourceKind("none");
+        setMetainfo(null);
+        setImportedSize(0);
+      }
       return;
     }
     try {
       const parsed = parseMagnet(clean);
       const infoHashHex = parsed.infoHashHex ?? parsed.infoHashV2Hex ?? "";
       const mergedTrackers = [...new Set([...parsed.trackers, ...DEFAULT_TRACKERS])];
+      setSourceKind("magnet");
+      setFiles([]);
+      setHashed([]);
       setTrackersText(mergedTrackers.join("\n"));
       if (parsed.webSeeds.length > 0) setWebSeedsText(parsed.webSeeds.join("\n"));
-      if (parsed.name && !title) setTitle(parsed.name);
       setImportedSize(parsed.length ?? 0);
+      applyInferred(parsed.name || infoHashHex.slice(0, 12), [], infoHashHex);
       const rebuilt = createMagnet({
         infoHashHex: parsed.infoHashHex,
         infoHashV2Hex: parsed.infoHashV2Hex,
@@ -186,12 +289,11 @@ export default function Publish() {
     }
   };
 
-  const onTorrentFile = async (list: FileList | null) => {
-    const file = list?.[0];
-    if (!file) return;
+  const handleTorrentFile = async (file: File) => {
     setHashError(null);
     setSignedEvent(null);
     setPublishLog([]);
+    setPublishAccepted(false);
     try {
       const rawBytes = new Uint8Array(await file.arrayBuffer());
       const parsed = parseTorrentMetainfo(rawBytes);
@@ -204,11 +306,17 @@ export default function Publish() {
         infoHashV2Hex = bytesToHex(new Uint8Array(sha256Buf));
       }
       const mergedTrackers = [...new Set([...parsed.trackers, ...DEFAULT_TRACKERS])];
+      setSourceKind("torrent");
+      setFiles([]);
       setTrackersText(mergedTrackers.join("\n"));
       if (parsed.webSeeds.length > 0) setWebSeedsText(parsed.webSeeds.join("\n"));
-      if (parsed.name && !title) setTitle(parsed.name);
       setHashed(parsed.files.map((f) => ({ name: f.name, size: f.size, piecesRoot: f.piecesRoot })));
       setImportedSize(parsed.totalSize);
+      applyInferred(
+        parsed.name || file.name,
+        parsed.files.map((f) => f.name),
+        infoHashHex,
+      );
       const magnet = createMagnet({
         infoHashHex,
         infoHashV2Hex,
@@ -230,9 +338,15 @@ export default function Publish() {
     }
   };
 
-  const onFiles = async (list: FileList | null) => {
+  const onAnyFiles = async (list: FileList | null) => {
     if (!list || list.length === 0) return;
     const arr = Array.from(list);
+    if (arr.length === 1 && arr[0].name.toLowerCase().endsWith(".torrent")) {
+      await handleTorrentFile(arr[0]);
+      return;
+    }
+    setSourceKind("files");
+    setMagnetText("");
     setFiles(arr);
     setHashed([]);
     setImportedSize(0);
@@ -240,6 +354,7 @@ export default function Publish() {
     setMetainfo(null);
     setSignedEvent(null);
     setPublishLog([]);
+    setPublishAccepted(false);
     setHashing(true);
     try {
       const out: HashedFile[] = [];
@@ -248,34 +363,35 @@ export default function Publish() {
         out.push({ name: f.name, size: f.size, sha256 });
         setHashed([...out]);
       }
-      if (!title) setTitle(arr[0].name.replace(/\.[^.]+$/, ""));
-    } catch (err) {
-      setHashError(err instanceof Error ? err.message : String(err));
-    } finally {
       setHashing(false);
-    }
-  };
 
-  const computeTorrent = async () => {
-    if (files.length === 0) return;
-    setComputing(true);
-    setMetainfo(null);
-    try {
+      // Auto-infer metadata & immediately build BEP-3 metainfo (no manual Step 3 click needed)
+      const inf = inferMetadataFromInput(arr[0].name, arr.map((f) => f.name));
+      setItemType(inf.type);
+      const nextTitle = title || inf.title;
+      const nextId = modelId || inf.modelId;
+      if (!title && inf.title) setTitle(inf.title);
+      if (!modelId && inf.modelId) setModelId(inf.modelId);
+      if (!quantization && inf.quantization) setQuantization(inf.quantization);
+      if (!params && inf.params) setParams(inf.params);
+      if (!architecture && inf.architecture) setArchitecture(inf.architecture);
+
+      setComputing(true);
       const built = await buildTorrentAsync({
-        name: modelId || title || files[0].name,
-        files: files.map((f) => ({ path: f.name, length: f.size })),
+        name: nextId || nextTitle || arr[0].name,
+        files: arr.map((f) => ({ path: f.name, length: f.size })),
         pieceLength: PIECE_LENGTH,
         urlList: webSeeds.length > 0 ? webSeeds : undefined,
-        comment: `NostrFace publish: ${modelId || title}`,
+        comment: `NostrFace publish: ${nextId || nextTitle}`,
       });
       let magnet = built.magnet;
       try {
         magnet = createMagnet({
           infoHashHex: built.infoHashHex,
-          name: modelId || title || files[0].name,
+          name: nextId || nextTitle || arr[0].name,
           trackers: trackers.length > 0 ? trackers : undefined,
           webSeeds: webSeeds.length > 0 ? webSeeds : undefined,
-          length: files.reduce((n, f) => n + f.size, 0),
+          length: arr.reduce((n, f) => n + f.size, 0),
         });
       } catch {
         /* keep fallback magnet */
@@ -288,7 +404,16 @@ export default function Publish() {
     } catch (err) {
       setHashError(err instanceof Error ? err.message : String(err));
     } finally {
+      setHashing(false);
       setComputing(false);
+    }
+  };
+
+  const onDrop = (e: DragEvent<HTMLLabelElement>) => {
+    e.preventDefault();
+    setDragging(false);
+    if (e.dataTransfer.files?.length) {
+      void onAnyFiles(e.dataTransfer.files);
     }
   };
 
@@ -339,7 +464,6 @@ export default function Publish() {
     ],
   );
 
-  // Live preview of the exact kind-2003 event (or the real signed event once published)
   const previewJson = useMemo(() => {
     if (signedEvent) return JSON.stringify(signedEvent, null, 2);
     try {
@@ -349,7 +473,7 @@ export default function Publish() {
         created_at: Math.floor(Date.now() / 1000),
         tags,
         content: description,
-        id: metainfo ? "<pending_sha256>" : "<compute_metainfo_first>",
+        id: metainfo ? "<pending_sha256>" : "<select_source_first>",
         sig: nip07 ? "<pending_nip07_signature>" : "<pending_local_nsec_signature>",
       };
       return JSON.stringify(preview, null, 2);
@@ -359,20 +483,15 @@ export default function Publish() {
   }, [signedEvent, publishInput, description, metainfo, nip07]);
 
   const idValid = /^[0-9a-z/_-]+\/[0-9a-z._-]+$/i.test(modelId.trim());
-  const canPublish =
-    metainfo !== null && idValid && (sourceMode === "magnet" || hashed.length > 0);
-
-  const step1Done = sourceMode === "magnet" ? metainfo !== null : hashed.length > 0 && !hashing;
-  const step2Done = idValid && Boolean(title.trim());
-  const step3Done = metainfo !== null;
-  const step4Done = signedEvent !== null;
-  const activeStep = !step1Done ? 1 : !step2Done ? 2 : !step3Done ? 3 : 4;
+  const busy = hashing || computing;
+  const canPublish = metainfo !== null && idValid && !busy;
 
   const signAndPublish = async () => {
     if (!canPublish) return;
     setPublishing(true);
     setPublishError(null);
     setPublishLog([]);
+    setPublishAccepted(false);
     try {
       const tags = buildModelTags({
         ...publishInput,
@@ -388,10 +507,7 @@ export default function Publish() {
       } else {
         const { secretKey } = loadOrCreateLocalKey();
         signed = finalizeWithLocalKey(template, secretKey);
-        setPublishLog((l) => [
-          ...l,
-          t("account.publish.log.signedLocal"),
-        ]);
+        setPublishLog((l) => [...l, t("account.publish.log.signedLocal")]);
       }
       setSignedEvent(signed);
 
@@ -419,6 +535,7 @@ export default function Publish() {
       const result = await pool.publish(signed);
       pool.close();
       if (result.accepted) {
+        setPublishAccepted(true);
         setPublishLog((l) => [
           ...l,
           t("account.publish.log.accepted", { list: result.acceptedBy.join(", ") }),
@@ -438,10 +555,11 @@ export default function Publish() {
 
   useEffect(() => {
     if (nip07) return;
-    const t = setInterval(() => {
+    const timer = setInterval(() => {
+      if (!isTabActive()) return;
       if (isNip07Available()) setNip07(true);
     }, 2000);
-    return () => clearInterval(t);
+    return () => clearInterval(timer);
   }, [nip07]);
 
   const downloadTorrent = () => {
@@ -467,12 +585,16 @@ export default function Publish() {
     }
   };
 
-  const steps = [
-    { num: 1, title: t("account.publish.step.files"), done: step1Done },
-    { num: 2, title: t("account.publish.step.metadata"), done: step2Done },
-    { num: 3, title: t("account.publish.step.torrent"), done: step3Done },
-    { num: 4, title: t("account.publish.step.sign"), done: step4Done },
-  ];
+  const advancedSummary = [
+    itemType === "model" && architecture ? architecture : null,
+    itemType === "model" && quantization ? quantization : null,
+    itemType === "model" && params ? params : null,
+    trackers.length > 0 ? `${trackers.length} trackers` : "DHT-only",
+    webSeeds.length > 0 ? `${webSeeds.length} WebSeeds` : null,
+    ipfsCids.length > 0 ? `${ipfsCids.length} IPFS` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <main className="mx-auto max-w-[1440px] px-4 sm:px-6 py-6 space-y-5">
@@ -494,144 +616,119 @@ export default function Publish() {
         </div>
       </div>
 
-      {/* CLI shortcut for local Hugging Face caches */}
-      <Panel className="p-3.5 sm:px-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-panel-subtle">
-        <div className="space-y-0.5 min-w-0">
-          <div className="font-mono text-[10px] font-semibold uppercase tracking-widest text-primary">
-            {t("account.publish.cliKicker")}
-          </div>
-          <p className="font-mono text-xs text-ink-dim">
-            {t("account.publish.cliBefore")} <code className="text-ink">~/.cache/huggingface/hub</code>{" "}
-            {t("account.publish.cliMid")} <code className="text-ink">nf cross-seed --auto</code>
-            {t("account.publish.cliAfter")}{" "}
-            <Link to="/cli" className="text-primary hover:underline">
-              {t("account.publish.cliDocs")}
-            </Link>
-          </p>
-        </div>
-        <div className="shrink-0 lg:w-[430px]">
+      {/* Slim CLI shortcut */}
+      <Panel className="p-3 sm:px-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-panel-subtle">
+        <p className="font-mono text-xs text-ink-dim min-w-0">
+          {t("account.publish.cliBefore")} <code className="text-ink">~/.cache/huggingface/hub</code>{" "}
+          {t("account.publish.cliMid")} <code className="text-ink">nf cross-seed --auto</code>
+          {t("account.publish.cliAfter")}{" "}
+          <Link to="/cli" className="text-primary hover:underline">
+            {t("account.publish.cliDocs")}
+          </Link>
+        </p>
+        <div className="shrink-0 lg:w-[410px]">
           <CopyCommand command="nf seed-hf-cache --publish --nsec $NF_NSEC" compact />
         </div>
       </Panel>
 
-      {/* 4-Step Progress Bar */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-        {steps.map((st) => {
-          const isCurrent = activeStep === st.num;
-          return (
-            <div
-              key={st.num}
-              className={`rounded border px-3.5 py-2.5 flex items-center gap-3 font-mono ${
-                isCurrent
+      {/* Main single-screen publish card + sticky preview */}
+      <div className="grid grid-cols-1 xl:grid-cols-[1fr_420px] gap-5 items-start">
+        <Panel className="p-5 sm:p-6 space-y-5 min-w-0">
+          {/* 1. Unified Drop / Paste Zone */}
+          <div className="space-y-3">
+            <label
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={onDrop}
+              className={`flex flex-col items-center justify-center gap-1.5 rounded border border-dashed px-4 py-6 text-center transition-colors cursor-pointer ${
+                dragging
                   ? "border-primary bg-primary-tint"
-                  : st.done
-                    ? "border-ok/40 bg-panel"
-                    : "border-edge bg-panel"
+                  : "border-edge-strong bg-panel-subtle hover:border-primary"
               }`}
             >
-              <span
-                className={`w-6 h-6 rounded flex items-center justify-center text-xs font-bold shrink-0 ${
-                  st.done
-                    ? "bg-ok-tint text-ok border border-ok/50"
-                    : isCurrent
-                      ? "bg-primary text-on-primary"
-                      : "bg-panel-subtle text-ink-faint border border-edge-strong"
-                }`}
-              >
-                {st.done ? <Check className="w-3.5 h-3.5" aria-hidden="true" /> : st.num}
+              <FileUp className="w-5 h-5 text-primary" aria-hidden="true" />
+              <span className="font-mono text-xs font-semibold text-ink">
+                {t("account.publish.dropOrPaste")}
               </span>
-              <div className="min-w-0">
-                <div className="text-[10px] uppercase tracking-widest text-ink-faint">
-                  {isCurrent
-                    ? t("account.publish.stepActive", { num: st.num })
-                    : t("account.publish.stepIdle", { num: st.num })}
-                </div>
-                <div className="text-xs font-semibold text-ink truncate">{st.title}</div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+              <span className="font-mono text-[10px] text-ink-faint max-w-lg">
+                {t("account.publish.dropHint")}
+              </span>
+              <input
+                type="file"
+                multiple
+                onChange={(e) => void onAnyFiles(e.target.files)}
+                className="sr-only"
+              />
+            </label>
 
-      {/* 2-Column Wizard + Live Event Preview */}
-      <div className="grid grid-cols-1 xl:grid-cols-[1fr_440px] gap-5 items-start">
-        <div className="space-y-4 min-w-0">
-          {/* 01. Source Files or Existing Magnet / .torrent */}
-          <Panel className="p-5 space-y-3.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h2 className="font-mono text-xs font-semibold uppercase tracking-widest text-ink flex items-center gap-2">
-                <span className="w-1.5 h-1.5 bg-primary rounded-[1px]" aria-hidden="true" />
-                {t("account.publish.filesTitle")}
-              </h2>
-              <Segmented<"files" | "magnet">
-                ariaLabel={t("account.publish.sourceAria")}
-                value={sourceMode}
-                onChange={switchSourceMode}
-                options={[
-                  { value: "files", label: t("account.publish.sourceFiles") },
-                  { value: "magnet", label: t("account.publish.sourceMagnet") },
-                ]}
+            <div className="relative">
+              <Magnet
+                className="w-3.5 h-3.5 text-ink-faint absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={magnetText}
+                onChange={(e) => onMagnetChange(e.target.value)}
+                placeholder={t("account.publish.magnetPlaceholder")}
+                aria-label={t("account.publish.magnetLabel")}
+                className={`${inputClass} pl-8 font-mono text-xs`}
               />
             </div>
-
-            {sourceMode === "files" ? (
-              <label className="flex flex-col items-center justify-center gap-2 rounded border border-dashed border-edge-strong bg-panel-subtle px-4 py-6 text-center hover:border-primary transition-colors cursor-pointer">
-                <FileUp className="w-5 h-5 text-primary" aria-hidden="true" />
-                <span className="font-mono text-xs text-ink">
-                  {t("account.publish.selectFiles")}
-                </span>
-                <span className="font-mono text-[10px] text-ink-faint">
-                  {t("account.publish.selectHintBefore")} <code className="text-ink-dim">nf publish</code>{" "}
-                  {t("account.publish.selectHintAfter")}
-                </span>
-                <input
-                  type="file"
-                  multiple
-                  onChange={(e) => onFiles(e.target.files)}
-                  className="sr-only"
-                />
-              </label>
-            ) : (
-              <div className="space-y-3">
-                <label className="block space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-                  {t("account.publish.magnetLabel")}
-                  <textarea
-                    className={`${inputClass} font-mono text-[11px]`}
-                    rows={3}
-                    value={magnetText}
-                    onChange={(e) => onMagnetChange(e.target.value)}
-                    placeholder={t("account.publish.magnetPlaceholder")}
-                  />
-                </label>
-                <label className="flex items-center justify-center gap-2 rounded border border-dashed border-edge-strong bg-panel-subtle px-4 py-3 text-center hover:border-primary transition-colors cursor-pointer">
-                  <FileUp className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
-                  <span className="font-mono text-[11px] text-ink-dim">
-                    {t("account.publish.torrentUpload")}
-                  </span>
-                  <input
-                    type="file"
-                    accept=".torrent,application/x-bittorrent"
-                    onChange={(e) => void onTorrentFile(e.target.files)}
-                    className="sr-only"
-                  />
-                </label>
-                {metainfo && (
-                  <div className="rounded border border-ok/40 bg-ok-tint px-3 py-2 font-mono text-[11px] text-ok">
-                    {t("account.publish.magnetPreserved")} · btih:{metainfo.infoHashHex.slice(0, 12)}
-                  </div>
-                )}
-              </div>
-            )}
 
             {hashing && (
               <p className="font-mono text-xs text-primary">
                 {t("account.publish.hashing", { done: hashed.length, total: files.length })}
               </p>
             )}
+            {computing && (
+              <p className="font-mono text-xs text-primary">{t("account.publish.computing")}</p>
+            )}
             {hashError && <p className="font-mono text-xs text-danger">{hashError}</p>}
 
-            {hashed.length > 0 && (
-              <div tabIndex={0} role="region" aria-label={t("account.publish.hashedAria")} className="table-wrapper rounded border border-edge">
+            {metainfo && !busy && (
+              <div className="rounded border border-ok/40 bg-ok-tint/60 px-3 py-2 flex items-center justify-between gap-2 flex-wrap font-mono text-[11px]">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap text-ok">
+                  <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="font-semibold">btih:{metainfo.infoHashHex.slice(0, 14)}…</span>
+                  {totalSize > 0 && <span className="text-ink-dim">· {humanSize(totalSize)}</span>}
+                  {hashed.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setFilesOpen((v) => !v)}
+                      className="text-ink-dim hover:text-primary underline cursor-pointer"
+                    >
+                      · {tCount("account.publish.filesHashed", hashed.length, { size: humanSize(totalSize) }).split(" · ")[0]}
+                    </button>
+                  )}
+                  {(sourceKind === "magnet" || sourceKind === "torrent") && (
+                    <Badge tone="verified">{t("account.publish.magnetPreserved")}</Badge>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {metainfo.torrentBytes && (
+                    <Button variant="ghost" size="sm" onClick={downloadTorrent}>
+                      <Download className="w-3 h-3" aria-hidden="true" />
+                      {t("account.publish.downloadTorrent")}
+                    </Button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={resetSource}
+                    className="p-1 text-ink-faint hover:text-ink cursor-pointer"
+                    aria-label={t("account.action.reset")}
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {filesOpen && hashed.length > 0 && (
+              <div tabIndex={0} role="region" aria-label={t("account.publish.hashedAria")} className="table-wrapper rounded border border-edge max-h-48 overflow-y-auto">
                 <table className="w-full text-left border-collapse font-mono text-[11px]">
                   <thead>
                     <tr className="border-b border-edge bg-panel-subtle text-[10px] uppercase tracking-widest text-ink-faint">
@@ -656,15 +753,19 @@ export default function Publish() {
                 </table>
               </div>
             )}
-          </Panel>
+          </div>
 
-          {/* 02. Artifact Metadata */}
-          <Panel className="p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h2 className="font-mono text-xs font-semibold uppercase tracking-widest text-ink flex items-center gap-2">
-                <span className="w-1.5 h-1.5 bg-primary rounded-[1px]" aria-hidden="true" />
-                {t("account.publish.metaTitle")}
-              </h2>
+          {/* 2. Three Core Fields (ID + Type, License, Notes) */}
+          <div className="space-y-3.5 pt-1 border-t border-edge">
+            <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3 items-end">
+              <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                {itemType === "dataset" ? t("account.publish.datasetId") : t("account.publish.modelId")}
+                <MonoInput
+                  value={modelId}
+                  onChange={(e) => setModelId(e.target.value)}
+                  placeholder="org/model-name"
+                />
+              </label>
               <Segmented<ModelType>
                 ariaLabel={t("account.publish.typeAria")}
                 value={itemType}
@@ -676,27 +777,7 @@ export default function Publish() {
               />
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-                {itemType === "dataset" ? t("account.publish.datasetId") : t("account.publish.modelId")}
-                <MonoInput
-                  value={modelId}
-                  onChange={(e) => setModelId(e.target.value)}
-                  placeholder="meta-llama/Llama-3.1-8B-Instruct"
-                />
-              </label>
-              <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-                {t("account.publish.displayTitle")}
-                <input
-                  className={inputClass}
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Llama 3.1 8B Instruct (GGUF)"
-                />
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-3">
               <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
                 {t("account.publish.license")}
                 <select
@@ -713,197 +794,178 @@ export default function Publish() {
                   )}
                 </select>
               </label>
-              {itemType === "model" && (
-                <>
-                  <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-                    {t("account.publish.architecture")}
-                    <MonoInput
-                      value={architecture}
-                      onChange={(e) => setArchitecture(e.target.value)}
-                      placeholder="llama"
-                    />
-                  </label>
-                  <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-                    {t("account.publish.parameters")}
-                    <MonoInput
-                      value={params}
-                      onChange={(e) => setParams(e.target.value)}
-                      placeholder="8B"
-                    />
-                  </label>
-                </>
-              )}
-            </div>
-
-            {itemType === "model" && (
-              <div className="space-y-1.5">
-                <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-                  {t("account.publish.quantization")}
-                </div>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {QUANT_PRESETS.map((q) => (
-                    <button
-                      key={q}
-                      type="button"
-                      onClick={() => setQuantization(q)}
-                      className={`rounded border px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
-                        quantization === q
-                          ? "border-primary bg-primary-tint text-primary"
-                          : "border-edge-strong bg-panel-subtle text-ink-dim hover:text-ink"
-                      }`}
-                    >
-                      {q}
-                    </button>
-                  ))}
-                  <MonoInput
-                    value={quantization}
-                    onChange={(e) => setQuantization(e.target.value)}
-                    placeholder={t("account.publish.quantPlaceholder")}
-                    className="w-28 py-1 text-[11px]"
-                    aria-label={t("account.publish.quantAria")}
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-                {t("account.publish.revision")}
-                <MonoInput
-                  value={revision}
-                  onChange={(e) => setRevision(e.target.value)}
-                  placeholder="5206a32…"
-                />
-              </label>
-              <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-                {t("account.publish.upstream")}
-                <MonoInput
-                  value={upstream}
-                  onChange={(e) => setUpstream(e.target.value)}
-                  placeholder="https://huggingface.co/org/name"
+                {t("account.publish.description")}
+                <input
+                  type="text"
+                  className={inputClass}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder={t("account.publish.descriptionPlaceholder")}
                 />
               </label>
             </div>
+          </div>
 
-            <label className="block space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-              {t("account.publish.description")}
-              <textarea
-                className={inputClass}
-                rows={2}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder={t("account.publish.descriptionPlaceholder")}
-              />
-            </label>
-          </Panel>
-
-          {/* 03. Torrent & Swarm Config */}
-          <Panel className="p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-mono text-xs font-semibold uppercase tracking-widest text-ink flex items-center gap-2">
-                <span className="w-1.5 h-1.5 bg-primary rounded-[1px]" aria-hidden="true" />
-                {t("account.publish.torrentTitle")}
-              </h2>
-              <span className="font-mono text-[10px] text-ink-faint">{t("account.publish.bep3")}</span>
-            </div>
-
-            <label className="block space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-              {t("account.publish.trackers")}
-              <textarea
-                className={`${inputClass} font-mono text-[11px]`}
-                rows={4}
-                value={trackersText}
-                onChange={(e) => setTrackersText(e.target.value)}
-              />
-            </label>
-
-            <div className="rounded border border-warn/40 bg-warn-tint px-3.5 py-2.5 flex items-start gap-2.5 font-mono text-[11px] text-warn">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>
-                {t("account.publish.trackerWarn")}
+          {/* 3. Collapsible Advanced Options Drawer */}
+          <div className="rounded border border-edge bg-panel-subtle/60">
+            <button
+              type="button"
+              onClick={() => setAdvancedOpen((v) => !v)}
+              aria-expanded={advancedOpen}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left font-mono text-xs cursor-pointer hover:text-primary transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                {advancedOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-ink-faint" aria-hidden="true" />
+                )}
+                {t("account.publish.advanced")}
               </span>
-            </div>
+              <span className="text-[10px] text-ink-faint truncate">
+                {advancedSummary || t("account.publish.advancedHint")}
+              </span>
+            </button>
 
-            <label className="block space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-              {t("account.publish.webSeeds")}
-              <textarea
-                className={`${inputClass} font-mono text-[11px]`}
-                rows={2}
-                value={webSeedsText}
-                onChange={(e) => setWebSeedsText(e.target.value)}
-                placeholder="https://mirror.example.com/weights/"
-              />
-            </label>
-
-            <label className="block space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-              {t("account.publish.ipfs")}
-              <textarea
-                className={`${inputClass} font-mono text-[11px]`}
-                rows={2}
-                value={ipfsCidsText}
-                onChange={(e) => setIpfsCidsText(e.target.value)}
-                placeholder={t("account.publish.ipfsPlaceholder")}
-              />
-            </label>
-
-            <div className="flex items-center gap-2 flex-wrap">
-              {sourceMode === "files" ? (
-                <Button
-                  variant="secondary"
-                  disabled={files.length === 0 || computing}
-                  onClick={computeTorrent}
-                >
-                  {computing ? t("account.publish.computing") : t("account.publish.compute")}
-                </Button>
-              ) : (
-                metainfo && (
-                  <Badge tone="verified">{t("account.publish.magnetPreserved")}</Badge>
-                )
-              )}
-              {metainfo?.torrentBytes && (
-                <Button variant="ghost" onClick={downloadTorrent}>
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  {t("account.publish.downloadTorrent")}
-                </Button>
-              )}
-            </div>
-
-            {metainfo && (
-              <div className="space-y-2 pt-1">
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-[10px] uppercase text-ink-faint w-20 shrink-0">
-                    {t("account.publish.btih")}
-                  </span>
-                  <MonoInput readOnly value={metainfo.infoHashHex} className="text-[11px]" />
+            {advancedOpen && (
+              <div className="px-3.5 pb-4 pt-2 border-t border-edge space-y-3.5">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                    {t("account.publish.displayTitle")}
+                    <input
+                      className={inputClass}
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="Llama 3.1 8B Instruct (GGUF)"
+                    />
+                  </label>
+                  {itemType === "model" && (
+                    <>
+                      <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                        {t("account.publish.architecture")}
+                        <MonoInput
+                          value={architecture}
+                          onChange={(e) => setArchitecture(e.target.value)}
+                          placeholder="llama"
+                        />
+                      </label>
+                      <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                        {t("account.publish.parameters")}
+                        <MonoInput
+                          value={params}
+                          onChange={(e) => setParams(e.target.value)}
+                          placeholder="8B"
+                        />
+                      </label>
+                    </>
+                  )}
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-[10px] uppercase text-ink-faint w-20 shrink-0">
-                    {t("account.publish.magnet")}
-                  </span>
-                  <MonoInput readOnly value={metainfo.magnet} className="text-[11px]" />
+
+                {itemType === "model" && (
+                  <div className="space-y-1.5">
+                    <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                      {t("account.publish.quantization")}
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {QUANT_PRESETS.map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          onClick={() => setQuantization(q)}
+                          className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
+                            quantization === q
+                              ? "border-primary bg-primary-tint text-primary"
+                              : "border-edge-strong bg-panel text-ink-dim hover:text-ink"
+                          }`}
+                        >
+                          {q}
+                        </button>
+                      ))}
+                      <MonoInput
+                        value={quantization}
+                        onChange={(e) => setQuantization(e.target.value)}
+                        placeholder={t("account.publish.quantPlaceholder")}
+                        className="w-28 py-0.5 text-[11px]"
+                        aria-label={t("account.publish.quantAria")}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                    {t("account.publish.revision")}
+                    <MonoInput
+                      value={revision}
+                      onChange={(e) => setRevision(e.target.value)}
+                      placeholder="5206a32…"
+                    />
+                  </label>
+                  <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                    {t("account.publish.upstream")}
+                    <MonoInput
+                      value={upstream}
+                      onChange={(e) => setUpstream(e.target.value)}
+                      placeholder="https://huggingface.co/org/name"
+                    />
+                  </label>
+                </div>
+
+                <label className="block space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                  {t("account.publish.trackers")}
+                  <textarea
+                    className={`${inputClass} font-mono text-[11px]`}
+                    rows={3}
+                    value={trackersText}
+                    onChange={(e) => setTrackersText(e.target.value)}
+                  />
+                </label>
+
+                <div className="rounded border border-warn/40 bg-warn-tint px-3 py-2 flex items-start gap-2 font-mono text-[11px] text-warn">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{t("account.publish.trackerWarn")}</span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <label className="block space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                    {t("account.publish.webSeeds")}
+                    <textarea
+                      className={`${inputClass} font-mono text-[11px]`}
+                      rows={2}
+                      value={webSeedsText}
+                      onChange={(e) => setWebSeedsText(e.target.value)}
+                      placeholder="https://mirror.example.com/weights/"
+                    />
+                  </label>
+                  <label className="block space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                    {t("account.publish.ipfs")}
+                    <textarea
+                      className={`${inputClass} font-mono text-[11px]`}
+                      rows={2}
+                      value={ipfsCidsText}
+                      onChange={(e) => setIpfsCidsText(e.target.value)}
+                      placeholder={t("account.publish.ipfsPlaceholder")}
+                    />
+                  </label>
                 </div>
               </div>
             )}
-          </Panel>
+          </div>
 
-          {/* 04. Key & Signing */}
-          <Panel className="p-5 space-y-4">
+          {/* 4. Inline 1-Click Sign & Publish */}
+          <div className="space-y-3 pt-1 border-t border-edge">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h2 className="font-mono text-xs font-semibold uppercase tracking-widest text-ink flex items-center gap-2">
-                <span className="w-1.5 h-1.5 bg-primary rounded-[1px]" aria-hidden="true" />
-                {t("account.publish.signTitle")}
-              </h2>
               <Badge tone={nip07 ? "verified" : "unverified"}>
                 <KeyRound className="w-3 h-3" aria-hidden="true" />
                 {nip07 ? t("account.publish.nip07Active") : t("account.publish.localNsec")}
               </Badge>
+              {!nip07 && (
+                <span className="font-mono text-[10px] text-ink-faint">
+                  {t("account.publish.noNip07")}
+                </span>
+              )}
             </div>
-
-            {!nip07 && (
-              <div className="rounded border border-warn/40 bg-warn-tint px-3.5 py-2.5 font-mono text-[11px] text-warn">
-                {t("account.publish.noNip07")}
-              </div>
-            )}
 
             <Button
               variant="primary"
@@ -917,33 +979,35 @@ export default function Publish() {
                 : tCount("account.publish.relays", relays.length)}
             </Button>
 
-            {!canPublish && (
+            {!canPublish && !busy && (
               <p className="font-mono text-[11px] text-ink-faint">
-                {sourceMode === "magnet" && !metainfo
-                  ? t("account.publish.needMagnet")
-                  : sourceMode === "files" && files.length === 0
-                    ? t("account.publish.needFiles")
-                    : !idValid
-                      ? t("account.publish.needId")
-                      : t("account.publish.needMeta")}
+                {!metainfo ? t("account.publish.needMagnet") : t("account.publish.needId")}
               </p>
             )}
 
-            {publishError && (
-              <p className="font-mono text-xs text-danger">{publishError}</p>
-            )}
+            {publishError && <p className="font-mono text-xs text-danger">{publishError}</p>}
 
             {publishLog.length > 0 && (
-              <ul className="rounded border border-edge bg-panel-subtle p-3 font-mono text-[11px] text-ink-dim space-y-1">
-                {publishLog.map((l, i) => (
-                  <li key={i}>› {l}</li>
-                ))}
-              </ul>
+              <div className="rounded border border-edge bg-panel-subtle p-3 space-y-2">
+                <ul className="font-mono text-[11px] text-ink-dim space-y-1">
+                  {publishLog.map((l, i) => (
+                    <li key={i}>› {l}</li>
+                  ))}
+                </ul>
+                {publishAccepted && metainfo && (
+                  <Link
+                    to={`/model/${metainfo.infoHashHex.toLowerCase()}`}
+                    className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-primary hover:underline"
+                  >
+                    {t("account.publish.viewPublished")}
+                  </Link>
+                )}
+              </div>
             )}
-          </Panel>
-        </div>
+          </div>
+        </Panel>
 
-        {/* Right sticky: Live Kind-2003 Event JSON Preview + README Badge */}
+        {/* Right sticky: Live Kind-2003 Event JSON Preview + Lab README Badge */}
         <aside className="xl:sticky xl:top-20 space-y-4" aria-label={t("account.publish.previewAria")}>
           <Panel className="overflow-hidden">
             <div className="px-4 py-3 border-b border-edge bg-panel-subtle flex items-center justify-between gap-2">
@@ -958,7 +1022,7 @@ export default function Publish() {
                 <Badge tone="verified">{t("account.publish.liveJson")}</Badge>
               </div>
             </div>
-            <pre className="p-4 font-mono text-[11px] leading-relaxed text-ink-dim overflow-auto max-h-[680px]">
+            <pre className="p-4 font-mono text-[11px] leading-relaxed text-ink-dim overflow-auto max-h-[520px]">
               {previewJson}
             </pre>
             <div className="px-4 py-2.5 border-t border-edge bg-panel-subtle flex items-center justify-between font-mono text-[10px] text-ink-faint">
@@ -978,36 +1042,6 @@ export default function Publish() {
             </div>
           </Panel>
 
-          {idValid && (
-            <Panel className="p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-widest">
-                <span className="text-primary font-semibold">{t("account.publish.readmeTitle")}</span>
-                <span className="text-ink-faint">{t("account.publish.readmeLive")}</span>
-              </div>
-              <p className="font-mono text-[11px] text-ink-dim leading-relaxed">
-                {t("account.publish.readmeHintBefore")} <code className="text-ink">README.md</code>{" "}
-                {t("account.publish.readmeHintAfter")}
-              </p>
-              <div className="rounded border border-edge bg-panel-subtle px-2.5 py-2 font-mono text-[10px] text-ink-dim overflow-x-auto whitespace-nowrap">
-                <code>
-                  {`[![Archived on NostrFace](https://nostrface.co/badge/${itemType === "dataset" ? "datasets" : "models"}/${modelId.trim()}.svg)](https://nostrface.co/${itemType === "dataset" ? "datasets/" : ""}${modelId.trim()})`}
-                </code>
-              </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  const cleanId = modelId.trim();
-                  const md = `[![Archived on NostrFace](https://nostrface.co/badge/${itemType === "dataset" ? "datasets" : "models"}/${cleanId}.svg)](https://nostrface.co/${itemType === "dataset" ? "datasets/" : ""}${cleanId})`;
-                  void navigator.clipboard.writeText(md);
-                }}
-              >
-                <Copy className="w-3 h-3" aria-hidden="true" />
-                {t("account.publish.copyReadme")}
-              </Button>
-            </Panel>
-          )}
-
           <Panel className="p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-widest">
               <span className="text-primary font-semibold">{t("account.publish.labTitle")}</span>
@@ -1019,16 +1053,10 @@ export default function Publish() {
               <strong className="text-ink">{t("account.publish.labOfficial")}</strong>{" "}
               {t("account.publish.labAfter")}
             </p>
-            <pre className="rounded border border-edge bg-panel-subtle px-2.5 py-2 font-mono text-[10px] text-ink overflow-x-auto whitespace-pre-wrap break-all">{`[![Archived on NostrFace](https://nostrface.co/badge/${itemType === "dataset" ? "datasets" : "models"}/${idValid ? modelId.trim() : "your-org/Your-Model"}.svg?npub=npub1<your_lab_npub>)](https://nostrface.co/${itemType === "dataset" ? "datasets/" : ""}${idValid ? modelId.trim() : "your-org/Your-Model"})`}</pre>
             <p className="font-mono text-[10px] text-ink-faint">
-              {t("account.publish.labAlsoBefore")}
-              <code className="text-ink-dim">nostr: npub1…</code>
-              {t("account.publish.labAlsoOr")}{" "}
-              <code className="text-ink-dim">&lt;!-- nostr: npub1… --&gt;</code>
-              {t("account.publish.labAlsoAfter")}{" "}
-              <a href="/guides/lab-self-publishing" className="text-primary hover:underline">
+              <Link to="/guides/lab-self-publishing" className="text-primary hover:underline">
                 {t("account.publish.labGuide")}
-              </a>
+              </Link>
             </p>
           </Panel>
         </aside>
