@@ -4,6 +4,15 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
+## Unreleased (2026-12-19) — Magnet Archiving, Magnet / `.torrent` Publishing & File Preview Fix
+
+- Support archiving BitTorrent `magnet:?` links on `/archive` via an isolated `magnet` lane with pure-JS BEP-15/BEP-3 tracker discovery, BEP-10/BEP-9 `ut_metadata` resolution, strict `SHA1(info) === btih` verification, anti-squatting `magnet/<slug>-<btih8>` IDs, and AI-payload filtering (`98dcc1e`).
+- Add a **Magnet / `.torrent`** mode to `/publish` (with in-browser zero-dependency bencode parsing and RFC 4648 Base32 `btih` support) so labs can publish existing magnet links or `.torrent` files without re-packing or altering `btih`/`btmh` (`98dcc1e`).
+- Fix `/api/file-preview` HTTP `502` errors by adding redirect-following upstream fetches with HF resolve fallback and clearer error states (`98dcc1e`).
+- Add a local Vite dev proxy for `/api/archive` (`apps/web/vite.config.ts`) (`98dcc1e`).
+
+---
+
 ## v0.4.0 (2026-12-18) — Open Archive Protocol and public chat
 
 - Resolve OAP content IDs from complete file trees. Keep legacy archives accessible by torrent hash when file metadata is incomplete.
