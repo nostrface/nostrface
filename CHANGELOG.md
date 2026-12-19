@@ -6,7 +6,7 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ## Unreleased (2026-12-19) — Inactive-Tab Mode, Simplified `/publish`, Magnet Polish & Archiving
 
-- Add an inactive-tab controller (`tabActivity.ts`) that pauses background social-graph sync (also throttled to 30m / 100 authors / 512 KiB), closes idle `PublicChatWidget` WebSocket pools, and suspends background polling when tabs are hidden, frozen, or idle for 5 minutes to prevent overnight bandwidth drain.
+- Add a 3-tier inactive-tab controller (`tabActivity.ts`) with throttled `pointermove` wake: after 1 minute without input, queue polling steps down from 4s to 20s (`quiet`), and after 5 minutes or when the tab is hidden/frozen (`paused`), background social-graph sync (also throttled to 30m / 100 authors / 512 KiB), `PublicChatWidget` WebSocket pools, and all polling stop completely to prevent overnight bandwidth drain.
 - Rewrite `/publish` into a single-screen flow with a unified local-file / `.torrent` / `magnet:?` drop-or-paste box, automatic SHA-256 + BEP-3 metainfo generation, inferred metadata across 3 core fields, a collapsed `Advanced options` drawer, and inline 1-click Sign & Publish (with updated `en`/`fr`/`de`/`zh` copy).
 - Fix `magnet/*` model detail pages: exclude magnet archives from Hugging Face claim/update checks, scope `magnet/` breadcrumbs, switch magnet badges to `/badge/<btih>.svg`, gate `#slices` on BEP-47/52 torrents, and stop `btih:`/`btmh:` single-character wrapping.
 - Fix README badges returning `not archived` on fresh entries by falling back to `/model/<hash>.json` on `stats.json` misses and shortening `not archived` cache TTL to 15s (`worker.ts`).

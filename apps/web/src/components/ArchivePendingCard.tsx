@@ -5,7 +5,7 @@
  *    and auto-reloads as soon as archival completes.
  *  - If not queued yet: offers a 1-click "Archive Now" button right on the page.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Activity,
@@ -21,7 +21,7 @@ import {
 import { Badge, Button, Panel } from "./ui";
 import { humanSize } from "../lib/format";
 import { useT } from "../lib/i18n";
-import { useTabActive } from "../lib/tabActivity";
+import { type TabActivityTier, useTabActivityTier } from "../lib/tabActivity";
 
 interface QueueJob {
   id: string;
@@ -115,14 +115,20 @@ export default function ArchivePendingCard({
     }
   }, [modelId, routeType, effectiveType, onion]);
 
-  const tabActive = useTabActive();
+  const tabTier = useTabActivityTier();
+  const prevTierRef = useRef<TabActivityTier | null>(null);
 
   useEffect(() => {
-    if (onion || !tabActive) return;
-    void pollQueue();
-    const id = setInterval(() => void pollQueue(), 4000);
+    const prevTier = prevTierRef.current;
+    prevTierRef.current = tabTier;
+    if (onion || tabTier === "paused") return;
+    if (prevTier === null || prevTier === "paused") {
+      void pollQueue();
+    }
+    const intervalMs = tabTier === "quiet" ? 20_000 : 4_000;
+    const id = setInterval(() => void pollQueue(), intervalMs);
     return () => clearInterval(id);
-  }, [pollQueue, onion, tabActive]);
+  }, [pollQueue, onion, tabTier]);
 
   const handleEnqueue = async () => {
     setEnqueuing(true);

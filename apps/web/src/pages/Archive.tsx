@@ -5,7 +5,7 @@
  * packaged as a canonical BEP-52 hybrid v1+v2 kind:2003 Nostr event, and
  * published live to NostrFace relays.
  */
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   Activity,
@@ -26,7 +26,7 @@ import {
 import { Badge, Button, Panel, inputClass } from "../components/ui";
 import { humanSize, relativeTime } from "../lib/format";
 import { usePageTitle, useT } from "../lib/i18n";
-import { useTabActive } from "../lib/tabActivity";
+import { type TabActivityTier, useTabActivityTier } from "../lib/tabActivity";
 
 interface ArchiveJob {
   id: string;
@@ -160,14 +160,20 @@ export default function Archive() {
     }
   }, [apiBase, onion, t]);
 
-  const tabActive = useTabActive();
+  const tabTier = useTabActivityTier();
+  const prevTierRef = useRef<TabActivityTier | null>(null);
 
   useEffect(() => {
-    if (onion || !tabActive) return;
-    void fetchQueue();
-    const id = setInterval(() => void fetchQueue(), 4000);
+    const prevTier = prevTierRef.current;
+    prevTierRef.current = tabTier;
+    if (onion || tabTier === "paused") return;
+    if (prevTier === null || prevTier === "paused") {
+      void fetchQueue();
+    }
+    const intervalMs = tabTier === "quiet" ? 20_000 : 4_000;
+    const id = setInterval(() => void fetchQueue(), intervalMs);
     return () => clearInterval(id);
-  }, [fetchQueue, onion, tabActive]);
+  }, [fetchQueue, onion, tabTier]);
 
   const isMagnetInput = urlInput.trim().toLowerCase().startsWith("magnet:?");
 

@@ -1,87 +1,116 @@
 /**
  * Shared tab activity / inactive-mode controller.
  *
- * A tab is considered **inactive** when either:
- *  1. The browser tab is hidden (`document.hidden === true`, e.g. background tab,
- *     minimized window, or sleeping screen), OR
- *  2. The user has not interacted with the page for `IDLE_TIMEOUT_MS` (5 min),
- *     catching tabs left open in a visible desktop window overnight.
- *
- * Background sync loops, WebSocket subscriptions, and polling intervals subscribe
- * here so inactive tabs consume zero network bandwidth and wake cleanly on return.
+ * Three-tier lifecycle:
+ *  - `active`: tab is visible and user interacted within `QUIET_TIMEOUT_MS` (1 min).
+ *  - `quiet`:  tab is visible with no interaction for 1–5 min; high-frequency pollers
+ *              step down their cadence while long-lived views stay warm.
+ *  - `paused`: tab is hidden (`document.hidden === true`, minimized, sleeping) OR
+ *              has had no interaction for `IDLE_TIMEOUT_MS` (5 min). All background
+ *              sync loops, WebSocket subscriptions, and polling intervals stop
+ *              completely (zero network traffic) and wake immediately on return.
  */
 import { useSyncExternalStore } from "react";
 
+export type TabActivityTier = "active" | "quiet" | "paused";
+
+export const QUIET_TIMEOUT_MS = 60_000;
 export const IDLE_TIMEOUT_MS = 5 * 60_000;
 const ACTIVITY_THROTTLE_MS = 10_000;
 
 type ActivityListener = (active: boolean) => void;
+type TierListener = (tier: TabActivityTier) => void;
 
-let activeState = true;
-let isIdle = false;
-let testOverride: boolean | null = null;
+let currentTier: TabActivityTier = "active";
+let idleTier: TabActivityTier = "active";
+let testOverride: TabActivityTier | null = null;
 let initialized = false;
-let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let quietTimer: ReturnType<typeof setTimeout> | null = null;
+let pauseTimer: ReturnType<typeof setTimeout> | null = null;
 let lastActivityMark = 0;
 
-const listeners = new Set<ActivityListener>();
+const boolListeners = new Set<ActivityListener>();
+const tierListeners = new Set<TierListener>();
 
-function computeActive(): boolean {
+function computeTier(): TabActivityTier {
   if (testOverride !== null) return testOverride;
-  if (typeof document !== "undefined" && document.hidden) return false;
-  return !isIdle;
+  if (typeof document !== "undefined" && document.hidden) return "paused";
+  return idleTier;
 }
 
 function emitIfChanged(): void {
-  const next = computeActive();
-  if (next === activeState) return;
-  activeState = next;
-  for (const fn of listeners) {
+  const next = computeTier();
+  if (next === currentTier) return;
+  const prevActive = currentTier !== "paused";
+  const nextActive = next !== "paused";
+  currentTier = next;
+
+  for (const fn of tierListeners) {
     try {
-      fn(activeState);
+      fn(currentTier);
     } catch {
       /* isolate listener errors */
     }
   }
-}
-
-function clearIdleTimer(): void {
-  if (idleTimer !== null) {
-    clearTimeout(idleTimer);
-    idleTimer = null;
+  if (prevActive !== nextActive) {
+    for (const fn of boolListeners) {
+      try {
+        fn(nextActive);
+      } catch {
+        /* isolate listener errors */
+      }
+    }
   }
 }
 
-function armIdleTimer(): void {
-  clearIdleTimer();
+function clearIdleTimers(): void {
+  if (quietTimer !== null) {
+    clearTimeout(quietTimer);
+    quietTimer = null;
+  }
+  if (pauseTimer !== null) {
+    clearTimeout(pauseTimer);
+    pauseTimer = null;
+  }
+}
+
+function armIdleTimers(): void {
+  clearIdleTimers();
   if (typeof window === "undefined") return;
   if (typeof document !== "undefined" && document.hidden) return;
-  idleTimer = setTimeout(() => {
-    idleTimer = null;
-    isIdle = true;
+  quietTimer = setTimeout(() => {
+    quietTimer = null;
+    if (idleTier === "active") {
+      idleTier = "quiet";
+      emitIfChanged();
+    }
+  }, QUIET_TIMEOUT_MS);
+  pauseTimer = setTimeout(() => {
+    pauseTimer = null;
+    idleTier = "paused";
     emitIfChanged();
   }, IDLE_TIMEOUT_MS);
 }
 
 function markUserActivity(force = false): void {
   const now = Date.now();
-  if (!force && !isIdle && now - lastActivityMark < ACTIVITY_THROTTLE_MS) {
+  if (!force && idleTier === "active" && now - lastActivityMark < ACTIVITY_THROTTLE_MS) {
     return;
   }
   lastActivityMark = now;
-  isIdle = false;
-  armIdleTimer();
+  idleTier = "active";
+  armIdleTimers();
   emitIfChanged();
 }
 
 function ensureInitialized(): void {
   if (initialized || typeof window === "undefined") return;
   initialized = true;
-  activeState = computeActive();
+  currentTier = computeTier();
 
   const onVisibility = () => {
     if (typeof document !== "undefined" && document.hidden) {
-      clearIdleTimer();
+      clearIdleTimers();
       emitIfChanged();
     } else {
       markUserActivity(true);
@@ -91,8 +120,8 @@ function ensureInitialized(): void {
   const onInteraction = () => markUserActivity(false);
   const onFocus = () => markUserActivity(true);
   const onPageHide = () => {
-    clearIdleTimer();
-    isIdle = true;
+    clearIdleTimers();
+    idleTier = "paused";
     emitIfChanged();
   };
   const onPageShow = () => markUserActivity(true);
@@ -105,30 +134,54 @@ function ensureInitialized(): void {
   window.addEventListener("focus", onFocus);
   window.addEventListener("pageshow", onPageShow);
   window.addEventListener("pagehide", onPageHide);
+  window.addEventListener("pointermove", onInteraction, { passive: true });
   window.addEventListener("pointerdown", onInteraction, { passive: true });
   window.addEventListener("keydown", onInteraction, { passive: true });
   window.addEventListener("wheel", onInteraction, { passive: true });
   window.addEventListener("touchstart", onInteraction, { passive: true });
 
-  armIdleTimer();
+  armIdleTimers();
 }
 
-/** Returns `true` when the tab is visible and recently active. */
+/** Returns the current 3-tier activity state (`active` | `quiet` | `paused`). */
+export function getTabActivityTier(): TabActivityTier {
+  ensureInitialized();
+  return currentTier;
+}
+
+/** Returns `true` when the tab is not paused (`active` or `quiet`). */
 export function isTabActive(): boolean {
-  ensureInitialized();
-  return activeState;
+  return getTabActivityTier() !== "paused";
 }
 
-/** Subscribe to active/inactive transitions. Returns an unsubscribe function. */
-export function subscribeTabActivity(listener: ActivityListener): () => void {
+/** Subscribe to 3-tier transitions (`active` | `quiet` | `paused`). */
+export function subscribeTabActivityTier(listener: TierListener): () => void {
   ensureInitialized();
-  listeners.add(listener);
+  tierListeners.add(listener);
   return () => {
-    listeners.delete(listener);
+    tierListeners.delete(listener);
   };
 }
 
-/** React hook that re-renders when the tab enters or leaves inactive mode. */
+/** Subscribe to active/paused boolean transitions. Returns an unsubscribe function. */
+export function subscribeTabActivity(listener: ActivityListener): () => void {
+  ensureInitialized();
+  boolListeners.add(listener);
+  return () => {
+    boolListeners.delete(listener);
+  };
+}
+
+/** React hook returning the current 3-tier activity state (`active` | `quiet` | `paused`). */
+export function useTabActivityTier(): TabActivityTier {
+  return useSyncExternalStore(
+    (onStoreChange) => subscribeTabActivityTier(() => onStoreChange()),
+    getTabActivityTier,
+    () => "active",
+  );
+}
+
+/** React hook that re-renders when the tab enters or leaves paused mode. */
 export function useTabActive(): boolean {
   return useSyncExternalStore(
     (onStoreChange) => subscribeTabActivity(() => onStoreChange()),
@@ -137,11 +190,16 @@ export function useTabActive(): boolean {
   );
 }
 
-/** Test-only helper to force active/inactive transitions deterministically. */
-export function __setTabActivityForTest(active: boolean | null): void {
-  testOverride = active;
-  if (active === null) {
-    isIdle = false;
+/** Test-only helper to force 3-tier transitions deterministically. */
+export function __setTabActivityTierForTest(tier: TabActivityTier | null): void {
+  testOverride = tier;
+  if (tier === null) {
+    idleTier = "active";
   }
   emitIfChanged();
+}
+
+/** Test-only helper to force active/paused transitions deterministically. */
+export function __setTabActivityForTest(active: boolean | null): void {
+  __setTabActivityTierForTest(active === null ? null : active ? "active" : "paused");
 }
