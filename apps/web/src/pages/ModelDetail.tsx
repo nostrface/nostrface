@@ -104,6 +104,7 @@ import { SeederZap, useZap, ZapButton } from "../components/ZapButton";
 import { rankSeeders } from "../lib/seeders";
 import { resolveHealth } from "../lib/health";
 import { buildModelLineage } from "../lib/lineage";
+import { buildRevisionHistory, findRevision } from "../lib/revisions";
 import { displayWebSeedsFor } from "../lib/webseed";
 import {
   downloadCommandFor,
@@ -344,6 +345,36 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     });
   }, [resolved, relayedPublishers, routeType, labClaim, sg.version, effectiveHash]);
 
+  const revisions = useMemo(() => {
+    const all: ParsedModelEvent[] = [];
+    if (resolved) all.push(resolved);
+    for (const rp of relayedPublishers) {
+      if (routeType && rp.type !== routeType) continue;
+      all.push(rp);
+    }
+    return buildRevisionHistory(all);
+  }, [resolved, relayedPublishers, routeType]);
+
+  const revParam = useMemo(
+    () => new URLSearchParams(location.search).get("rev"),
+    [location.search],
+  );
+  const selectedRevision = useMemo(
+    () => findRevision(revisions, revParam),
+    [revisions, revParam],
+  );
+
+  const selectRevision = (revKey: string | null) => {
+    const params = new URLSearchParams(location.search);
+    if (!revKey || (revisions[0] && revisions[0].key === revKey)) {
+      params.delete("rev");
+    } else {
+      params.set("rev", revKey.slice(0, 12));
+    }
+    const qs = params.toString();
+    navigate(`${location.pathname}${qs ? `?${qs}` : ""}${location.hash}`, { replace: true });
+  };
+
   const activePublisherEntry = useMemo(() => {
     if (!publisherResolution) return null;
     if (selectedPublisherKey) {
@@ -355,7 +386,8 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     return publisherResolution.primary;
   }, [publisherResolution, selectedPublisherKey]);
 
-  const activeModel = activePublisherEntry?.model ??
+  const activeModel = selectedRevision?.model ??
+    activePublisherEntry?.model ??
     (isValidOapContentId(effectiveHash) ? null : resolved);
 
   const publisherRelation = activeModel ? getSocialRelation(activeModel.event.pubkey) : null;
@@ -1104,6 +1136,39 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
             </button>
           )}
         </div>
+
+        {/* Immutable Revisions Switcher (when 2+ distinct revisions are archived) */}
+        {revisions.length > 1 && (
+          <div className="flex items-center gap-1.5 flex-wrap font-mono text-[10px]">
+            <span className="uppercase tracking-widest text-ink-faint mr-1">
+              {t("detail.revisions.label", { count: revisions.length })}
+            </span>
+            {revisions.slice(0, 8).map((rev) => {
+              const isActive = rev.model.infoHashHex.toLowerCase() === m.infoHashHex.toLowerCase();
+              return (
+                <button
+                  key={rev.key}
+                  type="button"
+                  onClick={() => selectRevision(rev.key)}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 transition-colors cursor-pointer ${
+                    isActive
+                      ? "border-primary bg-primary-tint text-primary font-semibold"
+                      : "border-edge bg-panel-subtle text-ink-dim hover:border-primary/50 hover:text-ink"
+                  }`}
+                  title={`${rev.key} · ${relativeTime(rev.firstSeenAt)}`}
+                >
+                  <span>{rev.shortLabel}</span>
+                  {rev.isLatest && (
+                    <span className="text-[9px] uppercase text-ok">{t("detail.revisions.latest")}</span>
+                  )}
+                  {rev.isGenesis && (
+                    <span className="text-[9px] uppercase text-info">{t("detail.revisions.genesis")}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Upstream HF Update Check Result */}
         {hfCheck.status !== "idle" && hfCheck.status !== "checking" && (

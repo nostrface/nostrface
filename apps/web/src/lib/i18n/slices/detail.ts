@@ -388,6 +388,9 @@ const rows: readonly (readonly [string, string, string, string, string])[] = [
   ["detail.link.searchVariants", "Search {repo} variants on NostrFace", "Chercher les variantes de {repo} sur NostrFace", "{repo}-Varianten auf NostrFace suchen", "在 NostrFace 上搜索 {repo} 的变体"],
   ["detail.link.inspectFile", "Inspect {name} (SHA-256 verified)", "Inspecter {name} (vérifié par SHA-256)", "{name} prüfen (SHA-256-verifiziert)", "检查 {name}（已 SHA-256 校验）"],
   ["detail.link.hfFallback", "Not yet archived on NostrFace — opens Hugging Face", "Pas encore archivé sur NostrFace — ouvre Hugging Face", "Noch nicht auf NostrFace archiviert — öffnet Hugging Face", "尚未在 NostrFace 归档 — 将打开 Hugging Face"],
+  ["detail.revisions.label", "Immutable revisions ({count})", "Révisions immuables ({count})", "Unveränderliche Revisionen ({count})", "不可变历史版本 ({count})"],
+  ["detail.revisions.genesis", "GENESIS", "GENESIS", "GENESIS", "创世版"],
+  ["detail.revisions.latest", "LATEST", "DERNIÈRE", "AKTUELL", "最新"],
 ];
 
 function column(index: 1 | 2 | 3 | 4): Record<string, string> {

@@ -1,0 +1,41 @@
+services:
+  web:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    volumes:
+      - ./site:/usr/share/nginx/html:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - mirror
+
+  tor:
+    image: ghcr.io/osminogin/tor-simple:latest
+    restart: unless-stopped
+    depends_on:
+      - web
+    environment:
+      - HS_NOSTFACE=web:8080:80
+    volumes:
+      - tor_data:/var/lib/tor
+    command:
+      - /bin/sh
+      - -c
+      - |
+        mkdir -p /var/lib/tor/hidden_service
+        chmod 700 /var/lib/tor/hidden_service
+        cat > /tmp/torrc <<'EOF'
+        DataDirectory /var/lib/tor
+        HiddenServiceDir /var/lib/tor/hidden_service
+        HiddenServiceVersion 3
+        HiddenServicePort 80 web:8080
+        EOF
+        exec tor -f /tmp/torrc
+    networks:
+      - mirror
+
+networks:
+  mirror:
+    driver: bridge
+
+volumes:
+  tor_data:
