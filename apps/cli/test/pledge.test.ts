@@ -2,7 +2,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import { rm, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { dirUsageBytes, parseDiskSize, pickPledgeModels, runPledge, type StatsArchiveEntry } from "../src/pledge.js";
+import {
+  DEFAULT_CATALOG_INDEX_URL,
+  DEFAULT_STATS_URL,
+  dirUsageBytes,
+  parseDiskSize,
+  parseStatsArchivesPayload,
+  pickPledgeModels,
+  runPledge,
+  type StatsArchiveEntry,
+} from "../src/pledge.js";
 import { defaultPullDir, main } from "../src/cli.js";
 import { makeFixtureDir } from "./helpers.js";
 
@@ -165,5 +174,95 @@ describe("nf pledge", () => {
     expect(await dirUsageBytes(tmp)).toBe(1024);
     expect(defaultPullDir("jondurbin/bagel-34b-v0.2")).toBe(path.join(".", "jondurbin", "bagel-34b-v0.2"));
     expect(defaultPullDir("cais/mmlu")).toBe(path.join(".", "cais", "mmlu"));
+  });
+
+  it("parses compact v2 catalog-index payloads and falls back from /api/catalog-index.json to /api/stats.json", async () => {
+    const pk = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const GiB = 1024 ** 3;
+    const compact = {
+      v: 2,
+      generatedAt: 1770000000,
+      pubkeys: [pk],
+      rows: [
+        [
+          "BAAI/bge-m3",
+          null,
+          0,
+          "dd37a285d8ac9b8be22ba8034ee25ba94fef8e5c",
+          null,
+          null,
+          4 * GiB,
+          ["safetensors"],
+          "mit",
+          null,
+          null,
+          null,
+          null,
+          "main",
+          0,
+          0,
+          1,
+          12,
+          null,
+          1,
+          12,
+          50,
+          1769999900,
+          0,
+          1769990000,
+        ],
+      ],
+    };
+
+    const parsed = parseStatsArchivesPayload(compact);
+    expect(parsed).toEqual([
+      {
+        modelId: "BAAI/bge-m3",
+        title: "BAAI/bge-m3",
+        type: "model",
+        infoHashHex: "dd37a285d8ac9b8be22ba8034ee25ba94fef8e5c",
+        totalSize: 4 * GiB,
+        seeders: 1,
+        leechers: 12,
+        hashesPublished: true,
+        revision: "main",
+        pubkey: pk,
+      },
+    ]);
+
+    const tmp = await makeFixtureDir("pledge-v2-fallback");
+    cleanups.push(() => rm(tmp, { recursive: true, force: true }));
+    const requested: string[] = [];
+    const mockFetch = (async (input: string | URL) => {
+      const url = String(input);
+      requested.push(url);
+      if (url === DEFAULT_CATALOG_INDEX_URL) {
+        return new Response("not found", { status: 404 });
+      }
+      return new Response(JSON.stringify(compact), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    let out = "";
+    const code = await runPledge(
+      {
+        diskBudgetBytes: 10 * GiB,
+        dir: path.join(tmp, "seeded"),
+        configPath: path.join(tmp, "seeder.json"),
+        relays: [],
+        dryRun: true,
+        yes: true,
+        includeCrossSeed: false,
+        fetchImpl: mockFetch,
+      },
+      (s) => {
+        out += s;
+      },
+    );
+    expect(code).toBe(0);
+    expect(requested).toEqual([DEFAULT_CATALOG_INDEX_URL, DEFAULT_STATS_URL]);
+    expect(JSON.parse(out).plannedDownloads[0].modelId).toBe("BAAI/bge-m3");
   });
 });

@@ -659,8 +659,9 @@ function relayHttpOrigin(wsUrl: string): string | null {
 }
 
 /**
- * Fetch all existing kind-2003 infohashes from NostrFace relays via HTTP `/stats.json`
- * (avoiding the 4 MiB WebSocket backpressure cap on full-catalog REQ) plus WS fallback.
+ * Fetch all existing kind-2003 infohashes from NostrFace relays via HTTP
+ * `/catalog-index.json` (compact v2, ~460 KB gzipped) with automatic fallback
+ * to `/stats.json`, avoiding the 4 MiB WebSocket backpressure cap, plus WS fallback.
  */
 async function fetchExistingHashes(
   relays: string[],
@@ -672,25 +673,39 @@ async function fetchExistingHashes(
   for (const r of relays) {
     const origin = relayHttpOrigin(r);
     if (!origin) continue;
-    try {
-      const res = await fetchImpl(`${origin}/stats.json`, {
-        headers: { accept: "application/json" },
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (!res.ok) continue;
-      const data = (await res.json()) as {
-        archives?: { infoHash?: string; infoHashHex?: string; infoHashV2?: string }[];
-      };
-      if (Array.isArray(data.archives)) {
-        gotHttpStats = true;
-        for (const a of data.archives) {
-          const h = (a.infoHash ?? a.infoHashHex ?? "").toLowerCase();
-          if (h) existingHashes.add(h);
-          if (a.infoHashV2) existingHashes.add(a.infoHashV2.toLowerCase());
+    for (const pathname of ["/catalog-index.json", "/stats.json"]) {
+      try {
+        const res = await fetchImpl(`${origin}${pathname}`, {
+          headers: { accept: "application/json" },
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!res.ok) continue;
+        const data = (await res.json()) as {
+          v?: unknown;
+          rows?: unknown[];
+          archives?: { infoHash?: string; infoHashHex?: string; infoHashV2?: string }[];
+        };
+        if (data.v === 2 && Array.isArray(data.rows)) {
+          gotHttpStats = true;
+          for (const row of data.rows) {
+            if (!Array.isArray(row)) continue;
+            if (typeof row[3] === "string" && row[3]) existingHashes.add(row[3].toLowerCase());
+            if (typeof row[4] === "string" && row[4]) existingHashes.add(row[4].toLowerCase());
+          }
+          break;
         }
+        if (Array.isArray(data.archives)) {
+          gotHttpStats = true;
+          for (const a of data.archives) {
+            const h = (a.infoHash ?? a.infoHashHex ?? "").toLowerCase();
+            if (h) existingHashes.add(h);
+            if (a.infoHashV2) existingHashes.add(a.infoHashV2.toLowerCase());
+          }
+          break;
+        }
+      } catch {
+        /* relay may not expose this endpoint; try fallback */
       }
-    } catch {
-      /* relay may not expose /stats.json; fall back to WS below */
     }
   }
   if (!gotHttpStats) {

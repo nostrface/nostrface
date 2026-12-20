@@ -39,6 +39,7 @@ import {
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_STATS_URL = "https://nostrface.co/api/stats.json";
+export const DEFAULT_CATALOG_INDEX_URL = "https://nostrface.co/api/catalog-index.json";
 export const DEFAULT_DISK_BUDGET_BYTES = 50 * 1024 * 1024 * 1024; // 50 GiB
 export const DEFAULT_UPLOAD_LIMIT_BYTES = 5 * 1024 * 1024; // 5 MiB/s
 export const DEFAULT_BT_PORT = 51413;
@@ -306,24 +307,78 @@ export function pickPledgeModels(
   return { picked, usedBytes, ...(filteredOut > 0 ? { filteredOut } : {}) };
 }
 
+/**
+ * Parse either compact v2 (`/catalog-index.json`) or legacy v1 (`/stats.json`)
+ * catalog payloads into `StatsArchiveEntry[]`.
+ */
+export function parseStatsArchivesPayload(body: unknown): StatsArchiveEntry[] {
+  if (!body || typeof body !== "object") return [];
+  const doc = body as {
+    v?: unknown;
+    pubkeys?: unknown;
+    rows?: unknown;
+    archives?: StatsArchiveEntry[];
+    topArchives?: StatsArchiveEntry[];
+  };
+  if (doc.v === 2 && Array.isArray(doc.rows)) {
+    const pubkeys = Array.isArray(doc.pubkeys) ? doc.pubkeys : [];
+    const out: StatsArchiveEntry[] = [];
+    for (const row of doc.rows) {
+      if (!Array.isArray(row) || row.length < 21) continue;
+      const modelId = typeof row[0] === "string" ? row[0] : "";
+      const infoHashHex = typeof row[3] === "string" ? row[3] : "";
+      if (!modelId || !infoHashHex) continue;
+      const pkIdx = typeof row[15] === "number" ? row[15] : -1;
+      const pk = pkIdx >= 0 && typeof pubkeys[pkIdx] === "string" ? (pubkeys[pkIdx] as string) : undefined;
+      out.push({
+        modelId,
+        title: typeof row[1] === "string" ? row[1] : modelId,
+        type: row[2] === 1 ? "dataset" : "model",
+        infoHashHex,
+        totalSize: typeof row[6] === "number" ? row[6] : 0,
+        seeders: typeof row[19] === "number" ? row[19] : 0,
+        leechers: typeof row[20] === "number" ? row[20] : 0,
+        hashesPublished: row[16] === 1,
+        revision: typeof row[13] === "string" ? row[13] : null,
+        ...(pk ? { pubkey: pk } : {}),
+      });
+    }
+    return out;
+  }
+  return Array.isArray(doc.archives) && doc.archives.length > 0
+    ? doc.archives
+    : Array.isArray(doc.topArchives)
+      ? doc.topArchives
+      : [];
+}
+
 async function fetchStatsArchives(
   statsUrl: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<StatsArchiveEntry[]> {
-  const res = await fetchImpl(statsUrl, {
-    headers: { accept: "application/json", "user-agent": "nostrface-cli/0.2" },
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${statsUrl}`);
-  const body = (await res.json()) as {
-    archives?: StatsArchiveEntry[];
-    topArchives?: StatsArchiveEntry[];
-  };
-  return Array.isArray(body.archives) && body.archives.length > 0
-    ? body.archives
-    : Array.isArray(body.topArchives)
-      ? body.topArchives
-      : [];
+  const candidates =
+    statsUrl === DEFAULT_STATS_URL ? [DEFAULT_CATALOG_INDEX_URL, DEFAULT_STATS_URL] : [statsUrl];
+  let lastErr: unknown;
+  for (const url of candidates) {
+    try {
+      const res = await fetchImpl(url, {
+        headers: { accept: "application/json", "user-agent": "nostrface-cli/0.2" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) {
+        lastErr = new Error(`HTTP ${res.status} fetching ${url}`);
+        continue;
+      }
+      const body = (await res.json()) as unknown;
+      const entries = parseStatsArchivesPayload(body);
+      if (entries.length > 0 || url === candidates[candidates.length - 1]) {
+        return entries;
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(`failed fetching ${statsUrl}`);
 }
 
 function resolveNfBinary(): string {
