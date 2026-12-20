@@ -26,6 +26,7 @@ import { isTabActive } from "../lib/tabActivity";
 const NAV_ITEMS = [
   { to: "/models", labelKey: "shell.nav.models", end: false },
   { to: "/datasets", labelKey: "shell.nav.datasets", end: false },
+  { to: "/families", labelKey: "shell.nav.families", end: false },
   { to: "/swarm", labelKey: "shell.nav.swarm", end: false },
   { to: "/archive", labelKey: "shell.nav.archive", end: false },
   { to: "/publish", labelKey: "shell.nav.publish", end: false },

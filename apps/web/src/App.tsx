@@ -7,6 +7,7 @@ import PublicChatWidget from "./components/PublicChatWidget";
 import NostrFaceLogo from "./components/NostrFaceLogo";
 import Home from "./pages/Home";
 import Discover from "./pages/Discover";
+import Families from "./pages/Families";
 import Search from "./pages/Search";
 import ModelDetail from "./pages/ModelDetail";
 import Archive from "./pages/Archive";
@@ -52,6 +53,7 @@ export default function App() {
             <Route path="/" element={<Home />} />
             <Route path="/models" element={<Discover defaultType="model" />} />
             <Route path="/datasets" element={<Discover defaultType="dataset" />} />
+            <Route path="/families" element={<Families />} />
             <Route path="/discover" element={<Discover />} />
             <Route path="/discover/3d" element={<Discover forceTree />} />
             <Route path="/search" element={<Search />} />

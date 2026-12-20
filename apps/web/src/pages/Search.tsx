@@ -36,6 +36,14 @@ import {
   type Row,
   type SortKey,
 } from "../lib/facets";
+import {
+  FAMILY_BY_ID,
+  LAB_BY_ID,
+  MAJOR_FAMILIES,
+  canonicalOrgOf,
+  type FamilyId,
+  type LabId,
+} from "../lib/families";
 import { LoadingLine, Panel, Segmented, StatusDot } from "../components/ui";
 import ModelCard from "../components/ModelCard";
 import ArchiveTable from "../components/ArchiveTable";
@@ -114,7 +122,20 @@ export default function Search() {
   const results = useMemo(() => applyFacets(rows, s), [rows, params]); // eslint-disable-line react-hooks/exhaustive-deps
   const { slice, pages, page } = paginate(results, s.per, s.page);
 
-  const dynamicOptions = (key: "license" | "arch" | "quant"): string[] => {
+  const dynamicOptions = (key: "license" | "arch" | "quant" | "org"): string[] => {
+    if (key === "org") {
+      const freq = new Map<string, number>();
+      for (const r of baseRows(rows, s)) {
+        const v = canonicalOrgOf(r.m.modelId);
+        if (v) freq.set(v, (freq.get(v) ?? 0) + 1);
+      }
+      const top = [...freq.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, 16)
+        .map(([k]) => k);
+      const out = new Set<string>([...s.org, ...top]);
+      return [...out];
+    }
     const set = new Set<string>(s[key]);
     for (const r of baseRows(rows, s)) {
       const v =
@@ -139,10 +160,14 @@ export default function Search() {
     if (key === "size") return t(SIZE_LABEL_KEYS[value] ?? value);
     if (key === "health") return t(`browse.health.${value}`);
     if (key === "format") return t(`browse.format.${value}`);
+    if (key === "family") return FAMILY_BY_ID[value as FamilyId]?.name ?? value;
+    if (key === "org") return LAB_BY_ID[value as LabId]?.name ?? value;
     return value;
   };
 
   const activeChips: { key: ListFacetKey; value: string; label: string }[] = [
+    ...s.family.map((v) => ({ key: "family" as const, value: v, label: facetLabel("family", v) })),
+    ...s.org.map((v) => ({ key: "org" as const, value: v, label: facetLabel("org", v) })),
     ...s.format.map((v) => ({ key: "format" as const, value: v, label: facetLabel("format", v) })),
     ...s.size.map((v) => ({ key: "size" as const, value: v, label: facetLabel("size", v) })),
     ...s.license.map((v) => ({ key: "license" as const, value: v, label: v })),
@@ -170,6 +195,8 @@ export default function Search() {
       health: [],
       arch: [],
       quant: [],
+      family: [],
+      org: [],
     });
 
   const [advanceFrom, setAdvanceFrom] = useState<number | null>(null);
@@ -208,7 +235,7 @@ export default function Search() {
             onChange={(type) =>
               update({
                 type,
-                ...(type === "dataset" ? { arch: [], quant: [] } : {}),
+                ...(type === "dataset" ? { arch: [], quant: [], family: [] } : {}),
               })
             }
             options={[
@@ -268,7 +295,7 @@ export default function Search() {
                         onChange={() =>
                           update({
                             type: kind,
-                            ...(kind === "dataset" ? { arch: [], quant: [] } : {}),
+                            ...(kind === "dataset" ? { arch: [], quant: [], family: [] } : {}),
                           })
                         }
                         className="accent-primary"
@@ -396,6 +423,14 @@ export default function Search() {
             {s.type !== "dataset" && (
               <>
                 <FacetCheckboxGroup
+                  title={t("browse.search.family")}
+                  options={MAJOR_FAMILIES.map((f) => f.id)}
+                  labels={Object.fromEntries(MAJOR_FAMILIES.map((f) => [f.id, f.name]))}
+                  selected={s.family}
+                  counts={facetCounts(rows, s, "family")}
+                  onToggle={(v) => toggle("family", v)}
+                />
+                <FacetCheckboxGroup
                   title={t("browse.search.architecture")}
                   options={dynamicOptions("arch")}
                   selected={s.arch}
@@ -411,6 +446,17 @@ export default function Search() {
                 />
               </>
             )}
+
+            <FacetCheckboxGroup
+              title={t("browse.search.org")}
+              options={dynamicOptions("org")}
+              labels={Object.fromEntries(
+                Object.values(LAB_BY_ID).map((l) => [l.id, l.name]),
+              )}
+              selected={s.org}
+              counts={facetCounts(rows, s, "org")}
+              onToggle={(v) => toggle("org", v)}
+            />
           </Panel>
         </aside>
 

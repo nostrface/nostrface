@@ -1,0 +1,161 @@
+import { describe, expect, it } from "vitest";
+import { classifyHealth, type ParsedModelEvent } from "@nostrface/core";
+import {
+  canonicalOrgOf,
+  classifyFamily,
+  computeAtlasSummary,
+  matchIndependentLab,
+  orgOf,
+} from "./families";
+import { applyFacets, readFacetState, writeFacetState, type Row } from "./facets";
+import type { ModelHealth } from "./health";
+
+function makeModel(overrides: Partial<ParsedModelEvent> = {}): ParsedModelEvent {
+  return {
+    event: {
+      id: "ev1",
+      pubkey: "pk1",
+      created_at: 1_700_000_000,
+      kind: 2003,
+      tags: [],
+      content: "",
+      sig: "sig",
+    },
+    type: "model",
+    title: "Test Model",
+    modelId: "org/test-model",
+    infoHashHex: "a".repeat(40),
+    files: [],
+    totalSize: 1024 ** 3,
+    trackers: [],
+    webSeeds: [],
+    webSeedEntries: [],
+    ipfsCids: [],
+    formats: ["gguf"],
+    categories: [],
+    description: "",
+    ...overrides,
+  };
+}
+
+function makeHealth(seeders: number, source: ModelHealth["source"] = "trusted"): ModelHealth {
+  return {
+    seeders,
+    leechers: 0,
+    source,
+    health: source === "none" ? null : classifyHealth(seeders),
+    completed: null,
+    scrapedAt: 1_700_000_000,
+    reporter: "pk-scraper",
+    trackers: [],
+  };
+}
+
+describe("families classifier", () => {
+  it("classifies major model families across base models, fine-tunes, and quants", () => {
+    expect(classifyFamily(makeModel({ modelId: "deepseek-ai/DeepSeek-R1" }))).toBe("deepseek");
+    expect(classifyFamily(makeModel({ modelId: "unsloth/DeepSeek-V3-GGUF" }))).toBe("deepseek");
+    expect(classifyFamily(makeModel({ modelId: "Qwen/Qwen2.5-Coder-32B-Instruct" }))).toBe("qwen");
+    expect(classifyFamily(makeModel({ modelId: "bartowski/QwQ-32B-GGUF" }))).toBe("qwen");
+    expect(classifyFamily(makeModel({ modelId: "meta-llama/Llama-3.3-70B-Instruct" }))).toBe("llama");
+    expect(classifyFamily(makeModel({ modelId: "mistralai/Codestral-22B-v0.1" }))).toBe("mistral");
+    expect(classifyFamily(makeModel({ modelId: "google/gemma-3-27b-it" }))).toBe("gemma");
+    expect(classifyFamily(makeModel({ modelId: "THUDM/GLM-4-9B-Chat" }))).toBe("glm");
+    expect(classifyFamily(makeModel({ modelId: "black-forest-labs/FLUX.1-dev" }))).toBe("flux");
+    expect(classifyFamily(makeModel({ modelId: "microsoft/phi-4" }))).toBe("phi");
+  });
+
+  it("falls back to NIP-35 baseModel when modelId is an opaque merge name", () => {
+    const merged = makeModel({
+      modelId: "mia/Midnight-Miqu-70B",
+      title: "Midnight Miqu 70B",
+      baseModel: "mistralai/Mistral-Large-Instruct",
+    });
+    expect(classifyFamily(merged)).toBe("mistral");
+  });
+
+  it("normalizes org slugs and matches featured independent labs", () => {
+    expect(orgOf("Unsloth/Qwen3-8B-GGUF")).toBe("unsloth");
+    expect(canonicalOrgOf("huihui_ai/Qwen3-abliterated")).toBe("huihui-ai");
+    expect(canonicalOrgOf("ggerganov/llama-models")).toBe("ggml-org");
+    expect(matchIndependentLab(makeModel({ modelId: "bartowski/Llama-3.3-GGUF" }))).toBe("bartowski");
+    expect(matchIndependentLab(makeModel({ modelId: "mlx-community/Qwen3-4B-4bit" }))).toBe("mlx-community");
+    expect(matchIndependentLab(makeModel({ modelId: "unknown-org/custom" }))).toBeNull();
+  });
+
+  it("computes deduplicated live atlas telemetry and flagship selection", () => {
+    const rows: Row[] = [
+      {
+        m: makeModel({
+          modelId: "unsloth/DeepSeek-R1-GGUF",
+          title: "DeepSeek R1 GGUF",
+          infoHashHex: "1".repeat(40),
+          totalSize: 20 * 1024 ** 3,
+        }),
+        health: makeHealth(12),
+      },
+      // Duplicate infohash should be deduplicated
+      {
+        m: makeModel({
+          modelId: "unsloth/DeepSeek-R1-GGUF",
+          title: "DeepSeek R1 GGUF",
+          infoHashHex: "1".repeat(40),
+          totalSize: 20 * 1024 ** 3,
+        }),
+        health: makeHealth(12),
+      },
+      {
+        m: makeModel({
+          modelId: "unsloth/Qwen2.5-7B-GGUF",
+          title: "Qwen2.5 7B GGUF",
+          infoHashHex: "2".repeat(40),
+          totalSize: 5 * 1024 ** 3,
+        }),
+        health: makeHealth(2),
+      },
+    ];
+
+    const summary = computeAtlasSummary(rows);
+    expect(summary.totalArchives).toBe(2);
+    expect(summary.totalModels).toBe(2);
+
+    const ds = summary.families.find((f) => f.family.id === "deepseek")!;
+    expect(ds.count).toBe(1);
+    expect(ds.seeded).toBe(1);
+    expect(ds.seededPct).toBe(100);
+
+    const unsloth = summary.labs.find((l) => l.lab.id === "unsloth")!;
+    expect(unsloth.count).toBe(2);
+    expect(unsloth.flagship?.title).toBe("DeepSeek R1 GGUF");
+    expect(unsloth.healthScorePct).toBe(50);
+  });
+});
+
+describe("facets family & org integration", () => {
+  it("parses, serializes, and filters composable family and org query params", () => {
+    const params = new URLSearchParams("type=model&family=qwen&org=unsloth");
+    const state = readFacetState(params);
+    expect(state.family).toEqual(["qwen"]);
+    expect(state.org).toEqual(["unsloth"]);
+    expect(writeFacetState(state).toString()).toBe("type=model&family=qwen&org=unsloth");
+
+    const rows: Row[] = [
+      {
+        m: makeModel({ modelId: "unsloth/Qwen2.5-7B-GGUF", infoHashHex: "1".repeat(40) }),
+        health: makeHealth(10),
+      },
+      {
+        m: makeModel({ modelId: "bartowski/Qwen2.5-7B-GGUF", infoHashHex: "2".repeat(40) }),
+        health: makeHealth(10),
+      },
+      {
+        m: makeModel({ modelId: "unsloth/DeepSeek-R1-GGUF", infoHashHex: "3".repeat(40) }),
+        health: makeHealth(10),
+      },
+    ];
+
+    const filtered = applyFacets(rows, state);
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].m.modelId).toBe("unsloth/Qwen2.5-7B-GGUF");
+  });
+});

@@ -209,6 +209,8 @@ export default function Discover({
       health: [],
       arch: [],
       quant: [],
+      family: [],
+      org: [],
       sort,
       per: 25,
       page: 1,

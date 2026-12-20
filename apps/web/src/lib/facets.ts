@@ -3,10 +3,11 @@
  *
  * All state lives in the URL query string so result links are shareable:
  *   q, type (all|model|dataset), wot (all|follows|network|extended),
- *   format, size, license, health, arch, quant
+ *   format, size, license, health, arch, quant, family, org
  *   (comma-separated, OR within a facet, AND across facets), sort, per, page.
  */
 import type { ModelType, ParsedModelEvent } from "@nostrface/core";
+import { canonicalOrgOf, classifyFamily } from "./families";
 import { healthBucket, type HealthBucket, type ModelHealth } from "./health";
 import type { SocialRelation } from "./socialGraph";
 
@@ -83,12 +84,14 @@ export interface FacetState {
   health: string[];
   arch: string[];
   quant: string[];
+  family: string[];
+  org: string[];
   sort: SortKey;
   per: number;
   page: number;
 }
 
-const LIST_KEYS = ["format", "size", "license", "health", "arch", "quant"] as const;
+const LIST_KEYS = ["format", "size", "license", "health", "arch", "quant", "family", "org"] as const;
 export type ListFacetKey = (typeof LIST_KEYS)[number];
 
 function list(params: URLSearchParams, key: string): string[] {
@@ -115,6 +118,8 @@ export function readFacetState(params: URLSearchParams): FacetState {
     health: list(params, "health"),
     arch: list(params, "arch"),
     quant: list(params, "quant"),
+    family: list(params, "family"),
+    org: list(params, "org"),
     sort: sortRaw && SORTS.some((s) => s.value === sortRaw) ? sortRaw : "relevance",
     per: (PAGE_SIZES as readonly number[]).includes(perRaw) ? perRaw : 25,
     page: Number.isInteger(pageRaw) && pageRaw > 0 ? pageRaw : 1,
@@ -167,6 +172,14 @@ export function facetValues(r: Row, key: ListFacetKey): string[] {
       return m.architecture ? [m.architecture] : [];
     case "quant":
       return m.quantization ? [m.quantization] : [];
+    case "family": {
+      const fam = classifyFamily(m);
+      return fam ? [fam] : [];
+    }
+    case "org": {
+      const org = canonicalOrgOf(m.modelId);
+      return org ? [org] : [];
+    }
   }
 }
 
