@@ -218,6 +218,13 @@ function fetchEdgeModel(
   })();
 }
 
+/** Real file count for both full kind:2003 events and compact /stats.json summaries. */
+export function archiveFileCount(m: ParsedModelEvent): number {
+  const tagVal = m.event.tags.find((t) => t[0] === "files_count")?.[1];
+  const fromTag = tagVal ? Number(tagVal) : 0;
+  return Math.max(m.files.length, Number.isFinite(fromTag) && fromTag > 0 ? fromTag : 0);
+}
+
 /** Convert a compact /api/stats.json archive entry into a list-view ParsedModelEvent.
  *  Never inserted into `cache` (fullModelCache) so ModelDetail always fetches & verifies
  *  the complete signed kind:2003 event with full file list and Schnorr signature. */
@@ -233,6 +240,7 @@ function summaryToParsedModel(a: HttpStatsArchive): ParsedModelEvent {
   if (a.infoHashV2) tags.push(["i", `btmh:1220${a.infoHashV2.toLowerCase()}`]);
   if (a.oapContentId) tags.push(["i", a.oapContentId.toLowerCase()]);
   if (a.baseModel) tags.push(["base_model", a.baseModel]);
+  if (a.filesCount > 0) tags.push(["files_count", String(a.filesCount)]);
   if (a.seeders > 0) tags.push(["seeders", String(a.seeders)]);
   if (a.leechers > 0) tags.push(["leechers", String(a.leechers)]);
   return {

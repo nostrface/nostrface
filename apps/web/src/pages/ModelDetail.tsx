@@ -19,6 +19,7 @@ import {
   GitBranch,
   Link2,
   Magnet,
+  MoreHorizontal,
   Network,
   Radio,
   RefreshCw,
@@ -186,6 +187,8 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   const [expandedSliceId, setExpandedSliceId] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [badgeOpen, setBadgeOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [claimOpen, setClaimOpen] = useState(false);
   const claimDialogRef = useRef<HTMLDialogElement | null>(null);
   const claimTitleId = useId();
@@ -210,6 +213,24 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
       dialog.close();
     }
   }, [claimOpen]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [moreOpen]);
 
   useEffect(() => {
     const dialog = claimDialogRef.current;
@@ -677,6 +698,8 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     : ["", m.modelId];
 
   const isMagnetArchive = m.modelId.toLowerCase().startsWith("magnet/");
+  const hasUpstreamUrl = Boolean(m.upstream && /^https?:\/\//.test(m.upstream));
+  const isBitTorrentNative = isMagnetArchive || !hasUpstreamUrl;
   const hasCanonicalSlug = Boolean(orgPart && namePart && !orgPart.includes(" ") && !namePart.includes(" "));
   const hasHfRepoId = Boolean(!isMagnetArchive && hasCanonicalSlug);
   const supportsSlices =
@@ -760,9 +783,6 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
             <span className="text-ink-dim">{namePart}</span>
           </nav>
           <div className="flex items-center gap-2 flex-wrap">
-            <span>
-              {t("detail.header.kindEvent", { kind: m.event.kind, id: truncHex(m.event.id, 6, 4) })}
-            </span>
             <button
               type="button"
               onClick={() => setShareOpen((v) => !v)}
@@ -776,19 +796,115 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
               <Share2 className="w-3 h-3" aria-hidden="true" />
               {t("detail.share.button")}
             </button>
-            <button
-              type="button"
-              onClick={() => setBadgeOpen((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider transition-colors cursor-pointer ${
-                badgeOpen
-                  ? "border-primary bg-primary-tint text-primary"
-                  : "border-edge-strong bg-panel-subtle text-ink-dim hover:border-primary hover:text-primary"
-              }`}
-              title={t("detail.badge.title")}
-            >
-              <Award className="w-3 h-3" aria-hidden="true" />
-              {t("detail.badge.button")}
-            </button>
+
+            <div className="relative" ref={moreMenuRef}>
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+                onClick={() => setMoreOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider transition-colors cursor-pointer ${
+                  moreOpen || badgeOpen
+                    ? "border-primary bg-primary-tint text-primary"
+                    : "border-edge-strong bg-panel-subtle text-ink-dim hover:border-primary hover:text-primary"
+                }`}
+                title={t("detail.more.title")}
+              >
+                <MoreHorizontal className="w-3 h-3" aria-hidden="true" />
+                {t("detail.more.button")}
+              </button>
+
+              {moreOpen && (
+                <div
+                  role="menu"
+                  aria-label={t("detail.more.title")}
+                  className="absolute right-0 top-[calc(100%+4px)] z-40 min-w-[210px] rounded border border-edge-strong bg-panel/98 backdrop-blur-md shadow-xl p-1 space-y-0.5 font-mono text-[11px]"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setBadgeOpen((v) => !v);
+                      setMoreOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-ink hover:bg-panel-elevated cursor-pointer"
+                  >
+                    <Award className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
+                    <span>{t("detail.badge.button")}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      copy("pub", publisherNpub);
+                      setMoreOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-ink hover:bg-panel-elevated cursor-pointer"
+                    title={t("detail.publisher.copyNpubTitle", { npub: publisherNpub })}
+                  >
+                    {copied === "pub" ? (
+                      <Check className="w-3.5 h-3.5 text-ok shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-ink-dim shrink-0" aria-hidden="true" />
+                    )}
+                    <span>{copied === "pub" ? t("detail.copied") : t("detail.more.copyNpub")}</span>
+                  </button>
+
+                  {hasHfRepoId && !isOnionBrowser() && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={hfCheck.status === "checking"}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        void checkHfUpstream();
+                      }}
+                      className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-ink hover:bg-panel-elevated disabled:opacity-50 cursor-pointer"
+                      title={t("detail.hf.checkTitle")}
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 text-info shrink-0 ${hfCheck.status === "checking" ? "animate-spin" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span>{hfCheck.status === "checking" ? t("detail.hf.checking") : t("detail.hf.check")}</span>
+                    </button>
+                  )}
+
+                  {!activePublisherEntry?.labVerified && upstreamClaimRepo && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setClaimOpen(true);
+                        setMoreOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-ink hover:bg-panel-elevated cursor-pointer"
+                      title={t("detail.claim.titleFor", { repo: orgPart || upstreamClaimRepo })}
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        {orgPart ? t("detail.claim.asOrg", { org: orgPart }) : t("detail.claim.model")}
+                      </span>
+                    </button>
+                  )}
+
+                  <div className="border-t border-edge/80 mt-1 pt-1">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setTab("reports");
+                        setMoreOpen(false);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded px-2.5 py-1 text-[10px] text-ink-faint hover:bg-panel-elevated hover:text-ink cursor-pointer"
+                    >
+                      <span>{t("detail.header.kindEvent", { kind: m.event.kind, id: truncHex(m.event.id, 6, 4) })}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -880,39 +996,37 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
           </div>
         )}
 
-        {/* Title + badges */}
+        {/* Title + concise status */}
         <div className="space-y-2.5">
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
               {m.title}
             </h1>
             <TypeBadge type={m.type} />
-            {publisherRelation?.isOvermuted && (
-              <Badge tone="danger">
-                <ShieldAlert className="w-3 h-3" aria-hidden="true" />
-                {t("detail.badge.overmuted")}
-              </Badge>
-            )}
-            {!hashesPublished && (
-              <Badge tone="unverified">
-                <ShieldAlert className="w-3 h-3" aria-hidden="true" />
-                {t("detail.badge.noSha")}
-              </Badge>
-            )}
-            {trust?.signatureValid ? (
-              <Badge tone="verified">
-                <ShieldCheck className="w-3 h-3" aria-hidden="true" />
-                {t("detail.badge.sigValid")}
-              </Badge>
-            ) : (
+            {!trust?.signatureValid ? (
               <Badge tone="danger">
                 <ShieldAlert className="w-3 h-3" aria-hidden="true" />
                 {t("detail.badge.sigInvalid")}
               </Badge>
+            ) : publisherRelation?.isOvermuted ? (
+              <Badge tone="danger">
+                <ShieldAlert className="w-3 h-3" aria-hidden="true" />
+                {t("detail.badge.overmuted")}
+              </Badge>
+            ) : !hashesPublished ? (
+              <Badge tone="unverified">
+                <ShieldAlert className="w-3 h-3" aria-hidden="true" />
+                {t("detail.badge.noSha")}
+              </Badge>
+            ) : (
+              <Badge tone="verified">
+                <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                {t("detail.badge.sigValid")}
+              </Badge>
             )}
           </div>
 
-          <div className="flex items-center gap-2.5 flex-wrap font-mono text-xs">
+          <div className="flex items-center gap-2 flex-wrap font-mono text-xs">
             <span className="text-ink-faint">{t("detail.publisher.label")}</span>
             <Link
               to={`/p/${publisherNpub}`}
@@ -930,7 +1044,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
               </span>
               {publisherRelation && <SocialDistanceBadge relation={publisherRelation} size={15} />}
             </Link>
-            {activePublisherEntry?.labVerified && (
+            {activePublisherEntry?.labVerified ? (
               <Badge
                 tone="verified"
                 className="border-primary/60 bg-primary-tint text-primary font-semibold"
@@ -938,15 +1052,15 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                 <ShieldCheck className="w-3 h-3" aria-hidden="true" />
                 {t("detail.publisher.officialLab")}
               </Badge>
-            )}
-            {lightning?.nip05Verified && lightning.nip05Display && (
-              <Link to={`/p/${publisherNpub}`}>
-                <Badge tone="verified" className="normal-case tracking-normal hover:border-primary">
-                  <Check className="w-3 h-3" aria-hidden="true" />
-                  {lightning.nip05Display}
-                </Badge>
+            ) : lightning?.nip05Verified && lightning.nip05Display ? (
+              <Link
+                to={`/p/${publisherNpub}`}
+                className="inline-flex items-center gap-1 text-[11px] text-ok hover:underline"
+              >
+                <Check className="w-3 h-3" aria-hidden="true" />
+                <span>{lightning.nip05Display}</span>
               </Link>
-            )}
+            ) : null}
             {publisherResolution && publisherResolution.coSigners.length > 0 && (
               <span
                 className="inline-flex items-center gap-1 rounded border border-ok/35 bg-ok-tint/60 px-1.5 py-0.5 text-[10px] font-semibold text-ok"
@@ -954,29 +1068,6 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
               >
                 <Check className="w-3 h-3" aria-hidden="true" />
                 {t("detail.publisher.coSigned", { count: publisherResolution.coSigners.length })}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => copy("pub", publisherNpub)}
-              className="inline-flex items-center gap-1 rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[11px] text-ink-dim hover:border-primary hover:text-ink transition-colors cursor-pointer"
-              title={t("detail.publisher.copyNpubTitle", { npub: publisherNpub })}
-              aria-label={t("detail.publisher.copyNpubAria", { npub: publisherNpub })}
-            >
-              {copied === "pub" ? (
-                <Check className="w-3 h-3 text-ok" aria-hidden="true" />
-              ) : (
-                <Copy className="w-3 h-3 text-ink-faint" aria-hidden="true" />
-              )}
-              <span>{copied === "pub" ? t("detail.copied") : t("detail.publisher.npub")}</span>
-            </button>
-            {publisherRelation && (publisherRelation.distance !== null || publisherRelation.isMuted || publisherRelation.isOvermuted) && (
-              <span className={
-                publisherRelation.isOvermuted || publisherRelation.isMuted ? "text-warn"
-                  : (publisherRelation.distance ?? Infinity) <= 1 ? "text-ok"
-                  : publisherRelation.distance === 2 ? "text-info" : "text-ink-faint"
-              }>
-                · {publisherRelation.description}
               </span>
             )}
             <button
@@ -1000,24 +1091,6 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                   ? t("detail.follow.followingNostr")
                   : t("detail.follow.follow")}
             </button>
-            {!activePublisherEntry?.labVerified && upstreamClaimRepo && (
-              <button
-                type="button"
-                onClick={() => setClaimOpen((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition-colors cursor-pointer ${
-                  claimOpen
-                    ? "border-primary bg-primary-tint text-primary"
-                    : "border-edge bg-panel-subtle text-ink-faint hover:border-primary hover:text-primary"
-                }`}
-                title={t("detail.claim.titleFor", { repo: orgPart || upstreamClaimRepo })}
-              >
-                <ShieldCheck className="w-3 h-3" aria-hidden="true" />
-                {orgPart ? t("detail.claim.asOrg", { org: orgPart }) : t("detail.claim.model")}
-              </button>
-            )}
-            {trust && trust.warnings.length > 0 && (
-              <span className="text-warn">· {trust.warnings.join(" · ")}</span>
-            )}
           </div>
 
           {/* Multi-Publisher / Co-Signer Switcher */}
@@ -1063,78 +1136,81 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
           )}
         </div>
 
-        {/* Metadata chip strip */}
-        <div className="flex items-center gap-2 flex-wrap pt-1">
-          {m.license && <Chip>{t("detail.chip.license", { value: m.license })}</Chip>}
-          {m.architecture && <Chip>{t("detail.chip.arch", { value: m.architecture })}</Chip>}
-          {m.quantization && <Chip tone="primary">{t("detail.chip.quant", { value: m.quantization })}</Chip>}
-          {m.params && <Chip>{t("detail.chip.params", { value: m.params })}</Chip>}
-          {m.totalSize > 0 && <Chip>{t("detail.chip.size", { value: humanSize(m.totalSize) })}</Chip>}
-          {m.formats.map((f) => (
-            <Chip key={f}>{f}</Chip>
-          ))}
-          {m.revision &&
-            (upstreamRevUrl ? (
+        {/* Clean Key-Specs & Source Bar */}
+        <div className="flex items-center justify-between gap-3 flex-wrap pt-2 border-t border-edge/70">
+          <div className="flex items-center gap-x-2.5 gap-y-1 flex-wrap font-mono text-xs text-ink-dim tabular-nums">
+            {m.totalSize > 0 && (
+              <span className="font-semibold text-ink">{humanSize(m.totalSize)}</span>
+            )}
+            {m.params && (
+              <>
+                <span className="text-edge-strong">·</span>
+                <span className="font-semibold text-ink">{m.params}</span>
+              </>
+            )}
+            {m.formats.length > 0 && (
+              <>
+                <span className="text-edge-strong">·</span>
+                <span className="uppercase">{m.formats.slice(0, 2).join(" / ")}</span>
+              </>
+            )}
+            {m.quantization && (
+              <>
+                <span className="text-edge-strong">·</span>
+                <span className="font-semibold text-primary">{m.quantization}</span>
+              </>
+            )}
+            {m.license && (
+              <>
+                <span className="text-edge-strong">·</span>
+                <span>{m.license}</span>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {isBitTorrentNative ? (
+              <span
+                className="inline-flex items-center gap-1 rounded border border-info/45 bg-info-tint px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-info"
+                title={t("detail.chip.btNativeTitle")}
+              >
+                <Magnet className="w-2.5 h-2.5" aria-hidden="true" />
+                {t("detail.chip.btNative")}
+              </span>
+            ) : (
               <a
-                href={upstreamRevUrl}
+                href={m.upstream}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded border border-info/40 bg-info-tint px-2 py-0.5 font-mono text-[10px] font-medium text-info hover:underline"
+                className="inline-flex items-center gap-1 rounded border border-edge-strong bg-panel-subtle px-2 py-0.5 font-mono text-[10px] font-medium text-ink-dim hover:border-primary hover:text-primary transition-colors"
               >
-                {t("detail.chip.revision", { value: truncHex(m.revision, 8, 0) })}
+                {t("detail.chip.upstream")}
                 <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
               </a>
-            ) : (
-              <Chip tone="info">{t("detail.chip.revision", { value: truncHex(m.revision, 10, 0) })}</Chip>
-            ))}
-          {m.upstream && /^https?:\/\//.test(m.upstream) && (
-            <a
-              href={m.upstream}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded border border-edge-strong bg-panel-subtle px-2 py-0.5 font-mono text-[10px] text-ink-dim hover:border-primary hover:text-primary"
-            >
-              {t("detail.chip.upstream")}
-              <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
-            </a>
-          )}
-          {lineage && (lineage.totalNodes >= 2 || lineage.externalBaseModel) && (
-            <button
-              type="button"
-              onClick={() => setTab("lineage")}
-              className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary-tint px-2 py-0.5 font-mono text-[10px] font-medium text-primary hover:border-primary transition-colors cursor-pointer"
-              title={t("detail.chip.lineageTitle")}
-            >
-              <GitBranch className="w-2.5 h-2.5" aria-hidden="true" />
-              {t("detail.chip.lineage", { count: lineage.totalMatched })}
-            </button>
-          )}
-          {pyFiles.length > 0 && (
-            <button
-              type="button"
-              onClick={openPythonAudit}
-              className="inline-flex items-center gap-1 rounded border border-warn/50 bg-warn-tint px-2 py-0.5 font-mono text-[10px] font-semibold text-warn hover:bg-warn hover:text-on-primary transition-colors cursor-pointer"
-              title={t("detail.audit.pyTitle")}
-            >
-              <ShieldAlert className="w-2.5 h-2.5" aria-hidden="true" />
-              {tCount("detail.audit.py", pyFiles.length)}
-            </button>
-          )}
-          {hasHfRepoId && !isOnionBrowser() && (
-            <button
-              type="button"
-              onClick={checkHfUpstream}
-              disabled={hfCheck.status === "checking"}
-              className="inline-flex items-center gap-1 rounded border border-edge-strong bg-panel-subtle px-2 py-0.5 font-mono text-[10px] font-medium text-ink-dim hover:border-primary hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
-              title={t("detail.hf.checkTitle")}
-            >
-              <RefreshCw
-                className={`w-2.5 h-2.5 ${hfCheck.status === "checking" ? "animate-spin" : ""}`}
-                aria-hidden="true"
-              />
-              {hfCheck.status === "checking" ? t("detail.hf.checking") : t("detail.hf.check")}
-            </button>
-          )}
+            )}
+            {lineage && (lineage.totalNodes >= 2 || lineage.externalBaseModel) && (
+              <button
+                type="button"
+                onClick={() => setTab("lineage")}
+                className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary-tint px-2 py-0.5 font-mono text-[10px] font-medium text-primary hover:border-primary transition-colors cursor-pointer"
+                title={t("detail.chip.lineageTitle")}
+              >
+                <GitBranch className="w-2.5 h-2.5" aria-hidden="true" />
+                {t("detail.chip.lineage", { count: lineage.totalMatched })}
+              </button>
+            )}
+            {pyFiles.length > 0 && (
+              <button
+                type="button"
+                onClick={openPythonAudit}
+                className="inline-flex items-center gap-1 rounded border border-warn/50 bg-warn-tint px-2 py-0.5 font-mono text-[10px] font-semibold text-warn hover:bg-warn hover:text-on-primary transition-colors cursor-pointer"
+                title={t("detail.audit.pyTitle")}
+              >
+                <ShieldAlert className="w-2.5 h-2.5" aria-hidden="true" />
+                {tCount("detail.audit.py", pyFiles.length)}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Immutable Revisions Switcher (when 2+ distinct revisions are archived) */}
@@ -2455,6 +2531,39 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                 </div>
               </div>
             </div>
+
+            {(m.architecture || m.revision) && (
+              <div className="grid grid-cols-2 gap-2 font-mono text-[10px]">
+                {m.architecture && (
+                  <div className="rounded border border-edge bg-panel-subtle px-2.5 py-2">
+                    <div className="text-ink-faint uppercase">{t("detail.torrent.archLabel")}</div>
+                    <div className="text-ink font-semibold mt-0.5 truncate" title={m.architecture}>
+                      {m.architecture}
+                    </div>
+                  </div>
+                )}
+                {m.revision && (
+                  <div className="rounded border border-edge bg-panel-subtle px-2.5 py-2">
+                    <div className="text-ink-faint uppercase">{t("detail.torrent.revLabel")}</div>
+                    {upstreamRevUrl ? (
+                      <a
+                        href={upstreamRevUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-info font-semibold mt-0.5 hover:underline"
+                      >
+                        <span>{truncHex(m.revision, 10, 0)}</span>
+                        <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
+                      </a>
+                    ) : (
+                      <div className="text-info font-semibold mt-0.5 truncate">
+                        {truncHex(m.revision, 10, 0)}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {m.categories.length > 0 && (
               <div className="flex items-center gap-1.5 flex-wrap pt-1">

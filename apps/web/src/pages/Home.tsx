@@ -8,8 +8,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowRight, Check, Clock, Copy, Flame, Layers, Search as SearchIcon, ShieldCheck } from "lucide-react";
 import type { ParsedModelEvent } from "@nostrface/core";
-import { useModelFeed, useSwarmHealth } from "../lib/feed";
+import { archiveFileCount, useModelFeed, useSwarmHealth } from "../lib/feed";
 import { resolveHealth } from "../lib/health";
+import { canonicalOrgOf, classifyFamily, MAJOR_FAMILIES } from "../lib/families";
 import { loadRelays } from "../lib/store";
 import { getSocialRelation, shouldHideAuthor, useSocialGraph } from "../lib/socialGraph";
 import { downloadCommandFor, humanSize, relativeTime, truncHex } from "../lib/format";
@@ -28,7 +29,6 @@ import CatalogStatsStrip, { computeCatalogKpi } from "../components/CatalogStats
 import PublisherBadge from "../components/PublisherBadge";
 import ForestPreviewCard from "../components/ForestPreviewCard";
 import Swarm3DPreviewCard from "../components/Swarm3DPreviewCard";
-import { MAJOR_FAMILIES } from "../lib/families";
 import pkg from "../../package.json";
 
 type HeroTab = "search" | "seed" | "install";
@@ -38,13 +38,7 @@ const AUTO_SEED_CMD = "nf pledge";
 const DOCKER_PLEDGE_CMD =
   "docker run -d --name nostrface-seeder -p 51413:51413/tcp -p 51413:51413/udp -v nf-data:/data ghcr.io/nostrface/nf pledge --disk 50G --upload-limit 5M --yes";
 
-const FLAGSHIP_MODEL_ID = "deepseek-ai/deepseek-v4.1-flash-1214";
-const PROMOTED_MODEL_IDS = [
-  "radixark/qwen4-35b-a3b-nvfp4",
-  "unsloth/qwen4-35b-a3b-gguf",
-  "deepseek-ai/deepseek-r1",
-  "mistralai/mistral-7b-v0.1",
-];
+const FLAGSHIP_MIN_BYTES = 10 * 1000 ** 3; // 10 GB minimum for flagship spotlight when available
 
 function archivePath(m: ParsedModelEvent): string {
   if (m.modelId && m.modelId.includes("/")) {
@@ -113,33 +107,38 @@ export default function Home() {
 
   const kpi = useMemo(() => computeCatalogKpi(catalog), [catalog]);
 
-  // Flagship spotlight: DeepSeek-V4.1-Flash-1214 (promoted at top of showcase)
+  // Flagship spotlight: top actively-seeded model (>= 10 GB preferred), dynamically ranked live
   const flagshipModel = useMemo(() => {
-    const matches = catalog.filter(
-      (r) => r.m.modelId.toLowerCase() === FLAGSHIP_MODEL_ID,
-    );
-    if (matches.length === 0) return null;
-    matches.sort((a, b) => b.m.event.created_at - a.m.event.created_at);
-    return matches[0];
+    const onlyModels = catalog.filter((r) => r.m.type === "model");
+    if (onlyModels.length === 0) return null;
+    const rank = (a: (typeof catalog)[number], b: (typeof catalog)[number]) => {
+      const aV2 = a.m.infoHashV2 ? 1 : 0;
+      const bV2 = b.m.infoHashV2 ? 1 : 0;
+      return (
+        b.health.seeders - a.health.seeders ||
+        bV2 - aV2 ||
+        b.m.totalSize - a.m.totalSize ||
+        b.m.event.created_at - a.m.event.created_at
+      );
+    };
+    const major = onlyModels.filter((r) => r.m.totalSize >= FLAGSHIP_MIN_BYTES && r.health.seeders > 0);
+    const pool = major.length > 0 ? major : onlyModels;
+    return [...pool].sort(rank)[0] ?? null;
   }, [catalog]);
 
-  // Featured Models: blend promoted recent drops + healthiest SHA-256 verified swarms (deduped by modelId)
+  // Featured Models: top 3 live P2P model swarms diversified across distinct orgs & families
   const featuredModels = useMemo(() => {
     const onlyModels = catalog.filter((r) => r.m.type === "model");
     const pool = onlyModels.length >= 3 ? onlyModels : catalog;
     const seenIds = new Set<string>();
-    if (flagshipModel) seenIds.add(flagshipModel.m.modelId.toLowerCase());
-    const out: typeof catalog = [];
-
-    for (const wanted of PROMOTED_MODEL_IDS) {
-      if (out.length >= 2) break;
-      const hit = pool
-        .filter((r) => r.m.modelId.toLowerCase() === wanted && !seenIds.has(wanted))
-        .sort((a, b) => b.m.event.created_at - a.m.event.created_at)[0];
-      if (hit) {
-        seenIds.add(wanted);
-        out.push(hit);
-      }
+    const seenOrgs = new Set<string>();
+    const seenFamilies = new Set<string>();
+    if (flagshipModel) {
+      seenIds.add(flagshipModel.m.modelId.toLowerCase());
+      const fOrg = canonicalOrgOf(flagshipModel.m.modelId);
+      if (fOrg) seenOrgs.add(fOrg);
+      const fFam = classifyFamily(flagshipModel.m);
+      if (fFam) seenFamilies.add(fFam);
     }
 
     const sorted = [...pool].sort((a, b) => {
@@ -148,9 +147,26 @@ export default function Home() {
       return (
         b.health.seeders - a.health.seeders ||
         bHash - aHash ||
+        b.m.totalSize - a.m.totalSize ||
         b.m.event.created_at - a.m.event.created_at
       );
     });
+
+    const out: typeof catalog = [];
+    // Pass 1: diversify across distinct labs and model families
+    for (const row of sorted) {
+      if (out.length >= 3) break;
+      const mid = row.m.modelId.toLowerCase();
+      if (seenIds.has(mid)) continue;
+      const org = canonicalOrgOf(row.m.modelId);
+      const fam = classifyFamily(row.m);
+      if ((org && seenOrgs.has(org)) || (fam && seenFamilies.has(fam))) continue;
+      seenIds.add(mid);
+      if (org) seenOrgs.add(org);
+      if (fam) seenFamilies.add(fam);
+      out.push(row);
+    }
+    // Pass 2: fill any remaining slots with highest-seeded distinct models
     for (const row of sorted) {
       if (out.length >= 3) break;
       const mid = row.m.modelId.toLowerCase();
@@ -558,11 +574,13 @@ export default function Home() {
           </Link>
         </div>
 
-        {/* Promoted Flagship Spotlight (DeepSeek-V4.1-Flash-1214) */}
+        {/* Dynamic Flagship Spotlight (top actively-seeded archive) */}
         {flagshipModel && (() => {
           const { m, health } = flagshipModel;
           const isCopied = copiedId === m.infoHashHex;
           const path = archivePath(m);
+          const fileCount = archiveFileCount(m);
+          const hasV2 = Boolean(m.infoHashV2);
           return (
             <Panel className="ow-bar-host p-5 sm:p-6 border-primary/50 bg-gradient-to-br from-panel via-panel to-primary-tint/20 space-y-4">
               <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -572,10 +590,10 @@ export default function Home() {
                       <Flame className="w-3 h-3" aria-hidden="true" />
                       {t("home.flagship.badge")}
                     </Badge>
-                    <Chip>{m.params ?? "763B"}</Chip>
-                    <Chip>{humanSize(m.totalSize)}</Chip>
-                    <Chip>{m.license ?? "MIT"}</Chip>
-                    <span className="text-ink-faint">{t("home.flagship.sliceReady")}</span>
+                    {m.params && <Chip>{m.params}</Chip>}
+                    {m.totalSize > 0 && <Chip>{humanSize(m.totalSize)}</Chip>}
+                    {m.license && <Chip>{m.license}</Chip>}
+                    {hasV2 && <span className="text-ink-faint">{t("home.flagship.sliceReady")}</span>}
                   </div>
                   <Link
                     to={path}
@@ -584,7 +602,9 @@ export default function Home() {
                     {m.modelId}
                   </Link>
                   <p className="font-mono text-xs text-ink-dim max-w-2xl">
-                    {tCount("home.flagship.summary", m.files.length)}
+                    {fileCount > 0 && hasV2
+                      ? tCount("home.flagship.summary", fileCount)
+                      : t("home.flagship.summaryLive")}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap shrink-0">
@@ -601,13 +621,15 @@ export default function Home() {
                     )}
                     {isCopied ? t("home.copied") : t("home.copyPull")}
                   </Button>
-                  <Link
-                    to={`${path}#slices`}
-                    className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel-subtle px-3 py-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-ink hover:border-primary hover:text-primary transition-colors"
-                  >
-                    <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-                    {t("home.flagship.seedSlice")}
-                  </Link>
+                  {hasV2 && (
+                    <Link
+                      to={`${path}#slices`}
+                      className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel-subtle px-3 py-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-ink hover:border-primary hover:text-primary transition-colors"
+                    >
+                      <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                      {t("home.flagship.seedSlice")}
+                    </Link>
+                  )}
                 </div>
               </div>
               <div className="flex items-center justify-between gap-4 flex-wrap pt-3 border-t border-edge/80">
@@ -618,7 +640,7 @@ export default function Home() {
                   mode="seeders"
                 />
                 <div className="flex items-center gap-4 font-mono text-[11px] text-ink-faint">
-                  <span>{tCount("home.flagship.files", m.files.length)}</span>
+                  {fileCount > 0 && <span>{tCount("home.flagship.files", fileCount)}</span>}
                   <Link to={path} className="text-primary font-semibold hover:underline">
                     {t("home.flagship.open")}
                   </Link>
