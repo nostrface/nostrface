@@ -249,9 +249,9 @@ export default function Search() {
         {/* Left Sidebar Facets */}
         <aside
           aria-label={t("browse.search.filtersAria")}
-          className={`${mobileFiltersOpen ? "block" : "hidden"} lg:block`}
+          className={`${mobileFiltersOpen ? "block" : "hidden"} lg:block min-w-0`}
         >
-          <Panel className="p-4 space-y-4">
+          <Panel className="p-4 space-y-4 min-w-0 overflow-hidden">
             <div className="flex items-center justify-between border-b border-edge pb-3">
               <div className="flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-widest text-ink">
                 <SlidersHorizontal className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
@@ -269,7 +269,7 @@ export default function Search() {
             </div>
 
             {/* Type (All / Model / Dataset) */}
-            <fieldset className="space-y-1.5 border-b border-edge pb-4">
+            <fieldset className="min-w-0 space-y-1.5 border-b border-edge pb-4">
               <legend className="font-mono text-[10px] font-semibold uppercase tracking-widest text-ink-faint mb-2">
                 {t("browse.search.type")}
               </legend>
@@ -314,7 +314,7 @@ export default function Search() {
             </fieldset>
 
             {/* Mirrors (IPFS fallback) */}
-            <fieldset className="space-y-1.5 border-b border-edge pb-4">
+            <fieldset className="min-w-0 space-y-1.5 border-b border-edge pb-4">
               <legend
                 className="font-mono text-[10px] font-semibold uppercase tracking-widest text-ink-faint mb-2"
                 title={t("browse.search.mirrorsTitle")}
@@ -344,7 +344,7 @@ export default function Search() {
             </fieldset>
 
             {/* Social Graph (Web-of-Trust follow distance) */}
-            <fieldset className="space-y-1.5 border-b border-edge pb-4">
+            <fieldset className="min-w-0 space-y-1.5 border-b border-edge pb-4">
               <legend
                 className="font-mono text-[10px] font-semibold uppercase tracking-widest text-ink-faint mb-2"
                 title={t("browse.search.socialTitle")}
@@ -418,6 +418,7 @@ export default function Search() {
               selected={s.license}
               counts={facetCounts(rows, s, "license")}
               onToggle={(v) => toggle("license", v)}
+              hideZero
             />
 
             {s.type !== "dataset" && (
@@ -436,6 +437,7 @@ export default function Search() {
                   selected={s.arch}
                   counts={facetCounts(rows, s, "arch")}
                   onToggle={(v) => toggle("arch", v)}
+                  hideZero
                 />
                 <FacetCheckboxGroup
                   title={t("browse.search.quantization")}
@@ -443,6 +445,7 @@ export default function Search() {
                   selected={s.quant}
                   counts={facetCounts(rows, s, "quant")}
                   onToggle={(v) => toggle("quant", v)}
+                  hideZero
                 />
               </>
             )}
@@ -456,6 +459,7 @@ export default function Search() {
               selected={s.org}
               counts={facetCounts(rows, s, "org")}
               onToggle={(v) => toggle("org", v)}
+              hideZero
             />
           </Panel>
         </aside>
@@ -680,6 +684,7 @@ function FacetCheckboxGroup({
   onToggle,
   toneMap,
   hint,
+  hideZero = false,
 }: {
   title: string;
   options: string[];
@@ -689,24 +694,29 @@ function FacetCheckboxGroup({
   onToggle: (v: string) => void;
   toneMap?: Record<string, string>;
   hint?: string;
+  hideZero?: boolean;
 }) {
-  if (options.length === 0) return null;
+  const visible = hideZero
+    ? options.filter((o) => (counts.get(o) ?? 0) > 0 || selected.includes(o))
+    : options;
+  if (visible.length === 0) return null;
   return (
-    <fieldset className="space-y-1 border-b border-edge pb-4 last:border-b-0 last:pb-0">
+    <fieldset className="min-w-0 space-y-1 border-b border-edge pb-4 last:border-b-0 last:pb-0">
       <legend
         className="font-mono text-[10px] font-semibold uppercase tracking-widest text-ink-faint mb-2"
         title={hint}
       >
         {title}
       </legend>
-      {options.map((o) => {
+      {visible.map((o) => {
         const checked = selected.includes(o);
         const count = counts.get(o) ?? 0;
         const tone = toneMap?.[o] ?? (checked ? "text-ink font-semibold" : "text-ink-dim");
+        const label = labels?.[o] ?? o;
         return (
           <label
             key={o}
-            className="flex items-center justify-between gap-2 py-1 px-1.5 rounded hover:bg-panel-elevated/70 cursor-pointer font-mono text-xs"
+            className="flex w-full min-w-0 items-center justify-between gap-2 py-1 px-1.5 rounded hover:bg-panel-elevated/70 cursor-pointer font-mono text-xs"
           >
             <span className="flex items-center gap-2 min-w-0">
               <input
@@ -715,8 +725,11 @@ function FacetCheckboxGroup({
                 onChange={() => onToggle(o)}
                 className="rounded accent-primary shrink-0"
               />
-              <span className={`truncate ${count === 0 && !checked ? "opacity-50" : ""} ${tone}`}>
-                {labels?.[o] ?? o}
+              <span
+                title={label}
+                className={`truncate ${count === 0 && !checked ? "opacity-50" : ""} ${tone}`}
+              >
+                {label}
               </span>
             </span>
             <span className="text-[11px] text-ink-faint tabular-nums shrink-0">{count}</span>
