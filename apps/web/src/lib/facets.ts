@@ -7,7 +7,7 @@
  *   (comma-separated, OR within a facet, AND across facets), sort, per, page.
  */
 import type { ModelType, ParsedModelEvent } from "@nostrface/core";
-import { canonicalOrgOf, classifyFamily } from "./families";
+import { canonicalOrgOf, canonicalOrgSlug, classifyFamily } from "./families";
 import { healthBucket, type HealthBucket, type ModelHealth } from "./health";
 import type { SocialRelation } from "./socialGraph";
 
@@ -118,8 +118,8 @@ export function readFacetState(params: URLSearchParams): FacetState {
     health: list(params, "health"),
     arch: list(params, "arch"),
     quant: list(params, "quant"),
-    family: list(params, "family"),
-    org: list(params, "org"),
+    family: list(params, "family").map((v) => v.toLowerCase()),
+    org: [...new Set(list(params, "org").map((v) => canonicalOrgSlug(v)).filter(Boolean))],
     sort: sortRaw && SORTS.some((s) => s.value === sortRaw) ? sortRaw : "relevance",
     per: (PAGE_SIZES as readonly number[]).includes(perRaw) ? perRaw : 25,
     page: Number.isInteger(pageRaw) && pageRaw > 0 ? pageRaw : 1,

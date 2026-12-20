@@ -6,7 +6,7 @@
  */
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
-import { ArrowRight, BadgeCheck, GitBranch, ShieldCheck } from "lucide-react";
+import { ArrowRight, BadgeCheck, GitBranch, Layers, Orbit, ShieldCheck } from "lucide-react";
 import { useModelFeed, useSwarmHealth } from "../lib/feed";
 import { resolveHealth } from "../lib/health";
 import { shouldHideAuthor, useSocialGraph } from "../lib/socialGraph";
@@ -30,13 +30,13 @@ const ACCENT_STROKE: Record<AtlasAccent, string> = {
   warn: "var(--ow-warn)",
 };
 
-const ACCENT_TEXT: Record<AtlasAccent, string> = {
+export const ACCENT_TEXT: Record<AtlasAccent, string> = {
   primary: "text-primary",
   info: "text-info",
   warn: "text-warn",
 };
 
-const ACCENT_PILL: Record<AtlasAccent, string> = {
+export const ACCENT_PILL: Record<AtlasAccent, string> = {
   primary: "border-primary/40 bg-primary-tint text-primary",
   info: "border-info/40 bg-info-tint text-info",
   warn: "border-warn/40 bg-warn-tint text-warn",
@@ -82,13 +82,27 @@ export default function Families() {
           </p>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 flex-wrap shrink-0">
           <Link
             to="/discover/3d"
             className="ow-btn-primary inline-flex items-center gap-2 rounded bg-primary px-4 py-2.5 font-mono text-xs font-semibold uppercase tracking-wider text-on-primary hover:bg-primary-hover transition-colors"
           >
             <GitBranch className="w-4 h-4" aria-hidden="true" />
             <span>{t("browse.families.enterForest")}</span>
+          </Link>
+          <Link
+            to="/swarm/3d"
+            className="ow-btn-secondary inline-flex items-center gap-2 rounded border border-edge-strong bg-panel-subtle px-3.5 py-2.5 font-mono text-xs font-semibold uppercase tracking-wider text-ink hover:border-primary hover:text-primary transition-colors"
+          >
+            <Orbit className="w-4 h-4 text-primary" aria-hidden="true" />
+            <span>{t("shell.nav.galaxy3d")}</span>
+          </Link>
+          <Link
+            to="/models"
+            className="ow-btn-secondary inline-flex items-center gap-2 rounded border border-edge-strong bg-panel-subtle px-3.5 py-2.5 font-mono text-xs font-semibold uppercase tracking-wider text-ink-dim hover:border-primary hover:text-primary transition-colors"
+          >
+            <Layers className="w-4 h-4" aria-hidden="true" />
+            <span>{t("shell.nav.models")}</span>
           </Link>
         </div>
       </Panel>
@@ -175,14 +189,14 @@ export default function Families() {
 function FamilyCard({ item }: { item: FamilyTelemetry }) {
   const t = useT();
   const { family } = item;
-  const searchHref = `/search?type=model&family=${encodeURIComponent(family.id)}`;
+  const familyHref = `/families/${encodeURIComponent(family.id)}`;
   const forestHref = `/discover/3d?q=${encodeURIComponent(family.forestQuery)}`;
 
   return (
     <Panel className="p-4 flex flex-col justify-between gap-3.5 hover:border-primary/60 transition-colors group">
       <div className="space-y-3">
         {/* Card header */}
-        <div className="flex items-center gap-3">
+        <Link to={familyHref} className="flex items-center gap-3">
           <div className="w-10 h-10 rounded border border-edge-strong bg-panel-subtle flex items-center justify-center shrink-0">
             <FamilyMonogram id={family.id} accent={family.accent} />
           </div>
@@ -194,7 +208,7 @@ function FamilyCard({ item }: { item: FamilyTelemetry }) {
               {family.archBadge}
             </div>
           </div>
-        </div>
+        </Link>
 
         {/* Miniature SVG branching lineage schematic */}
         <div className="rounded border border-edge bg-panel-subtle px-2 py-1.5">
@@ -228,10 +242,10 @@ function FamilyCard({ item }: { item: FamilyTelemetry }) {
 
         <div className="flex items-center justify-between gap-2 border-t border-edge pt-2.5">
           <Link
-            to={searchHref}
+            to={familyHref}
             className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-primary hover:underline"
           >
-            <span>{t("browse.families.browseModels")}</span>
+            <span>{t("browse.families.exploreFamily")}</span>
           </Link>
           <Link
             to={forestHref}
@@ -330,7 +344,7 @@ function LabCard({ item }: { item: LabTelemetry }) {
   );
 }
 
-function SurvivalBar({
+export function SurvivalBar({
   seededPct,
   partialPct,
   atRiskPct,
@@ -354,7 +368,7 @@ function SurvivalBar({
   );
 }
 
-function FamilyLineageSchematic({
+export function FamilyLineageSchematic({
   schematic,
   accent,
 }: {
@@ -500,7 +514,7 @@ function FamilyLineageSchematic({
 }
 
 /** Official monochrome marks sourced from @lobehub/icons-static-svg (MIT). */
-function FamilyMonogram({ id, accent }: { id: FamilyId; accent: AtlasAccent }) {
+export function FamilyMonogram({ id, accent }: { id: FamilyId; accent: AtlasAccent }) {
   const cls = `w-5 h-5 ${ACCENT_TEXT[accent]}`;
   switch (id) {
     case "deepseek":

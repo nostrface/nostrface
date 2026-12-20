@@ -1577,6 +1577,18 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     flyToTree(pt, target);
   }, [focusHash, data, forest.nodes, flyToTree]);
 
+  // Deep-link ?q=<family> from /families -> /discover/3d?q=deepseek auto-flies to
+  // the top matching family tree once the forest layout finishes building.
+  const initialQueryParam = useMemo(() => (params.get("q") ?? "").trim().toLowerCase(), [params]);
+  const queryFlyAppliedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!initialQueryParam || focusHash || matchedTrees.length === 0) return;
+    if (queryFlyAppliedRef.current === initialQueryParam) return;
+    queryFlyAppliedRef.current = initialQueryParam;
+    setTourActive(false);
+    flyToTree(matchedTrees[0]);
+  }, [initialQueryParam, focusHash, matchedTrees, flyToTree]);
+
   // §3.4 weather engine input refresh (recompute cadence per feed change)
   useEffect(() => {
     weatherInputRef.current = forestWeatherInput(rows, !daylight, Date.now());

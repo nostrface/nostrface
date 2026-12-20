@@ -10,8 +10,10 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  Layers,
   LayoutGrid,
   Network,
+  Orbit,
   Radio,
   Search as SearchIcon,
   ShieldCheck,
@@ -285,8 +287,8 @@ export default function Discover({
   if (view === "tree") {
     return (
       <main className="flex h-[calc(100dvh-56px)] min-h-[500px] flex-col bg-[#05131b] font-mono text-xs text-slate-200">
-        <div className="flex items-center gap-4 flex-wrap border-b border-white/10 px-4 py-3">
-          <button className="text-emerald-300 hover:underline" onClick={() => setNav(type, pageParam, sort, "cards")}>
+        <div className="flex items-center gap-3 flex-wrap border-b border-white/10 px-4 py-2.5">
+          <button className="text-emerald-300 hover:underline cursor-pointer" onClick={() => setNav(type, pageParam, sort, "cards")}>
             {t("browse.discover.back")}
           </button>
           <h1 className="font-semibold tracking-widest uppercase">{type === "model" ? t("browse.discover.modelForest") : t("browse.discover.datasetForest")}</h1>
@@ -300,15 +302,31 @@ export default function Discover({
                   ? t("browse.discover.scopeNetwork")
                   : t("browse.discover.scopeFollows"),
           })}</span>
-          {import.meta.env.DEV && <button className="underline" onClick={() => {
-            const next = new URLSearchParams(params);
-            if (previewPublicCatalog) next.delete("catalog");
-            else next.set("catalog", "public");
-            setParams(next);
-          }}>{previewPublicCatalog ? t("browse.discover.useConfiguredRelays") : t("browse.discover.previewPublicCatalog")}</button>}
-          {feed.hasMore && <button className="ml-auto underline" disabled={feed.loadingOlder} onClick={() => void feed.loadOlder()}>
-            {feed.loadingOlder ? t("browse.discover.loading") : t("browse.discover.loadOlder")}
-          </button>}
+          <div className="inline-flex items-center gap-1.5 ml-auto flex-wrap">
+            <Link
+              to="/families"
+              className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/5 px-2 py-1 text-[11px] text-slate-200 hover:border-emerald-400/60 hover:text-emerald-300 transition-colors"
+            >
+              <Layers className="w-3 h-3" aria-hidden="true" />
+              <span>{t("shell.nav.families")}</span>
+            </Link>
+            <Link
+              to="/swarm/3d"
+              className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/5 px-2 py-1 text-[11px] text-slate-200 hover:border-emerald-400/60 hover:text-emerald-300 transition-colors"
+            >
+              <Orbit className="w-3 h-3" aria-hidden="true" />
+              <span>{t("shell.nav.galaxy3d")}</span>
+            </Link>
+            {import.meta.env.DEV && <button className="underline px-1 cursor-pointer" onClick={() => {
+              const next = new URLSearchParams(params);
+              if (previewPublicCatalog) next.delete("catalog");
+              else next.set("catalog", "public");
+              setParams(next);
+            }}>{previewPublicCatalog ? t("browse.discover.useConfiguredRelays") : t("browse.discover.previewPublicCatalog")}</button>}
+            {feed.hasMore && <button className="underline px-1 cursor-pointer" disabled={feed.loadingOlder} onClick={() => void feed.loadOlder()}>
+              {feed.loadingOlder ? t("browse.discover.loading") : t("browse.discover.loadOlder")}
+            </button>}
+          </div>
         </div>
         {sortedOfType.length ? (
           <Suspense fallback={<LoadingLine text={t("browse.discover.loadingForest")} />}>
@@ -463,6 +481,13 @@ export default function Discover({
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
+          <Link
+            to="/families"
+            className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel-subtle px-2.5 py-1.5 font-mono text-[11px] font-semibold text-ink-dim hover:border-primary hover:text-primary transition-colors"
+          >
+            <Layers className="w-3 h-3 text-info" aria-hidden="true" />
+            <span>{t("shell.nav.families")}</span>
+          </Link>
           <Segmented<ViewMode>
             ariaLabel={t("browse.discover.viewMode")}
             value={view}

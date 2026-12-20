@@ -15,7 +15,9 @@ import {
   Check,
   Copy,
   Database,
+  GitBranch,
   HardDrive,
+  Layers,
   Radio,
   ShieldCheck,
 } from "lucide-react";
@@ -269,6 +271,20 @@ export default function Swarm() {
           >
             <Box className="w-3.5 h-3.5" aria-hidden="true" />
             {t("account.swarm.galaxy")}
+          </Link>
+          <Link
+            to="/discover/3d"
+            className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel-subtle px-2.5 py-1.5 font-mono text-xs font-semibold text-ink-dim hover:border-primary hover:text-primary transition-colors"
+          >
+            <GitBranch className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+            {t("shell.nav.forest3d")}
+          </Link>
+          <Link
+            to="/families"
+            className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel-subtle px-2.5 py-1.5 font-mono text-xs font-semibold text-ink-dim hover:border-primary hover:text-primary transition-colors"
+          >
+            <Layers className="w-3.5 h-3.5 text-info" aria-hidden="true" />
+            {t("shell.nav.families")}
           </Link>
           <Segmented<Scope>
             ariaLabel={t("account.swarm.trustAria")}

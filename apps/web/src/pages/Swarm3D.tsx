@@ -39,6 +39,7 @@ import {
   Eye,
   EyeOff,
   GitBranch,
+  Layers,
   List,
   Pause,
   Play,
@@ -586,7 +587,7 @@ export default function Swarm3D() {
   const [searchParams] = useSearchParams();
   const focusParam = searchParams.get("focus");
 
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
   const [healthFilter, setHealthFilter] = useState<HealthFilter>("all");
   const [formatFilter, setFormatFilter] = useState<FormatFilter>("all");
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -2147,6 +2148,20 @@ export default function Swarm3D() {
               >
                 <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
                 {t("scene.backSwarm")}
+              </Link>
+              <Link
+                to="/discover/3d"
+                className="hidden sm:inline-flex items-center gap-1.5 rounded border border-edge bg-panel/80 backdrop-blur-md px-2.5 py-1.5 font-mono text-[11px] text-ink-dim hover:border-primary hover:text-primary transition-colors"
+              >
+                <GitBranch className="w-3 h-3 text-primary" aria-hidden="true" />
+                <span>{t("shell.nav.forest3d")}</span>
+              </Link>
+              <Link
+                to="/families"
+                className="hidden md:inline-flex items-center gap-1.5 rounded border border-edge bg-panel/80 backdrop-blur-md px-2.5 py-1.5 font-mono text-[11px] text-ink-dim hover:border-primary hover:text-primary transition-colors"
+              >
+                <Layers className="w-3 h-3 text-info" aria-hidden="true" />
+                <span>{t("shell.nav.families")}</span>
               </Link>
               <div className="inline-flex items-center gap-2.5 rounded border border-edge bg-panel/80 backdrop-blur-md px-3 py-1.5 font-mono text-[11px] tabular-nums">
                 <span className="font-display font-bold text-xs text-primary tracking-wide">

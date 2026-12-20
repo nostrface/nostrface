@@ -28,6 +28,7 @@ import CatalogStatsStrip, { computeCatalogKpi } from "../components/CatalogStats
 import PublisherBadge from "../components/PublisherBadge";
 import ForestPreviewCard from "../components/ForestPreviewCard";
 import Swarm3DPreviewCard from "../components/Swarm3DPreviewCard";
+import { MAJOR_FAMILIES } from "../lib/families";
 import pkg from "../../package.json";
 
 type HeroTab = "search" | "seed" | "install";
@@ -508,6 +509,32 @@ export default function Home() {
             p2pLive={kpi.p2pLive}
           />
           <ForestPreviewCard planted={kpi.total} />
+        </div>
+        <div className="rounded border border-edge bg-panel/90 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2 font-mono text-xs">
+            <Layers className="w-3.5 h-3.5 text-info shrink-0" aria-hidden="true" />
+            <Link to="/families" className="font-semibold text-ink hover:text-primary transition-colors">
+              {t("browse.families.title")}
+            </Link>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {MAJOR_FAMILIES.map((f) => (
+              <Link
+                key={f.id}
+                to={`/families/${f.id}`}
+                className="rounded border border-edge bg-panel-subtle px-2 py-0.5 font-mono text-[11px] text-ink-dim hover:border-primary hover:text-primary transition-colors"
+              >
+                {f.name}
+              </Link>
+            ))}
+            <Link
+              to="/families"
+              className="inline-flex items-center gap-1 pl-1.5 font-mono text-[11px] font-semibold text-primary hover:underline"
+            >
+              <span>{t("browse.families.viewAtlas")}</span>
+              <ArrowRight className="w-3 h-3" aria-hidden="true" />
+            </Link>
+          </div>
         </div>
       </div>
 

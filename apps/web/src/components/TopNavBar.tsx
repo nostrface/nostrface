@@ -1,11 +1,29 @@
 /**
  * TopNavBar — OpenWeights v2 Terminal Archive.
- * Brand mark, semantic <nav> with aria-current="page" underline, live relay pool status pill,
- * npub identity chip, 2-state color-scheme toggle, and responsive mobile drawer.
+ * Brand mark, compact 5-slot semantic <nav> (Models, Datasets, Explore ▾, Contribute ▾, Docs ▾),
+ * live relay pool status pill, npub identity chip, 2-state color-scheme toggle, and mobile drawer.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
-import { Menu, MessageSquare, Moon, Search as SearchIcon, Settings as SettingsIcon, Sun, X } from "lucide-react";
+import {
+  Activity,
+  Archive as ArchiveIcon,
+  BookOpen,
+  ChevronDown,
+  GitBranch,
+  Layers,
+  Menu,
+  MessageSquare,
+  Moon,
+  Orbit,
+  Search as SearchIcon,
+  Settings as SettingsIcon,
+  ShieldCheck,
+  Sun,
+  Terminal,
+  Upload,
+  X,
+} from "lucide-react";
 import { isImportedLocalKey, isNip07Available, loadOrCreateLocalKey } from "@nostrface/core";
 import { loadRelays, probeRelay, RELAYS_CHANGED_EVENT } from "../lib/store";
 import { getSocialRelation, setSocialGraphViewer, useSocialGraph } from "../lib/socialGraph";
@@ -23,15 +41,110 @@ import { LocaleToggle } from "./LocaleToggle";
 import { useT } from "../lib/i18n";
 import { isTabActive } from "../lib/tabActivity";
 
-const NAV_ITEMS = [
+type NavMenuId = "explore" | "contribute" | "docs";
+
+interface NavDropdownItem {
+  to: string;
+  labelKey: string;
+  descKey: string;
+  icon: ReactNode;
+  match: (pathname: string, search: string) => boolean;
+}
+
+interface NavDropdownGroup {
+  id: NavMenuId;
+  labelKey: string;
+  items: NavDropdownItem[];
+}
+
+const DIRECT_NAV_ITEMS = [
   { to: "/models", labelKey: "shell.nav.models", end: false },
   { to: "/datasets", labelKey: "shell.nav.datasets", end: false },
-  { to: "/families", labelKey: "shell.nav.families", end: false },
-  { to: "/swarm", labelKey: "shell.nav.swarm", end: false },
-  { to: "/archive", labelKey: "shell.nav.archive", end: false },
-  { to: "/publish", labelKey: "shell.nav.publish", end: false },
-  { to: "/cli", labelKey: "shell.nav.cli", end: false },
-  { to: "/guides", labelKey: "shell.nav.guides", end: false },
+];
+
+const NAV_DROPDOWNS: NavDropdownGroup[] = [
+  {
+    id: "explore",
+    labelKey: "shell.nav.explore",
+    items: [
+      {
+        to: "/families",
+        labelKey: "shell.nav.families",
+        descKey: "shell.nav.desc.families",
+        icon: <Layers className="w-3.5 h-3.5 text-info shrink-0" aria-hidden="true" />,
+        match: (p) => p === "/families" || p.startsWith("/families/"),
+      },
+      {
+        to: "/discover/3d",
+        labelKey: "shell.nav.forest3d",
+        descKey: "shell.nav.desc.forest3d",
+        icon: <GitBranch className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />,
+        match: (p, s) =>
+          p === "/discover/3d" || (p === "/discover" && new URLSearchParams(s).get("view") === "tree"),
+      },
+      {
+        to: "/swarm/3d",
+        labelKey: "shell.nav.galaxy3d",
+        descKey: "shell.nav.desc.galaxy3d",
+        icon: <Orbit className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />,
+        match: (p) => p === "/swarm/3d",
+      },
+      {
+        to: "/swarm",
+        labelKey: "shell.nav.swarm",
+        descKey: "shell.nav.desc.swarm",
+        icon: <Activity className="w-3.5 h-3.5 text-ok shrink-0" aria-hidden="true" />,
+        match: (p) => p === "/swarm",
+      },
+    ],
+  },
+  {
+    id: "contribute",
+    labelKey: "shell.nav.contribute",
+    items: [
+      {
+        to: "/archive",
+        labelKey: "shell.nav.archive",
+        descKey: "shell.nav.desc.archive",
+        icon: <ArchiveIcon className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />,
+        match: (p) => p === "/archive",
+      },
+      {
+        to: "/publish",
+        labelKey: "shell.nav.publish",
+        descKey: "shell.nav.desc.publish",
+        icon: <Upload className="w-3.5 h-3.5 text-info shrink-0" aria-hidden="true" />,
+        match: (p) => p === "/publish",
+      },
+    ],
+  },
+  {
+    id: "docs",
+    labelKey: "shell.nav.docs",
+    items: [
+      {
+        to: "/cli",
+        labelKey: "shell.nav.cli",
+        descKey: "shell.nav.desc.cli",
+        icon: <Terminal className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />,
+        match: (p) => p === "/cli",
+      },
+      {
+        to: "/guides",
+        labelKey: "shell.nav.guides",
+        descKey: "shell.nav.desc.guides",
+        icon: <BookOpen className="w-3.5 h-3.5 text-info shrink-0" aria-hidden="true" />,
+        match: (p) => p === "/guides" || p.startsWith("/guides/"),
+      },
+      {
+        to: "/persistence",
+        labelKey: "shell.footer.persistence",
+        descKey: "shell.nav.desc.persistence",
+        icon: <ShieldCheck className="w-3.5 h-3.5 text-warn shrink-0" aria-hidden="true" />,
+        match: (p) => p === "/persistence",
+      },
+    ],
+  },
 ];
 
 export default function TopNavBar() {
@@ -44,6 +157,9 @@ export default function TopNavBar() {
     checking: true,
   });
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<NavMenuId | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
   const { resolved, toggleQuick } = useTheme();
   const chatUi = usePublicChatUiState();
   const location = useLocation();
@@ -57,7 +173,47 @@ export default function TopNavBar() {
 
   useEffect(() => {
     setMobileOpen(false);
+    setOpenMenu(null);
   }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (navRef.current && !navRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenu(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenu]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+    };
+  }, []);
+
+  const cancelCloseTimer = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const scheduleCloseMenu = () => {
+    cancelCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      setOpenMenu(null);
+      closeTimerRef.current = null;
+    }, 120);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -130,22 +286,24 @@ export default function TopNavBar() {
         ? "connecting"
         : "online";
 
+  const params = new URLSearchParams(location.search);
   const isDiscoverDataset =
-    location.pathname === "/discover" &&
-    new URLSearchParams(location.search).get("type") === "dataset";
+    location.pathname === "/discover" && params.get("type") === "dataset";
+  const isDiscoverTree =
+    location.pathname === "/discover" && params.get("view") === "tree";
+
   const isNavActive = (to: string, routerActive: boolean) => {
     if (to === "/models") {
-      return (
-        routerActive ||
-        location.pathname === "/discover/3d" ||
-        (location.pathname === "/discover" && !isDiscoverDataset)
-      );
+      return routerActive || (location.pathname === "/discover" && !isDiscoverDataset && !isDiscoverTree);
     }
     if (to === "/datasets") {
-      return routerActive || isDiscoverDataset;
+      return routerActive || (isDiscoverDataset && !isDiscoverTree);
     }
     return routerActive;
   };
+  const isGroupActive = (group: NavDropdownGroup) =>
+    group.items.some((item) => item.match(location.pathname, location.search));
+
   const isSettingsActive = location.pathname.startsWith("/settings");
   const identityLabel = identity
     ? t("shell.nav.identityTitle", {
@@ -174,13 +332,87 @@ export default function TopNavBar() {
           </span>
         </Link>
 
-        {/* Primary nav (desktop) */}
-        <nav className="hidden lg:flex items-center gap-0.5 ml-2" aria-label={t("shell.nav.primaryAria")}>
-          {NAV_ITEMS.map((item) => (
+        {/* Primary nav (desktop): 5 clean top-level slots */}
+        <nav
+          ref={navRef}
+          className="hidden lg:flex items-center gap-1 ml-2"
+          aria-label={t("shell.nav.primaryAria")}
+        >
+          {DIRECT_NAV_ITEMS.map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end} className={linkCls(item.to)}>
               {t(item.labelKey)}
             </NavLink>
           ))}
+
+          {NAV_DROPDOWNS.map((group) => {
+            const active = isGroupActive(group);
+            const open = openMenu === group.id;
+            return (
+              <div
+                key={group.id}
+                className="relative"
+                onMouseEnter={() => {
+                  cancelCloseTimer();
+                  setOpenMenu(group.id);
+                }}
+                onMouseLeave={scheduleCloseMenu}
+              >
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={open}
+                  onClick={() => {
+                    cancelCloseTimer();
+                    setOpenMenu((cur) => (cur === group.id ? null : group.id));
+                  }}
+                  className={`ow-nav-link inline-flex items-center gap-1 h-14 px-2.5 font-mono text-xs font-medium tracking-wide whitespace-nowrap transition-colors cursor-pointer ${
+                    active || open ? "text-primary font-semibold" : "text-ink-dim hover:text-ink"
+                  }`}
+                >
+                  <span>{t(group.labelKey)}</span>
+                  <ChevronDown
+                    className={`w-3 h-3 transition-transform ${open ? "rotate-180 text-primary" : "opacity-70"}`}
+                    aria-hidden="true"
+                  />
+                </button>
+
+                {open && (
+                  <div
+                    role="menu"
+                    aria-label={t(group.labelKey)}
+                    className="absolute left-0 top-[calc(100%-4px)] z-50 min-w-[250px] rounded border border-edge-strong bg-panel/98 backdrop-blur-md shadow-xl p-1.5 space-y-0.5"
+                  >
+                    {group.items.map((item) => {
+                      const itemActive = item.match(location.pathname, location.search);
+                      return (
+                        <Link
+                          key={item.to}
+                          to={item.to}
+                          role="menuitem"
+                          onClick={() => setOpenMenu(null)}
+                          className={`flex items-start gap-2.5 rounded px-2.5 py-2 transition-colors ${
+                            itemActive
+                              ? "bg-primary-tint/80 text-primary"
+                              : "text-ink hover:bg-panel-elevated"
+                          }`}
+                        >
+                          <span className="mt-0.5">{item.icon}</span>
+                          <span className="min-w-0">
+                            <span className="block font-mono text-xs font-semibold leading-tight">
+                              {t(item.labelKey)}
+                            </span>
+                            <span className="block font-mono text-[10px] text-ink-faint leading-snug mt-0.5">
+                              {t(item.descKey)}
+                            </span>
+                          </span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </nav>
 
         {/* Right utilities */}
@@ -321,86 +553,116 @@ export default function TopNavBar() {
         <nav
           id="mobile-primary-nav"
           aria-label={t("shell.nav.mobileAria")}
-          className="lg:hidden border-t border-edge bg-panel px-4 py-3 space-y-1"
+          className="lg:hidden border-t border-edge bg-panel px-4 py-3 space-y-2 max-h-[calc(100dvh-56px)] overflow-y-auto"
         >
-          {NAV_ITEMS.map((item) => (
+          <div className="space-y-1">
+            {DIRECT_NAV_ITEMS.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) =>
+                  `block rounded px-3 py-2 font-mono text-xs font-semibold uppercase tracking-wider ${
+                    isNavActive(item.to, isActive)
+                      ? "bg-primary-tint text-primary border border-primary/40"
+                      : "text-ink-dim hover:bg-panel-elevated hover:text-ink"
+                  }`
+                }
+              >
+                {t(item.labelKey)}
+              </NavLink>
+            ))}
+          </div>
+
+          {NAV_DROPDOWNS.map((group) => (
+            <div key={group.id} className="pt-2 border-t border-edge/70 space-y-1">
+              <div className="px-3 py-1 font-mono text-[10px] font-semibold uppercase tracking-widest text-ink-faint">
+                {t(group.labelKey)}
+              </div>
+              {group.items.map((item) => {
+                const active = item.match(location.pathname, location.search);
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    className={`flex items-center gap-2 rounded px-3 py-2 font-mono text-xs font-semibold uppercase tracking-wider ${
+                      active
+                        ? "bg-primary-tint text-primary border border-primary/40"
+                        : "text-ink-dim hover:bg-panel-elevated hover:text-ink"
+                    }`}
+                  >
+                    {item.icon}
+                    <span>{t(item.labelKey)}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
+
+          <div className="pt-2 border-t border-edge/70 space-y-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                togglePublicChat();
+              }}
+              className={`flex w-full items-center justify-between rounded px-3 py-2 font-mono text-xs font-semibold uppercase tracking-wider cursor-pointer ${
+                chatUi.isOpen
+                  ? "bg-primary-tint text-primary border border-primary/40"
+                  : "text-ink-dim hover:bg-panel-elevated hover:text-ink"
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <MessageSquare className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+                <span>{t("chat.nav.button")}</span>
+              </span>
+              {chatUi.unreadCount > 0 && (
+                <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-bold text-on-primary">
+                  {chatUi.unreadCount > 99 ? "99+" : chatUi.unreadCount}
+                </span>
+              )}
+            </button>
+            <Link
+              to="/settings#relays"
+              className="flex items-center gap-2 rounded px-3 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-ink-dim hover:bg-panel-elevated hover:text-ink"
+            >
+              <StatusDot state={relayDot} />
+              <span>
+                {relayStats.online}/{relayStats.total} {t("shell.nav.relays")}
+              </span>
+            </Link>
             <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
+              to="/settings"
               className={({ isActive }) =>
                 `block rounded px-3 py-2 font-mono text-xs font-semibold uppercase tracking-wider ${
-                  isNavActive(item.to, isActive)
+                  isActive
                     ? "bg-primary-tint text-primary border border-primary/40"
                     : "text-ink-dim hover:bg-panel-elevated hover:text-ink"
                 }`
               }
             >
-              {t(item.labelKey)}
+              {t("shell.nav.settings")}
             </NavLink>
-          ))}
-          <button
-            type="button"
-            onClick={() => {
-              setMobileOpen(false);
-              togglePublicChat();
-            }}
-            className={`flex w-full items-center justify-between rounded px-3 py-2 font-mono text-xs font-semibold uppercase tracking-wider cursor-pointer ${
-              chatUi.isOpen
-                ? "bg-primary-tint text-primary border border-primary/40"
-                : "text-ink-dim hover:bg-panel-elevated hover:text-ink"
-            }`}
-          >
-            <span className="inline-flex items-center gap-2">
-              <MessageSquare className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
-              <span>{t("chat.nav.button")}</span>
-            </span>
-            {chatUi.unreadCount > 0 && (
-              <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-bold text-on-primary">
-                {chatUi.unreadCount > 99 ? "99+" : chatUi.unreadCount}
-              </span>
+            {identity && (
+              <Link
+                to="/settings#keys"
+                className="flex items-center gap-2 rounded px-3 py-2 font-mono text-[11px] text-ink-dim border-t border-edge mt-2 pt-2.5"
+                title={t("shell.nav.identityShort", { name: myLabel, npub: myNpub })}
+              >
+                <UserAvatar
+                  pubkey={identity}
+                  picture={myProfile?.picture}
+                  name={myLabel}
+                  size={18}
+                />
+                <span className={`truncate ${myExplicitName ? "text-ink font-medium" : "italic opacity-80"}`}>
+                  {myLabel}
+                </span>
+                {myRelation && <SocialDistanceBadge relation={myRelation} size={13} />}
+                {nip07 && <span className="text-ok shrink-0">NIP-07</span>}
+              </Link>
             )}
-          </button>
-          <Link
-            to="/settings#relays"
-            className="flex items-center gap-2 rounded px-3 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-ink-dim hover:bg-panel-elevated hover:text-ink"
-          >
-            <StatusDot state={relayDot} />
-            <span>
-              {relayStats.online}/{relayStats.total} {t("shell.nav.relays")}
-            </span>
-          </Link>
-          <NavLink
-            to="/settings"
-            className={({ isActive }) =>
-              `block rounded px-3 py-2 font-mono text-xs font-semibold uppercase tracking-wider ${
-                isActive
-                  ? "bg-primary-tint text-primary border border-primary/40"
-                  : "text-ink-dim hover:bg-panel-elevated hover:text-ink"
-              }`
-            }
-          >
-            {t("shell.nav.settings")}
-          </NavLink>
-          {identity && (
-            <Link
-              to="/settings#keys"
-              className="flex items-center gap-2 rounded px-3 py-2 font-mono text-[11px] text-ink-dim border-t border-edge mt-2 pt-2.5"
-              title={t("shell.nav.identityShort", { name: myLabel, npub: myNpub })}
-            >
-              <UserAvatar
-                pubkey={identity}
-                picture={myProfile?.picture}
-                name={myLabel}
-                size={18}
-              />
-              <span className={`truncate ${myExplicitName ? "text-ink font-medium" : "italic opacity-80"}`}>
-                {myLabel}
-              </span>
-              {myRelation && <SocialDistanceBadge relation={myRelation} size={13} />}
-              {nip07 && <span className="text-ok shrink-0">NIP-07</span>}
-            </Link>
-          )}
+          </div>
         </nav>
       )}
     </header>

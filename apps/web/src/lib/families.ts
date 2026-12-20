@@ -189,15 +189,15 @@ export interface LabDefinition {
 export const INDEPENDENT_LABS: readonly LabDefinition[] = [
   {
     id: "mia",
-    name: "Mia",
-    specialty: "SYNTHETIC MERGE",
+    name: "Mia-AiLab",
+    specialty: "EXL3 QUANT",
     accent: "primary",
-    orgAliases: ["mia", "mia-ai", "miaproject"],
+    orgAliases: ["mia", "mia-ai", "mia-ailab", "mia_ailab", "miaproject"],
   },
   {
     id: "tensorfold",
     name: "TensorFold",
-    specialty: "FP8 / EXL2",
+    specialty: "MLX / TFQ",
     accent: "info",
     orgAliases: ["tensorfold", "tensorfold-ai"],
   },
@@ -262,6 +262,13 @@ export function orgOf(modelId?: string | null): string {
   const norm = normalizeModelRef(modelId);
   const slash = norm.indexOf("/");
   return slash > 0 ? norm.slice(0, slash) : "";
+}
+
+/** Canonicalize a raw org slug (lowercased, rolling known lab aliases like `Mia-AiLab` -> `mia`). */
+export function canonicalOrgSlug(rawOrg?: string | null): string {
+  const norm = (rawOrg ?? "").trim().toLowerCase();
+  if (!norm) return "";
+  return ALIAS_TO_LAB.get(norm) ?? norm;
 }
 
 /** Canonical org slug for faceting (normalizes known lab aliases like `huihui_ai` -> `huihui-ai`). */

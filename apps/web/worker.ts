@@ -1219,11 +1219,56 @@ function buildPageOgSpec(slug: string, stats: RelayStats | null): PageOgSpec | n
   }
 }
 
+const FAMILY_SSR_META: Record<string, { name: string; badge: string; description: string }> = {
+  deepseek: {
+    name: "DeepSeek",
+    badge: "MLA · 671B MOE",
+    description: "671B MoE reasoning and base open weights with Multi-Head Latent Attention (MLA), SHA-256 verified on Nostr + BitTorrent v1+v2.",
+  },
+  qwen: {
+    name: "Qwen",
+    badge: "DENSE & MOE · 0.5B–397B",
+    description: "Multilingual dense and MoE open-weight series leading open coding and reasoning, archived with BitTorrent v1+v2 and parallel WebSeeds.",
+  },
+  llama: {
+    name: "Llama",
+    badge: "GQA · 1B–405B",
+    description: "General-purpose GQA foundation models and the largest open fine-tune, merge, and GGUF quantization lineage on NostrFace.",
+  },
+  mistral: {
+    name: "Mistral",
+    badge: "SWA & MOE · 7B–422B",
+    description: "Sliding-window attention and sparse MoE open weights built for low-latency local inference, archived permanently on Nostr.",
+  },
+  gemma: {
+    name: "Gemma",
+    badge: "HYBRID ATTN · 1B–27B",
+    description: "Lightweight multimodal open weights engineered for on-device quantization, GGUF, and QAT.",
+  },
+  glm: {
+    name: "GLM",
+    badge: "AGENTIC · 9B–744B",
+    description: "Bilingual agentic open weights optimized for tool calling, reasoning, and 128K context.",
+  },
+  flux: {
+    name: "FLUX",
+    badge: "DIT · IMAGE GEN",
+    description: "Rectified-flow DiT image generation weights, FP8/NF4 quants, and LoRAs archived on NostrFace.",
+  },
+  phi: {
+    name: "Phi",
+    badge: "SLM · 3.8B–14B",
+    description: "High-capability small language models trained on curated synthetic data, ready for offline GGUF and vLLM inference.",
+  },
+};
+
 function buildSitemapXml(stats: RelayStats | null): string {
   const staticPaths = [
     "/",
     "/models",
     "/datasets",
+    "/families",
+    ...Object.keys(FAMILY_SSR_META).map((slug) => `/families/${slug}`),
     "/discover",
     "/discover/3d",
     "/search",
@@ -2217,6 +2262,7 @@ export default {
       "model",
       "p",
       "discover",
+      "families",
       "search",
       "swarm",
       "persistence",
@@ -2309,6 +2355,7 @@ export default {
       "/",
       "/models",
       "/datasets",
+      "/families",
       "/discover",
       "/discover/3d",
       "/search",
@@ -2330,14 +2377,18 @@ export default {
     const guideMatch = cleanPath.match(/^\/guides\/([a-z0-9-]+)$/i);
     const matchedGuideSlug = guideMatch ? guideMatch[1].toLowerCase() : null;
     const matchedGuideMeta = matchedGuideSlug ? GUIDE_SSR_META[matchedGuideSlug] ?? null : null;
+    const familyMatch = cleanPath.match(/^\/families\/([a-z0-9-]+)$/i);
+    const matchedFamilySlug = familyMatch ? familyMatch[1].toLowerCase() : null;
+    const matchedFamilyMeta = matchedFamilySlug ? FAMILY_SSR_META[matchedFamilySlug] ?? null : null;
 
-    // If this path isn't a known route, /model/:hash, /p/:id, /guides/:slug, or a valid HF org/repo path,
+    // If this path isn't a known route, /model/:hash, /p/:id, /guides/:slug, /families/:slug, or a valid HF org/repo path,
     // check env.ASSETS first (in case it's a root static file), else return 404.
     const isKnownSpaRoute =
       KNOWN_STATIC_ROUTES.has(cleanPath) ||
       Boolean(modelMatch) ||
       Boolean(profileMatch) ||
       Boolean(matchedGuideMeta) ||
+      Boolean(matchedFamilyMeta) ||
       Boolean(matchedModel) ||
       Boolean(pendingRepo);
     if (!isKnownSpaRoute) {
@@ -2392,6 +2443,20 @@ export default {
       pageOgImage = "https://nostrface.co/og/page/discover-3d.png";
       pageOgAlt = "3D Model Lineage Forest on NostrFace — interactive WebGL botanical trees";
       fallbackHtml = renderDiscoverSsr(stats, ssrOpts, query);
+    } else if (cleanPath === "/families") {
+      pageTitle = "Model Families & Independent Labs Atlas — NostrFace";
+      pageDesc = stats
+        ? `Visual field guide to 8 major open-weight AI model families and independent quantizer labs across ${stats.totalArchives} verified archives (${humanSize(stats.totalBytes)}).`
+        : "Visual field guide to open-weight AI model families and independent labs on NostrFace.";
+      pageOgImage = "https://nostrface.co/og/page/models.png";
+      pageOgAlt = "Model Families & Independent Labs Atlas on NostrFace";
+      fallbackHtml = renderDiscoverSsr(stats, ssrOpts, query);
+    } else if (matchedFamilyMeta && matchedFamilySlug) {
+      pageTitle = `${matchedFamilyMeta.name} Open-Weight Family (${matchedFamilyMeta.badge}) — NostrFace`;
+      pageDesc = matchedFamilyMeta.description;
+      pageOgImage = "https://nostrface.co/og/page/models.png";
+      pageOgAlt = `${matchedFamilyMeta.name} open-weight models and GGUF quantizations on NostrFace`;
+      fallbackHtml = renderDiscoverSsr(stats, ssrOpts, matchedFamilySlug);
     } else if (cleanPath === "/datasets") {
       pageTitle = stats
         ? `${stats.datasets} Uncensorable Open AI Datasets — NostrFace`

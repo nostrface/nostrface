@@ -76,6 +76,8 @@ describe("families classifier", () => {
 
   it("normalizes org slugs and matches featured independent labs", () => {
     expect(orgOf("Unsloth/Qwen3-8B-GGUF")).toBe("unsloth");
+    expect(canonicalOrgOf("Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB")).toBe("mia");
+    expect(matchIndependentLab(makeModel({ modelId: "Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw" }))).toBe("mia");
     expect(canonicalOrgOf("huihui_ai/Qwen3-abliterated")).toBe("huihui-ai");
     expect(canonicalOrgOf("ggerganov/llama-models")).toBe("ggml-org");
     expect(matchIndependentLab(makeModel({ modelId: "bartowski/Llama-3.3-GGUF" }))).toBe("bartowski");
@@ -157,5 +159,14 @@ describe("facets family & org integration", () => {
     const filtered = applyFacets(rows, state);
     expect(filtered).toHaveLength(1);
     expect(filtered[0].m.modelId).toBe("unsloth/Qwen2.5-7B-GGUF");
+
+    const miaRows: Row[] = [
+      {
+        m: makeModel({ modelId: "Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB", infoHashHex: "4".repeat(40) }),
+        health: makeHealth(4),
+      },
+    ];
+    expect(applyFacets(miaRows, readFacetState(new URLSearchParams("org=mia")))).toHaveLength(1);
+    expect(applyFacets(miaRows, readFacetState(new URLSearchParams("org=Mia-AiLab")))).toHaveLength(1);
   });
 });
