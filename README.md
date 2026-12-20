@@ -70,8 +70,13 @@ Requirements: `docs/OpenWeights-PRD.md`. Stack decisions: `DESIGN.md`.
 
 ```bash
 curl -fsSL https://nostrface.co/install.sh | sh
+nf ui       # embedded zero-CDN local web UI + HF_ENDPOINT mirror at 127.0.0.1:8765/ui (native nf-rs / nf-go v0.3.0+)
 nf pledge   # interactive wizard: disk cap, upload cap, boot autostart, auto-rescues endangered models
 ```
+
+<p align="center">
+  <img src="apps/web/public/nf-ui.png" alt="NostrFace local web UI running at 127.0.0.1:8765/ui" width="820" />
+</p>
 
 ### 1-Command Docker Seeder (`amd64` + `arm64`, zero Node setup)
 

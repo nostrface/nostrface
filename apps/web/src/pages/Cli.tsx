@@ -45,7 +45,7 @@ function tabFromHash(hash: string): NodeTab {
   const clean = hash.replace(/^#/, "").trim().toLowerCase();
   if (clean === "seed" || clean === "pledge") return "seed";
   if (clean === "cross-seed" || clean === "crossseed" || clean === "pull") return "cross-seed";
-  if (clean === "proxy" || clean === "serve" || clean === "hf-proxy") return "proxy";
+  if (clean === "proxy" || clean === "serve" || clean === "hf-proxy" || clean === "ui") return "proxy";
   if (clean === "relay" || clean === "publish" || clean === "verify") return "relay";
   if (clean === "agent" || clean === "agents") return "agent";
   return "install";
@@ -397,6 +397,20 @@ export default function Cli() {
                   </div>
                   <CopyCommand command="nf serve --port 8765 --no-upstream" />
                 </div>
+                <div>
+                  <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint mb-1.5">
+                    {t("account.cli.proxy.ui")}
+                  </div>
+                  <CopyCommand command="nf ui --port 8765" />
+                </div>
+              </div>
+              <div className="pt-2">
+                <img
+                  src="/nf-ui.png"
+                  alt={t("account.cli.proxy.uiAlt")}
+                  loading="lazy"
+                  className="w-full max-w-3xl rounded-lg border border-edge bg-panel-subtle"
+                />
               </div>
             </>
           )}

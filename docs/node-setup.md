@@ -96,6 +96,14 @@ export HF_ENDPOINT=http://127.0.0.1:8765
 
 Pass `--no-upstream` to operate strictly air-gapped against verified NostrFace manifests only.
 
+With native `nf-rs` or `nf-go` (`v0.3.0+`), start the embedded zero-CDN local web dashboard alongside the `HF_ENDPOINT` mirror:
+
+```sh
+nf ui --port 8765   # alias for: nf serve --ui (opens 127.0.0.1:8765/ui)
+```
+
+Pass `--no-open` on headless machines or `--cache-dir <path>` to customize local state storage.
+
 ---
 
 ## 6. Self-Host a Nostr NIP-35 Relay (`nf-relay`)

@@ -721,6 +721,11 @@ export const GUIDES: GuideItem[] = [
             cmd: "nf serve --port 8787",
             note: "Binds strictly to loopback 127.0.0.1 and enforces Origin checks against browser CSRF.",
           },
+          {
+            label: "WITH EMBEDDED LOCAL WEB UI (NATIVE NF-RS / NF-GO V0.3.0+)",
+            cmd: "nf ui --port 8765",
+            note: "Alias for nf serve --ui — starts the zero-CDN local dashboard at 127.0.0.1:8765/ui alongside the HF_ENDPOINT mirror.",
+          },
         ],
       },
       {
@@ -1647,6 +1652,11 @@ sudo systemctl enable --now nostrface-seeder`,
             label: "STEP 2 — DOWNLOAD, VERIFY & START LOCAL CHAT SERVER",
             cmd: "nf run Qwen/Qwen3-1.7B-GGUF --port 8080",
             note: "When it says listening on 127.0.0.1:8080, open http://localhost:8080 in Chrome, Firefox, or Safari and start chatting offline!",
+          },
+          {
+            label: "OR LAUNCH THE BUILT-IN LOCAL WEB DASHBOARD (NF-RS / NF-GO V0.3.0+)",
+            cmd: "nf ui --port 8765",
+            note: "Opens a zero-CDN browser dashboard at 127.0.0.1:8765/ui to browse the catalog, pull or run GGUF models, cross-seed Ollama/HF weights, and manage relays locally.",
           },
         ],
         callout: {
