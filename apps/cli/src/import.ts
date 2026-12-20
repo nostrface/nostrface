@@ -1063,7 +1063,43 @@ export async function runImport(
       };
 
       try {
-        const event = createModelEvent(publishInput, secretKey);
+        let event = createModelEvent(publishInput, secretKey);
+        const MAX_SAFE_EVENT_BYTES = 440 * 1024;
+        const files = publishInput.files ?? [];
+        if (Buffer.byteLength(JSON.stringify(event), "utf8") > MAX_SAFE_EVENT_BYTES && files.length > 0) {
+          const isMetaFile = (p: string) =>
+            /(^|\/)(readme\.md|config\.json|tokenizer.*\.json|generation_config\.json|dataset_infos\.json)$/i.test(p) ||
+            /\.(json|py|yaml|yml|toml|md)$/i.test(p);
+          const metaFiles = files.filter((f) => isMetaFile(f.name));
+          const dataFiles = files.filter((f) => !isMetaFile(f.name)).sort((a, b) => b.size - a.size);
+          const prioritized = [...metaFiles, ...dataFiles];
+          const targetBytes = 420 * 1024;
+          const totalSize = publishInput.totalSize ?? files.reduce((s, f) => s + f.size, 0);
+          let lo = 0;
+          let hi = prioritized.length;
+          let best = event;
+          while (lo <= hi) {
+            const mid = Math.floor((lo + hi) / 2);
+            const baseDesc = (publishInput.description ?? publishInput.modelId).trim();
+            const compactDesc = `${baseDesc} (${files.length} total files; ${mid} inline entries — full file tree verified by BEP-52 btmh.)`;
+            const cand = createModelEvent(
+              {
+                ...publishInput,
+                totalSize,
+                description: compactDesc,
+                files: prioritized.slice(0, mid),
+              },
+              secretKey,
+            );
+            if (Buffer.byteLength(JSON.stringify(cand), "utf8") <= targetBytes) {
+              best = cand;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          event = best;
+        }
         const res = await pool.publish(event);
         if (res.accepted) {
           published += 1;
