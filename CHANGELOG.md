@@ -4,15 +4,16 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
-## Unreleased (2026-12-19) — Inactive-Tab Mode, Simplified `/publish`, Magnet Polish & Archiving
+## Unreleased (2026-12-19) — Immutable Revisions, Static/Tor Mirrors, Firewalled CLI, Inactive-Tab Mode & Archiving
 
 - Add a 3-tier inactive-tab controller (`tabActivity.ts`) with throttled `pointermove` wake: after 1 minute without input, queue polling steps down from 4s to 20s (`quiet`), and after 5 minutes or when the tab is hidden/frozen (`paused`), background social-graph sync (also throttled to 30m / 100 authors / 512 KiB), `PublicChatWidget` WebSocket pools, and all polling stop completely to prevent overnight bandwidth drain.
 - Rewrite `/publish` into a single-screen flow with a unified local-file / `.torrent` / `magnet:?` drop-or-paste box, automatic SHA-256 + BEP-3 metainfo generation, inferred metadata across 3 core fields, a collapsed `Advanced options` drawer, and inline 1-click Sign & Publish (with updated `en`/`fr`/`de`/`zh` copy).
 - Fix `magnet/*` model detail pages: exclude magnet archives from Hugging Face claim/update checks, scope `magnet/` breadcrumbs, switch magnet badges to `/badge/<btih>.svg`, gate `#slices` on BEP-47/52 torrents, and stop `btih:`/`btmh:` single-character wrapping.
 - Fix README badges returning `not archived` on fresh entries by falling back to `/model/<hash>.json` on `stats.json` misses and shortening `not archived` cache TTL to 15s (`worker.ts`).
 - Add Immutable Revisions history switcher (`apps/web/src/lib/revisions.ts`, `?rev=<sha>`, `GENESIS` + `LATEST` badges) on model detail pages across all 4 locales.
-- Add zero-backend static mirror builder (`scripts/build-static-mirror.mjs`), 1-command Tor v3 hidden service kit (`deploy/tor-mirror/`), BEP-52 catalog snapshot torrent packer (`scripts/pack-catalog-torrent.mjs`), and Codeberg mirror workflow (`.github/workflows/mirror-codeberg.yml`).
-- Add NostrFace's allowlisted BitTorrent tracker (`udp://tracker.nostrface.co:6969/announce`) first in `DEFAULT_TRACKERS` across `@nostrface/core`, SSR magnet links, and Cloudflare Worker feeds.
+- Add zero-backend static mirror builder (`scripts/build-static-mirror.mjs`), 1-command Tor v3 hidden service kit (`deploy/tor-mirror/`), BEP-52 catalog snapshot torrent packer (`scripts/pack-catalog-torrent.mjs`), and Codeberg mirror workflows (`.github/workflows/mirror-codeberg.yml`) across `nostrface`, `nf-go`, and `nf-rs`.
+- Add NostrFace's allowlisted BitTorrent tracker (`udp://tracker.nostrface.co:6969/announce`) first in `DEFAULT_TRACKERS` across `@nostrface/core`, SSR magnet links, Cloudflare Worker feeds, `nf-go`, and `nf-rs`.
+- Ship firewalled-network & immutable-revision ergonomics in `nf-go` (`80c680d`): `nf revisions <org/model>` (`GENESIS`/`LATEST`), `nf pull --rev <sha>`, `nf doctor` (relay WebSocket latency, BEP-15 UDP tracker connect probe, local BitTorrent TCP/UDP port bind, and proxy/mirror diagnostics), split SOCKS5h proxy (`--nostr-proxy` / `NF_NOSTR_PROXY` routing `ws://`/`wss://` relays while keeping HTTPS WebSeeds direct), and SHA-256-verified `--hf-mirrors` / `NF_HF_MIRRORS`.
 - Upgrade `#seeding` on model detail pages with a BitTorrent swarm summary strip, 1-click `Refresh swarm` tracker scrape (`POST /api/archive/scrape` → archiver `POST /scrape` publishing signed `kind:2005` events), and a `Start seeding` quick-start strip (`nf seed <id>` + Open Magnet + NIP-57 Zap hint) across all 4 locales.
 - Add `--schedule` mode to `scripts/activate-service.sh` (and `--schedule-archiver` to `scripts/release.local.sh`) so archiver upgrades stage & preflight immediately and automatically activate via `systemd-run` once current running/queued jobs finish.
 - Capture UDP/HTTP tracker `seeders`/`leechers` during BEP-9 magnet resolution (`scripts/magnet-metadata.mjs`) and publish an initial signed `kind:2005` swarm-health event from `scripts/hf-archiver.mjs`.
