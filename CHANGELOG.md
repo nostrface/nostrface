@@ -4,7 +4,7 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
-## Unreleased (2026-12-19) — Immutable Revisions, Static/Tor Mirrors, Firewalled CLI, Inactive-Tab Mode & Archiving
+## v0.5.0 (2026-12-19) — Local Web UI, Immutable Revisions, Static/Tor Mirrors, Firewalled CLI & Magnet Archiving
 
 - Add a 3-tier inactive-tab controller (`tabActivity.ts`) with throttled `pointermove` wake: after 1 minute without input, queue polling steps down from 4s to 20s (`quiet`), and after 5 minutes or when the tab is hidden/frozen (`paused`), background social-graph sync (also throttled to 30m / 100 authors / 512 KiB), `PublicChatWidget` WebSocket pools, and all polling stop completely to prevent overnight bandwidth drain.
 - Rewrite `/publish` into a single-screen flow with a unified local-file / `.torrent` / `magnet:?` drop-or-paste box, automatic SHA-256 + BEP-3 metainfo generation, inferred metadata across 3 core fields, a collapsed `Advanced options` drawer, and inline 1-click Sign & Publish (with updated `en`/`fr`/`de`/`zh` copy).

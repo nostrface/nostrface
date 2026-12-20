@@ -961,7 +961,7 @@ export async function startRelay(
             "Uncensorable open-weight AI model & dataset relay (NIP-35 kind 2003 + swarm telemetry)",
           supported_nips: [1, 9, 11, 28, 35, 56],
           software: "https://github.com/nostrface/nostrface",
-          version: "0.4.0",
+          version: "0.5.0",
         }),
       );
       return;
