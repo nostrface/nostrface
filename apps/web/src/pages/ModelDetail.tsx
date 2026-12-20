@@ -186,7 +186,11 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   const [previewFile, setPreviewFile] = useState<{ name: string; size: number; sha256?: string } | null>(null);
   const [expandedSliceId, setExpandedSliceId] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
+  const shareDialogRef = useRef<HTMLDialogElement | null>(null);
+  const shareTitleId = useId();
   const [badgeOpen, setBadgeOpen] = useState(false);
+  const badgeDialogRef = useRef<HTMLDialogElement | null>(null);
+  const badgeTitleId = useId();
   const [moreOpen, setMoreOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [claimOpen, setClaimOpen] = useState(false);
@@ -205,14 +209,18 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   const previewAnchorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const dialog = claimDialogRef.current;
-    if (!dialog) return;
-    if (claimOpen) {
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [claimOpen]);
+    const sync = (dialog: HTMLDialogElement | null, open: boolean) => {
+      if (!dialog) return;
+      if (open) {
+        if (!dialog.open) dialog.showModal();
+      } else if (dialog.open) {
+        dialog.close();
+      }
+    };
+    sync(claimDialogRef.current, claimOpen);
+    sync(badgeDialogRef.current, badgeOpen);
+    sync(shareDialogRef.current, shareOpen);
+  }, [claimOpen, badgeOpen, shareOpen]);
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -233,29 +241,36 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   }, [moreOpen]);
 
   useEffect(() => {
-    const dialog = claimDialogRef.current;
-    if (!dialog || typeof HTMLDialogElement === "undefined" || "closedBy" in HTMLDialogElement.prototype) {
+    if (typeof HTMLDialogElement === "undefined" || "closedBy" in HTMLDialogElement.prototype) {
       return;
     }
-    const isOutside = (e: PointerEvent) => {
-      const r = dialog.getBoundingClientRect();
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-    };
-    let pressedOutside = false;
-    const onDown = (e: PointerEvent) => {
-      pressedOutside = isOutside(e);
-    };
-    const onUp = (e: PointerEvent) => {
-      if (pressedOutside && isOutside(e) && dialog.open) dialog.close();
-      pressedOutside = false;
-    };
-    dialog.addEventListener("pointerdown", onDown);
-    dialog.addEventListener("pointerup", onUp);
+    const dialogs = [claimDialogRef.current, badgeDialogRef.current, shareDialogRef.current].filter(
+      (d): d is HTMLDialogElement => Boolean(d),
+    );
+    const cleanups = dialogs.map((dialog) => {
+      const isOutside = (e: PointerEvent) => {
+        const r = dialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      const onDown = (e: PointerEvent) => {
+        pressedOutside = isOutside(e);
+      };
+      const onUp = (e: PointerEvent) => {
+        if (pressedOutside && isOutside(e) && dialog.open) dialog.close();
+        pressedOutside = false;
+      };
+      dialog.addEventListener("pointerdown", onDown);
+      dialog.addEventListener("pointerup", onUp);
+      return () => {
+        dialog.removeEventListener("pointerdown", onDown);
+        dialog.removeEventListener("pointerup", onUp);
+      };
+    });
     return () => {
-      dialog.removeEventListener("pointerdown", onDown);
-      dialog.removeEventListener("pointerup", onUp);
+      for (const fn of cleanups) fn();
     };
-  }, [claimOpen]);
+  }, [claimOpen, badgeOpen, shareOpen]);
 
   useEffect(() => {
     setHfCheck({ status: "idle" });
@@ -907,94 +922,6 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
             </div>
           </div>
         </div>
-
-        {/* Share Drawer */}
-        {shareOpen && (
-          <div className="rounded border border-primary/35 bg-panel-subtle p-3 space-y-2 font-mono text-xs">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-[10px] font-semibold uppercase tracking-widest text-primary">
-                {t("detail.share.heading")}
-              </span>
-              <a
-                href={`https://x.com/intent/tweet?text=${encodeURIComponent(t("detail.share.tweet", { model: m.modelId, size: humanSize(m.totalSize) }))}&url=${encodeURIComponent(canonicalUrl)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
-              >
-                {t("detail.share.postOnX")}
-                <ExternalLink className="w-3 h-3" aria-hidden="true" />
-              </a>
-            </div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() => copy("share-url", canonicalUrl)}
-                className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel px-2.5 py-1 text-[11px] text-ink hover:border-primary hover:text-primary cursor-pointer"
-              >
-                {copied === "share-url" ? <Check className="w-3 h-3 text-ok" /> : <Link2 className="w-3 h-3" />}
-                {copied === "share-url" ? t("detail.share.copiedUrl") : t("detail.share.copyUrl")}
-              </button>
-              <button
-                type="button"
-                onClick={() => copy("share-nevent", `nostr:${neventStr}`)}
-                className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel px-2.5 py-1 text-[11px] text-ink hover:border-primary hover:text-primary cursor-pointer"
-                title={neventStr}
-              >
-                {copied === "share-nevent" ? <Check className="w-3 h-3 text-ok" /> : <Radio className="w-3 h-3 text-primary" />}
-                {copied === "share-nevent" ? t("detail.share.copiedNevent") : t("detail.share.copyNevent")}
-              </button>
-              <button
-                type="button"
-                onClick={() => copy("share-magnet", magnet)}
-                className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel px-2.5 py-1 text-[11px] text-ink hover:border-primary hover:text-primary cursor-pointer"
-              >
-                {copied === "share-magnet" ? <Check className="w-3 h-3 text-ok" /> : <Magnet className="w-3 h-3" />}
-                {copied === "share-magnet" ? t("detail.share.copiedMagnet") : t("detail.share.copyMagnet")}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Live README SVG Badge Embed Box */}
-        {badgeOpen && (
-          <div className="rounded border border-primary/35 bg-panel-subtle p-3.5 space-y-2.5 font-mono text-xs">
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <span className="text-[10px] font-semibold uppercase tracking-widest text-primary">
-                  {t("detail.badge.heading")}
-                </span>
-                <img
-                  src={badgePath}
-                  alt={t("detail.badge.alt", { name: m.modelId })}
-                  height={20}
-                  loading="lazy"
-                  className="h-5"
-                />
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => copy("badge-md", badgeMarkdown)}
-                  className="inline-flex items-center gap-1 rounded border border-edge-strong bg-panel px-2.5 py-1 text-[11px] text-ink hover:border-primary hover:text-primary cursor-pointer"
-                >
-                  {copied === "badge-md" ? <Check className="w-3 h-3 text-ok" /> : <Copy className="w-3 h-3" />}
-                  {copied === "badge-md" ? t("detail.badge.copiedMarkdown") : t("detail.badge.copyMarkdown")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => copy("badge-html", badgeHtml)}
-                  className="inline-flex items-center gap-1 rounded border border-edge-strong bg-panel px-2.5 py-1 text-[11px] text-ink-dim hover:border-primary hover:text-primary cursor-pointer"
-                >
-                  {copied === "badge-html" ? <Check className="w-3 h-3 text-ok" /> : <Code2 className="w-3 h-3" />}
-                  {copied === "badge-html" ? t("detail.badge.copiedHtml") : t("detail.badge.html")}
-                </button>
-              </div>
-            </div>
-            <div className="rounded border border-edge bg-panel px-3 py-1.5 text-[11px] text-ink-dim overflow-x-auto whitespace-nowrap">
-              <code>{badgeMarkdown}</code>
-            </div>
-          </div>
-        )}
 
         {/* Title + concise status */}
         <div className="space-y-2.5">
@@ -2684,6 +2611,151 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
           </Panel>
         </aside>
       </div>
+
+      {/* Centered Share Modal (native <dialog>) */}
+      <dialog
+        ref={shareDialogRef}
+        aria-labelledby={shareTitleId}
+        {...({ closedby: "any" } as Record<string, string>)}
+        onClose={(e) => {
+          e.currentTarget.returnValue = "";
+          setShareOpen(false);
+        }}
+        className="ow-modal w-[calc(100vw-2rem)] max-w-lg rounded-lg border border-primary/40 bg-panel p-0 text-ink shadow-2xl overflow-y-auto"
+      >
+        <div className="p-5 space-y-4 font-mono text-xs">
+          <div className="flex items-start justify-between gap-3 border-b border-edge pb-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-widest text-primary">
+                <Share2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span id={shareTitleId}>{t("detail.share.heading")}</span>
+              </div>
+              <div className="font-display text-sm font-bold text-ink truncate">{m.modelId}</div>
+            </div>
+            <button
+              type="button"
+              autoFocus
+              onClick={() => shareDialogRef.current?.close()}
+              aria-label={t("detail.claim.closeAria")}
+              className="inline-flex items-center justify-center rounded border border-edge bg-panel-subtle p-1.5 text-ink-dim hover:border-primary hover:text-primary transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => copy("share-url", canonicalUrl)}
+              className="inline-flex items-center justify-center gap-1.5 rounded border border-edge-strong bg-panel-subtle px-3 py-2 text-[11px] text-ink hover:border-primary hover:text-primary cursor-pointer"
+            >
+              {copied === "share-url" ? <Check className="w-3.5 h-3.5 text-ok" /> : <Link2 className="w-3.5 h-3.5" />}
+              {copied === "share-url" ? t("detail.share.copiedUrl") : t("detail.share.copyUrl")}
+            </button>
+            <button
+              type="button"
+              onClick={() => copy("share-nevent", `nostr:${neventStr}`)}
+              className="inline-flex items-center justify-center gap-1.5 rounded border border-edge-strong bg-panel-subtle px-3 py-2 text-[11px] text-ink hover:border-primary hover:text-primary cursor-pointer"
+              title={neventStr}
+            >
+              {copied === "share-nevent" ? <Check className="w-3.5 h-3.5 text-ok" /> : <Radio className="w-3.5 h-3.5 text-primary" />}
+              {copied === "share-nevent" ? t("detail.share.copiedNevent") : t("detail.share.copyNevent")}
+            </button>
+            <button
+              type="button"
+              onClick={() => copy("share-magnet", magnet)}
+              className="inline-flex items-center justify-center gap-1.5 rounded border border-edge-strong bg-panel-subtle px-3 py-2 text-[11px] text-ink hover:border-primary hover:text-primary cursor-pointer"
+            >
+              {copied === "share-magnet" ? <Check className="w-3.5 h-3.5 text-ok" /> : <Magnet className="w-3.5 h-3.5" />}
+              {copied === "share-magnet" ? t("detail.share.copiedMagnet") : t("detail.share.copyMagnet")}
+            </button>
+            <a
+              href={`https://x.com/intent/tweet?text=${encodeURIComponent(t("detail.share.tweet", { model: m.modelId, size: humanSize(m.totalSize) }))}&url=${encodeURIComponent(canonicalUrl)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-1.5 rounded border border-primary/40 bg-primary-tint px-3 py-2 text-[11px] font-semibold text-primary hover:bg-primary hover:text-on-primary transition-colors"
+            >
+              {t("detail.share.postOnX")}
+              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+            </a>
+          </div>
+        </div>
+      </dialog>
+
+      {/* Centered README SVG Badge Modal (native <dialog>) */}
+      <dialog
+        ref={badgeDialogRef}
+        aria-labelledby={badgeTitleId}
+        {...({ closedby: "any" } as Record<string, string>)}
+        onClose={(e) => {
+          e.currentTarget.returnValue = "";
+          setBadgeOpen(false);
+        }}
+        className="ow-modal w-[calc(100vw-2rem)] max-w-xl rounded-lg border border-primary/40 bg-panel p-0 text-ink shadow-2xl overflow-y-auto"
+      >
+        <div className="p-5 sm:p-6 space-y-4 font-mono text-xs">
+          <div className="flex items-start justify-between gap-3 border-b border-edge pb-3.5">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-widest text-primary">
+                <Award className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span id={badgeTitleId}>{t("detail.badge.heading")}</span>
+              </div>
+              <img
+                src={badgePath}
+                alt={t("detail.badge.alt", { name: m.modelId })}
+                height={20}
+                loading="lazy"
+                className="h-5"
+              />
+            </div>
+            <button
+              type="button"
+              autoFocus
+              onClick={() => badgeDialogRef.current?.close()}
+              aria-label={t("detail.claim.closeAria")}
+              className="inline-flex items-center justify-center rounded border border-edge bg-panel-subtle p-1.5 text-ink-dim hover:border-primary hover:text-primary transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            <div className="rounded border border-edge bg-panel-subtle p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] uppercase tracking-widest text-ink-faint">
+                  {t("detail.readme.markdown")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copy("badge-md", badgeMarkdown)}
+                  className="inline-flex items-center gap-1 rounded border border-edge-strong bg-panel px-2.5 py-1 text-[11px] text-ink hover:border-primary hover:text-primary cursor-pointer"
+                >
+                  {copied === "badge-md" ? <Check className="w-3 h-3 text-ok" /> : <Copy className="w-3 h-3" />}
+                  {copied === "badge-md" ? t("detail.badge.copiedMarkdown") : t("detail.badge.copyMarkdown")}
+                </button>
+              </div>
+              <pre className="rounded border border-edge/80 bg-panel p-2.5 text-[11px] text-ink-dim overflow-x-auto whitespace-pre-wrap break-all leading-relaxed">{badgeMarkdown}</pre>
+            </div>
+
+            <div className="rounded border border-edge bg-panel-subtle p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] uppercase tracking-widest text-ink-faint">
+                  {t("detail.badge.html")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copy("badge-html", badgeHtml)}
+                  className="inline-flex items-center gap-1 rounded border border-edge-strong bg-panel px-2.5 py-1 text-[11px] text-ink-dim hover:border-primary hover:text-primary cursor-pointer"
+                >
+                  {copied === "badge-html" ? <Check className="w-3 h-3 text-ok" /> : <Code2 className="w-3 h-3" />}
+                  {copied === "badge-html" ? t("detail.badge.copiedHtml") : t("detail.badge.html")}
+                </button>
+              </div>
+              <pre className="rounded border border-edge/80 bg-panel p-2.5 text-[11px] text-ink-dim overflow-x-auto whitespace-pre-wrap break-all leading-relaxed">{badgeHtml}</pre>
+            </div>
+          </div>
+        </div>
+      </dialog>
 
       {/* Zero-Gatekeeper Official Lab Claim Modal (native <dialog>) */}
       {upstreamClaimRepo && (
