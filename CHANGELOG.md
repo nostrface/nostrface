@@ -6,9 +6,20 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ## Unreleased
 
-- Ship universal Hugging Face Hub fallback across native `nf-go v0.4.0` and `nf-rs v0.4.0` so `nf pull`, `nf run`, `nf info`, `nf search --hf`, `nf revisions`, `nf seed --publish`, `nf serve`, and `nf ui` work as an in-place `hf` replacement even for repos not yet archived on NostrFace — verifying LFS shards via streamed SHA-256 and non-LFS Git files via byte-size + Git blob SHA-1, with one-step `nf pull <org/name> --publish --seed`, 1-click `Pull & Archive` in `nf ui`, and strict relay-only `--no-upstream` / `NF_NO_UPSTREAM=1`.
-- Document the embedded local Web UI (`nf ui --port 8765`) and universal Hugging Face fallback (`--publish`, `--no-upstream`, `NF_NO_UPSTREAM=1`) on `/cli` and in `DOC-05`, `DOC-07`, `DOC-12`, and `DOC-18` across all 4 locales (`en`, `fr`, `de`, `zh`).
-- Compact oversized (`>440 KiB`) imported `kind:2003` manifests while preserving exact `totalSize` and `btmh` during OpenFace catalog sync (`e29ad76`).
+### Native CLIs (`nf-go v0.4.0` & `nf-rs v0.4.0`)
+- Ship **Universal Hugging Face Hub Fallback** across `nf pull`, `nf run`, `nf info`, `nf search --hf`, `nf revisions`, `nf seed --publish`, `nf serve`, and `nf ui` so both native CLIs act as an in-place `hf` replacement even for repos not yet archived on NostrFace — verifying LFS shards via streamed SHA-256 and non-LFS Git files via byte-size + Git blob SHA-1, with one-step `nf pull <org/name> --publish --seed`, 1-click `Pull & Archive` inside `nf ui`, and strict relay-only `--no-upstream` / `NF_NO_UPSTREAM=1`.
+- Document the embedded zero-CDN local Web UI (`nf ui --port 8765`) and universal Hugging Face fallback (`--publish`, `--no-upstream`, `NF_NO_UPSTREAM=1`) on `/cli` and in `DOC-05`, `DOC-07`, `DOC-12`, and `DOC-18` across all 4 locales (`en`, `fr`, `de`, `zh`) (`484e8e6`).
+
+### Model Families Atlas, Navigation & 3D Cross-Links
+- Add **Model Families & Independent Labs Atlas** (`/families`) and dedicated **Family Dossier pages** (`/families/:id` for DeepSeek, Qwen, Llama, Mistral, Gemma, GLM, FLUX, and Phi) with live telemetry, survival bars, lineage schematics, sibling family switcher, curated `All | Base & Official | GGUF / Quants | Endangered` filters, composable `family` / `org` search facets (including `Mia-AiLab` alias canonicalization), and full Cloudflare Worker SSR + `sitemap.xml` coverage (`b1f0b9e`, `0053e32`, `58582a8`).
+- Consolidate the desktop top navigation from 8 flat links into a cleaner 5-slot dropdown header (`Models · Datasets · Explore ▾ · Contribute ▾ · Docs ▾`) across all 4 locales (`58582a8`).
+- Wire bi-directional cross-links across `/families`, `/discover/3d` (3D Forest), `/swarm/3d` (3D Galaxy), `/models`, `/datasets`, `/swarm`, `/`, and the `/` Command Palette — plus auto-fly to matching family trees on `/discover/3d?q=<family>` and live `?q=` filtering on `/swarm/3d` (`58582a8`).
+
+### Homepage, Model Detail UX & Swarm Resolution
+- Replace hardcoded homepage Featured Models with dynamic live-swarm ranking (top actively-seeded Flagship + 3 org/family-diversified live swarms) and preserve real `filesCount` from `/stats.json` fast-boot (`7ab8bd8`).
+- Declutter Model Detail headers into a calm key-specs strip + `More ▾` operator menu, add a **`BitTorrent-Native`** badge for magnet/upstream-less archives (distinct from `Rescued` upstream takedowns), move `README Badge` and `Share` into centered native `<dialog>` modals, and unify all `<select>` dropdowns with branded `.ow-select` styling (`5bbae94`, `7ab8bd8`, `a4aeb13`).
+- Pin `/model/:hash` strictly to the requested torrent (`btih`/`btmh`/`oap:`) and prefer the healthiest live swarm when resolving bare `/<org>/<repo>` URLs across SSR, `buildCatalogIndex`, and `ModelDetail` (`50f0425`, `2d0a894`).
+- Compact oversized (`>440 KiB`) imported `kind:2003` manifests while preserving exact `totalSize` and `btmh` during catalog sync (`e29ad76`).
 
 ---
 
