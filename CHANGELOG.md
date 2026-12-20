@@ -4,6 +4,14 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
+## Unreleased
+
+- Ship universal Hugging Face Hub fallback across native `nf-go v0.4.0` and `nf-rs v0.4.0` so `nf pull`, `nf run`, `nf info`, `nf search --hf`, `nf revisions`, `nf seed --publish`, `nf serve`, and `nf ui` work as an in-place `hf` replacement even for repos not yet archived on NostrFace — verifying LFS shards via streamed SHA-256 and non-LFS Git files via byte-size + Git blob SHA-1, with one-step `nf pull <org/name> --publish --seed`, 1-click `Pull & Archive` in `nf ui`, and strict relay-only `--no-upstream` / `NF_NO_UPSTREAM=1`.
+- Document the embedded local Web UI (`nf ui --port 8765`) and universal Hugging Face fallback (`--publish`, `--no-upstream`, `NF_NO_UPSTREAM=1`) on `/cli` and in `DOC-05`, `DOC-07`, `DOC-12`, and `DOC-18` across all 4 locales (`en`, `fr`, `de`, `zh`).
+- Compact oversized (`>440 KiB`) imported `kind:2003` manifests while preserving exact `totalSize` and `btmh` during OpenFace catalog sync (`e29ad76`).
+
+---
+
 ## v0.5.0 (2026-12-19) — Local Web UI, Immutable Revisions, Static/Tor Mirrors, Firewalled CLI & Magnet Archiving
 
 - Add a 3-tier inactive-tab controller (`tabActivity.ts`) with throttled `pointermove` wake: after 1 minute without input, queue polling steps down from 4s to 20s (`quiet`), and after 5 minutes or when the tab is hidden/frozen (`paused`), background social-graph sync (also throttled to 30m / 100 authors / 512 KiB), `PublicChatWidget` WebSocket pools, and all polling stop completely to prevent overnight bandwidth drain.

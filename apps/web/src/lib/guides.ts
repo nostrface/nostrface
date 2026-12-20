@@ -581,7 +581,7 @@ export const GUIDES: GuideItem[] = [
       {
         shortLabel: "02 Pull Modes",
         title: "Pull full repos, single GGUF quants, or direct infohashes",
-        body: "By default, `nf pull` queries Nostr relays for the signed `kind:2003` event, prefers the verified official publisher (`_@nostrface.co`) unless you pass `--author`, and downloads over P2P + parallel HTTP WebSeeds.",
+        body: "By default, `nf pull` queries Nostr relays for the signed `kind:2003` event, prefers the verified official publisher (`_@nostrface.co`) unless you pass `--author`, and downloads over P2P + parallel HTTP WebSeeds. On native `nf`/`nf-go` `v0.4.0+`, if a model or dataset isn't indexed on NostrFace yet, it automatically falls back to Hugging Face Hub (verifying LFS SHA-256 and Git blob SHA-1) and can archive + seed it in one step with `--publish`.",
         commands: [
           {
             label: "A // FULL REPO + SEED TO SWARM",
@@ -597,6 +597,16 @@ export const GUIDES: GuideItem[] = [
             label: "C // DIRECT BEP-52 INFOHASH (SERVERLESS)",
             cmd: "nf pull <40-char-btih-or-64-char-btmh>",
             note: "Resolves directly by BitTorrent v1 or v2 infohash.",
+          },
+          {
+            label: "D // ANY UNARCHIVED HUGGING FACE REPO (1-STEP ARCHIVE & SEED)",
+            cmd: "nf pull Qwen/Qwen3-8B-GGUF --publish --seed",
+            note: "Not archived yet? Pulls directly from Hugging Face with LFS SHA-256 + Git blob SHA-1 checks, packs a Canonical v1.1 hybrid torrent, publishes kind:2003, and seeds.",
+          },
+          {
+            label: "E // EMBEDDED LOCAL WEB UI (ZERO-CDN)",
+            cmd: "nf ui --port 8765",
+            note: "Opens a self-contained local dashboard at 127.0.0.1:8765/ui with catalog browsing, unarchived HF Pull & Archive, Ollama zero-copy seeding, and HF_ENDPOINT.",
           },
         ],
       },
@@ -625,6 +635,8 @@ export const GUIDES: GuideItem[] = [
       { flag: "--author <npub>", description: "Pin downloads strictly to releases signed by a specific Nostr publisher." },
       { flag: "--upload-limit 5M", description: "Cap outbound BitTorrent upload bandwidth cleanly." },
       { flag: "--relay <wss://>", description: "Query a custom clearnet or Tor .onion Nostr relay." },
+      { flag: "--publish", description: "After pulling an unarchived Hugging Face repo, pack Canonical v1.1 and publish kind:2003." },
+      { flag: "--no-upstream", description: "Disable automatic Hugging Face Hub fallback and require signed NostrFace events only." },
     ],
     cta: { label: "Browse Discover Catalog", to: "/discover" },
   },
@@ -715,16 +727,16 @@ export const GUIDES: GuideItem[] = [
       {
         shortLabel: "01 Start Proxy",
         title: "Start the local HF_ENDPOINT proxy",
-        body: "`nf serve` exposes a Hugging Face Hub-compatible HTTP API on `127.0.0.1:8787`. Every file served is checked against the signed `kind:2003` SHA-256 manifest.",
+        body: "`nf serve` exposes a Hugging Face Hub-compatible HTTP API on `127.0.0.1:8787`. Signed NostrFace `kind:2003` manifests resolve first; on `v0.4.0+`, unarchived repos fall back seamlessly to Hugging Face Hub with LFS SHA-256 and Git blob SHA-1 verification (pass `--no-upstream` or `NF_NO_UPSTREAM=1` for strict relay-only mode).",
         commands: [
           {
             cmd: "nf serve --port 8787",
             note: "Binds strictly to loopback 127.0.0.1 and enforces Origin checks against browser CSRF.",
           },
           {
-            label: "WITH EMBEDDED LOCAL WEB UI (NATIVE NF-RS / NF-GO V0.3.0+)",
+            label: "EMBEDDED LOCAL WEB UI (NATIVE NF-RS / NF-GO V0.4.0+)",
             cmd: "nf ui --port 8765",
-            note: "Alias for nf serve --ui — starts the zero-CDN local dashboard at 127.0.0.1:8765/ui alongside the HF_ENDPOINT mirror.",
+            note: "Alias for nf serve --ui — starts the zero-CDN local dashboard at 127.0.0.1:8765/ui with live unarchived HF search, 1-click Pull & Archive, and the HF_ENDPOINT mirror.",
           },
         ],
       },
@@ -788,6 +800,7 @@ export const GUIDES: GuideItem[] = [
       { flag: "HF_ENDPOINT", description: "Set to http://127.0.0.1:8787 to route huggingface_hub through nf serve." },
       { flag: "HF_HUB_OFFLINE=1", description: "Guarantees zero outbound network calls after local pull." },
       { flag: "HF_HOME", description: "Override Hugging Face cache root (auto-scanned by nf cross-seed --auto)." },
+      { flag: "NF_NO_UPSTREAM=1", description: "Disable live Hugging Face Hub fallback and require signed NostrFace kind:2003 events only." },
     ],
     cta: { label: "Open HF_ENDPOINT Node Tab", to: "/cli#proxy" },
   },
@@ -1174,6 +1187,17 @@ sudo systemctl enable --now nostrface-seeder`,
             label: "Browser NIP-07",
             description: "Sign with Alby, nos2x, or Amber directly in the browser — your nsec never touches a server.",
             commands: [{ cmd: "https://nostrface.co/publish" }],
+          },
+          {
+            id: "pull-publish",
+            label: "1-Step Pull & Archive",
+            description: "Pull any unarchived Hugging Face model or dataset locally, pack a Canonical v1.1 hybrid torrent, sign & publish kind:2003, and seed in one command (native v0.4.0+).",
+            commands: [
+              {
+                cmd: "nf pull Qwen/Qwen3-8B-GGUF --publish --seed",
+                note: "Also available as a 1-click Pull & Archive action inside the local nf ui dashboard.",
+              },
+            ],
           },
         ],
       },
@@ -1654,9 +1678,9 @@ sudo systemctl enable --now nostrface-seeder`,
             note: "When it says listening on 127.0.0.1:8080, open http://localhost:8080 in Chrome, Firefox, or Safari and start chatting offline!",
           },
           {
-            label: "OR LAUNCH THE BUILT-IN LOCAL WEB DASHBOARD (NF-RS / NF-GO V0.3.0+)",
+            label: "OR LAUNCH THE BUILT-IN LOCAL WEB DASHBOARD (NF-RS / NF-GO V0.4.0+)",
             cmd: "nf ui --port 8765",
-            note: "Opens a zero-CDN browser dashboard at 127.0.0.1:8765/ui to browse the catalog, pull or run GGUF models, cross-seed Ollama/HF weights, and manage relays locally.",
+            note: "Opens a zero-CDN browser dashboard at 127.0.0.1:8765/ui to browse the catalog, search & 1-click Pull & Archive any Hugging Face model (even if not archived yet), run GGUF models, and manage relays locally.",
           },
         ],
         callout: {

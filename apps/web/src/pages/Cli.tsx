@@ -260,6 +260,18 @@ export default function Cli() {
                   </div>
                   <div>
                     <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint mb-1.5">
+                      {t("account.cli.install.stepFallback")}
+                    </div>
+                    <CopyCommand command="nf pull Qwen/Qwen3-8B-GGUF --publish --seed" />
+                  </div>
+                  <div>
+                    <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint mb-1.5">
+                      {t("account.cli.install.stepUi")}
+                    </div>
+                    <CopyCommand command="nf ui --port 8765" />
+                  </div>
+                  <div>
+                    <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint mb-1.5">
                       {t("account.cli.install.step3")}
                     </div>
                     <CopyCommand command="nf run Qwen/Qwen4-35B-A3B --port 8080" />
@@ -381,6 +393,12 @@ export default function Cli() {
               <div className="space-y-3">
                 <div>
                   <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint mb-1.5">
+                    {t("account.cli.proxy.ui")}
+                  </div>
+                  <CopyCommand command="nf ui --port 8765" />
+                </div>
+                <div>
+                  <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint mb-1.5">
                     {t("account.cli.proxy.step1")}
                   </div>
                   <CopyCommand command="nf serve --port 8765" />
@@ -393,15 +411,15 @@ export default function Cli() {
                 </div>
                 <div>
                   <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint mb-1.5">
-                    {t("account.cli.proxy.airgap")}
+                    {t("account.cli.proxy.unindexed")}
                   </div>
-                  <CopyCommand command="nf serve --port 8765 --no-upstream" />
+                  <CopyCommand command="nf pull Qwen/Qwen3-8B-GGUF --publish --seed" />
                 </div>
                 <div>
                   <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint mb-1.5">
-                    {t("account.cli.proxy.ui")}
+                    {t("account.cli.proxy.airgap")}
                   </div>
-                  <CopyCommand command="nf ui --port 8765" />
+                  <CopyCommand command="nf serve --port 8765 --no-upstream" />
                 </div>
               </div>
               <div className="pt-2">
