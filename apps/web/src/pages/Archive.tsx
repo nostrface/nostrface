@@ -340,7 +340,7 @@ export default function Archive() {
                   value={repoType}
                   onChange={(e) => setRepoType(e.target.value as "model" | "dataset")}
                   aria-label={t("browse.archive.repoType")}
-                  className={`${inputClass} flex-1 sm:flex-none sm:w-28`}
+                  className="ow-select ow-select-lg flex-1 sm:flex-none sm:w-28 bg-panel-subtle"
                   disabled={submitting}
                 >
                   <option value="model">{t("browse.type.model")}</option>

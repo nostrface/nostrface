@@ -522,7 +522,7 @@ export default function Discover({
             <select
               value={sort}
               onChange={(e) => setNav(type, 1, e.target.value as SortKey)}
-              className="rounded border border-edge-strong bg-panel px-2.5 py-1.5 font-mono text-[11px] text-ink focus:outline-none focus:border-primary"
+              className="ow-select"
               aria-label={t("browse.sort.aria")}
             >
               {DISCOVER_SORTS.map((o) => (

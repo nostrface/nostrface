@@ -572,7 +572,7 @@ export default function Search() {
                 <select
                   value={s.sort}
                   onChange={(e) => update({ sort: e.target.value as SortKey })}
-                  className="rounded border border-edge-strong bg-panel px-2.5 py-1.5 font-mono text-[11px] text-ink focus:outline-none focus:border-primary"
+                  className="ow-select"
                   aria-label={t("browse.sort.aria")}
                 >
                   {SORTS.map((o) => (

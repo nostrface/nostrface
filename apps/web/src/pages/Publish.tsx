@@ -781,7 +781,7 @@ export default function Publish() {
               <label className="space-y-1 font-mono text-[10px] uppercase tracking-widest text-ink-faint">
                 {t("account.publish.license")}
                 <select
-                  className={`${inputClass} font-mono`}
+                  className="ow-select ow-select-lg w-full bg-panel-subtle"
                   value={license}
                   onChange={(e) => setLicense(e.target.value)}
                 >

@@ -679,7 +679,7 @@ export default function Profile() {
                   <select
                     value={sort}
                     onChange={(e) => updateQuery({ sort: e.target.value as ProfileSort, page: 1 })}
-                    className="rounded border border-edge-strong bg-panel-subtle px-2.5 py-1.5 font-mono text-[11px] text-ink focus:outline-none focus:border-primary cursor-pointer"
+                    className="ow-select bg-panel-subtle"
                   >
                     {PROFILE_SORTS.map((s) => (
                       <option key={s.value} value={s.value}>

@@ -345,7 +345,7 @@ export default function FamilyDetail() {
               setSort(e.target.value as SortKey);
               setPage(1);
             }}
-            className="rounded border border-edge-strong bg-panel px-2.5 py-1.5 font-mono text-[11px] text-ink focus:outline-none focus:border-primary"
+            className="ow-select"
             aria-label={t("browse.sort.aria")}
           >
             {FAMILY_SORTS.map((o) => (

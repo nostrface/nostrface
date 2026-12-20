@@ -162,7 +162,7 @@ export default function LineageTree({ lineage }: { lineage: ModelLineage }) {
         {t("detail.tree.help")}
       </div>
       <div className="space-y-2 border-t border-white/15 bg-white/5 p-4">
-        <select aria-label={t("detail.tree.inspect")} className="w-full rounded bg-[#102630] p-2" value={active}
+        <select aria-label={t("detail.tree.inspect")} className="ow-select w-full" value={active}
           onChange={e => select(branches[Number(e.target.value)].node?.model.infoHashHex ?? "external")}>
           {branches.map(({ id }, i) => <option key={i} value={i}>{id}</option>)}
         </select>
