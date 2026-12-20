@@ -293,6 +293,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     return () => cancelAnimationFrame(raf);
   }, [previewFile, tab]);
 
+  const routePinned = Boolean(infohash);
   const catalog = useCatalogIndex();
   const catalogMatch = targetModelId
     ? catalog.byModelId.get(targetModelId.toLowerCase())
@@ -343,10 +344,10 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     const pool = matching.length > 0 ? matching : signedMatches;
     const ranked = rankModelPublishers(pool, {
       isTrusted: (pk) => getSocialRelation(pk).isTrustedAuthority,
-      ...(!effectiveHash ? { seedersOf: (item) => resolveHealth(item, healthIndex).seeders } : {}),
+      ...(!routePinned ? { seedersOf: (item) => resolveHealth(item, healthIndex).seeders } : {}),
     });
     if (ranked?.primary.model) setResolved(ranked.primary.model);
-  }, [models, resolved, routeType, effectiveHash, targetModelId, healthIndex]);
+  }, [models, resolved, routeType, effectiveHash, targetModelId, healthIndex, routePinned]);
 
   const sg = useSocialGraph();
   const [showHiddenComments, setShowHiddenComments] = useState(false);
@@ -370,7 +371,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
 
   const publisherResolution = useMemo(() => {
     const candidates: ParsedModelEvent[] = [];
-    const pinned = Boolean(effectiveHash);
+    const pinned = routePinned;
     if (resolved && (!pinned || matchesModelKey(resolved, effectiveHash))) candidates.push(resolved);
     for (const rp of relayedPublishers) {
       if (pinned && !matchesModelKey(rp, effectiveHash)) continue;
@@ -382,7 +383,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
       isTrusted: (pk) => getSocialRelation(pk).isTrustedAuthority,
       ...(!pinned ? { seedersOf: (item) => resolveHealth(item, healthIndex).seeders } : {}),
     });
-  }, [resolved, relayedPublishers, routeType, labClaim, sg.version, effectiveHash, healthIndex]);
+  }, [resolved, relayedPublishers, routeType, labClaim, sg.version, effectiveHash, healthIndex, routePinned]);
 
   const revisions = useMemo(() => {
     const all: ParsedModelEvent[] = [];

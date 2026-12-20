@@ -2341,7 +2341,7 @@ export default {
               (!targetType || a.type === targetType),
           );
           if (hits.length > 0) {
-            hits.sort((a, b) => b.createdAt - a.createdAt);
+            hits.sort((a, b) => (b.seeders || 0) - (a.seeders || 0) || b.createdAt - a.createdAt);
             matchedModel = hits[0];
           }
         }

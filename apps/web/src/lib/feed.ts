@@ -465,6 +465,12 @@ export interface CatalogIndex {
   allModelIds: string[];
 }
 
+function summarySeedersOf(m: ParsedModelEvent): number {
+  const raw = m.event.tags.find((t) => t[0] === "seeders")?.[1];
+  const n = raw ? Number(raw) : 0;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 export function buildCatalogIndex(
   models: Iterable<ParsedModelEvent>,
   isTrusted: (pubkey: string) => boolean = isTrustedAuthorityPubkey,
@@ -477,6 +483,22 @@ export function buildCatalogIndex(
   for (const m of models) {
     const id = m.modelId.toLowerCase();
     const prev = byModelId.get(id);
+    if (!prev) {
+      byModelId.set(id, m);
+      continue;
+    }
+    const mTrusted = Boolean(m.event.pubkey && isTrusted(m.event.pubkey));
+    const prevTrusted = Boolean(prev.event.pubkey && isTrusted(prev.event.pubkey));
+    if (mTrusted !== prevTrusted) {
+      if (mTrusted) byModelId.set(id, m);
+      continue;
+    }
+    const mSeeders = summarySeedersOf(m);
+    const prevSeeders = summarySeedersOf(prev);
+    if (mSeeders !== prevSeeders) {
+      if (mSeeders > prevSeeders) byModelId.set(id, m);
+      continue;
+    }
     if (isPreferredModelEvent(m, prev, isTrusted)) {
       byModelId.set(id, m);
     }
