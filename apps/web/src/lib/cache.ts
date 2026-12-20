@@ -7,6 +7,8 @@
  * served immediately (stale-while-revalidate) while the caller refreshes.
  */
 
+import { idbCacheClear } from "./idbCache";
+
 const PREFIX = "openweights:cache:";
 const INDEX_KEY = "openweights:cache:index";
 /** Freshness window: 30 minutes. */
@@ -70,11 +72,26 @@ export function cacheSet<T>(key: string, data: T): void {
   }
 }
 
+/** Remove a single key from localStorage and its index. */
+export function cacheRemove(key: string): void {
+  const store = ls();
+  if (!store) return;
+  try {
+    store.removeItem(PREFIX + key);
+    const idx = readIndex();
+    const next = idx.filter((k) => k !== key);
+    if (next.length !== idx.length) writeIndex(next);
+  } catch {
+    /* ignore */
+  }
+}
+
 export function isFresh(entry: CacheEntry<unknown>): boolean {
   return Date.now() - entry.savedAt < CACHE_TTL_MS;
 }
 
 export function cacheClear(): void {
+  void idbCacheClear();
   const store = ls();
   if (!store) return;
   const doomed: string[] = [];

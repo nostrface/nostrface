@@ -59,6 +59,7 @@ interface ArchiveSummary {
   eventId?: string;
   hashesPublished?: boolean;
   filesCount: number;
+  ipfsCids?: string[];
   seeders: number;
   leechers: number;
   completed?: number | null;
@@ -411,17 +412,142 @@ async function serveCachedRelayJson(
   });
 }
 
+interface CompactCatalogIndex {
+  v: 2;
+  generatedAt: number;
+  totalArchives: number;
+  models: number;
+  datasets: number;
+  totalBytes: number;
+  seeders: number;
+  leechers: number;
+  endangered: number;
+  verifiedCount: number;
+  pubkeys: string[];
+  rows: [
+    string,
+    string | null,
+    0 | 1,
+    string,
+    string | null,
+    string | null,
+    number,
+    string[],
+    string | null,
+    string | null,
+    string | null,
+    string | null,
+    string | null,
+    string | null,
+    string | 0 | null,
+    number,
+    0 | 1,
+    number,
+    string[] | null,
+    number,
+    number,
+    number | null,
+    number | null,
+    number,
+    number,
+  ][];
+}
+
+function rehydrateCompactCatalog(c: CompactCatalogIndex): RelayStats {
+  const pubkeys = Array.isArray(c.pubkeys) ? c.pubkeys : [];
+  const archives: ArchiveSummary[] = (Array.isArray(c.rows) ? c.rows : []).map((r) => {
+    const modelId = r[0];
+    const type: "model" | "dataset" = r[2] === 1 ? "dataset" : "model";
+    const infoHashHex = r[3];
+    const revision = r[13];
+    const upCode = r[14];
+    const upstream =
+      upCode === 0
+        ? type === "dataset"
+          ? `https://huggingface.co/datasets/${modelId}`
+          : `https://huggingface.co/${modelId}`
+        : upCode;
+    const revFlag = revision ? ` --revision ${shellQuote(revision)}` : "";
+    return {
+      modelId,
+      title: r[1] ?? modelId,
+      type,
+      infoHashHex,
+      infoHashV2: r[4],
+      oapContentId: r[5],
+      totalSize: r[6],
+      formats: r[7] ?? [],
+      license: r[8],
+      architecture: r[9],
+      quantization: r[10],
+      params: r[11],
+      baseModel: r[12],
+      revision,
+      upstream,
+      pubkey: r[15] >= 0 ? pubkeys[r[15]] : undefined,
+      hashesPublished: r[16] === 1,
+      filesCount: r[17],
+      ...(r[18] && r[18].length > 0 ? { ipfsCids: r[18] } : {}),
+      seeders: r[19],
+      leechers: r[20],
+      completed: r[21],
+      scrapedAt: r[22],
+      healthPubkey: r[23] >= 0 ? pubkeys[r[23]] ?? null : null,
+      pullCmd: `nf pull ${shellQuote(modelId)}${revFlag} --seed`,
+      url: `https://nostrface.co/model/${infoHashHex}`,
+      createdAt: r[24],
+    };
+  });
+  const topArchives = [...archives]
+    .sort((a, b) => b.seeders - a.seeders || b.createdAt - a.createdAt)
+    .slice(0, 30);
+  return {
+    generatedAt: c.generatedAt,
+    totalArchives: c.totalArchives,
+    models: c.models,
+    datasets: c.datasets,
+    totalBytes: c.totalBytes,
+    seeders: c.seeders,
+    leechers: c.leechers,
+    endangered: c.endangered,
+    verifiedCount: c.verifiedCount,
+    topArchives,
+    archives,
+  };
+}
+
 async function fetchRelayJson<T>(
-  path: "/stats.json" | "/snapshot.json" | "/oap-lineage.json",
+  path: "/stats.json" | "/catalog-index.json" | "/snapshot.json" | "/oap-lineage.json",
   ttlSeconds = 120,
   ctx?: ExecutionCtx,
 ): Promise<T | null> {
+  if (path === "/stats.json") {
+    try {
+      const compactRes = await serveCachedRelayJson(
+        "https://nostrface.co/api/catalog-index.json",
+        "/catalog-index.json",
+        ttlSeconds,
+        ttlSeconds * 5,
+        ctx,
+      );
+      if (compactRes.ok) {
+        const compact = (await compactRes.json()) as CompactCatalogIndex;
+        if (compact && compact.v === 2 && Array.isArray(compact.rows)) {
+          return rehydrateCompactCatalog(compact) as unknown as T;
+        }
+      }
+    } catch {
+      /* fall through to legacy /stats.json */
+    }
+  }
   const apiPath =
     path === "/stats.json"
       ? "/api/stats.json"
-      : path === "/oap-lineage.json"
-        ? "/api/oap-lineage.json"
-        : "/api/catalog.json";
+      : path === "/catalog-index.json"
+        ? "/api/catalog-index.json"
+        : path === "/oap-lineage.json"
+          ? "/api/oap-lineage.json"
+          : "/api/catalog.json";
   try {
     const res = await serveCachedRelayJson(
       `https://nostrface.co${apiPath}`,
@@ -1843,10 +1969,15 @@ export default {
 
     if (
       pathname === "/api/stats.json" ||
+      pathname === "/api/catalog-index.json" ||
       pathname === "/api/catalog.json"
     ) {
       const upstreamPath =
-        pathname === "/api/stats.json" ? "/stats.json" : "/snapshot.json";
+        pathname === "/api/stats.json"
+          ? "/stats.json"
+          : pathname === "/api/catalog-index.json"
+            ? "/catalog-index.json"
+            : "/snapshot.json";
       return serveCachedRelayJson(
         `${url.origin}${pathname}`,
         upstreamPath,

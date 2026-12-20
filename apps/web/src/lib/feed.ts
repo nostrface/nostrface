@@ -38,7 +38,8 @@ import {
 import { RELAYS_CHANGED_EVENT, loadRelays } from "./store";
 import { buildHealthIndex, EMPTY_HEALTH_INDEX, type HealthIndex } from "./health";
 import { runTimeSlicedSlices, runTimeSliced } from "./incremental";
-import { cacheGet, cacheSet } from "./cache";
+import { cacheGet, cacheRemove, cacheSet } from "./cache";
+import { idbCacheGet, idbCacheSet } from "./idbCache";
 import { getSocialRelation, observeSocialGraphEvent, useSocialGraph } from "./socialGraph";
 import { getCachedProfileName, rememberProfile } from "./profiles";
 
@@ -75,9 +76,112 @@ interface HttpStatsArchive {
   createdAt: number;
 }
 
-interface HttpStats {
+export interface HttpStats {
   generatedAt: number;
   archives: HttpStatsArchive[];
+}
+
+/**
+ * Compact columnar catalog index (`/catalog-index.json`, `v: 2`) served by
+ * NostrFace relays and edge-cached at `/api/catalog-index.json`. Interns
+ * repeated pubkeys, drops redundant field names and standard HF upstream URLs
+ * (~2.9× smaller raw JSON, ~7× smaller gzipped over the wire vs `/stats.json`).
+ */
+export interface CompactCatalogIndex {
+  v: 2;
+  generatedAt: number;
+  totalArchives?: number;
+  models?: number;
+  datasets?: number;
+  totalBytes?: number;
+  seeders?: number;
+  leechers?: number;
+  endangered?: number;
+  verifiedCount?: number;
+  pubkeys: string[];
+  rows: [
+    string,
+    string | null,
+    0 | 1,
+    string,
+    string | null,
+    string | null,
+    number,
+    string[],
+    string | null,
+    string | null,
+    string | null,
+    string | null,
+    string | null,
+    string | null,
+    string | 0 | null,
+    number,
+    0 | 1,
+    number,
+    string[] | null,
+    number,
+    number,
+    number | null,
+    number | null,
+    number,
+    number,
+  ][];
+}
+
+export function rehydrateCompactCatalog(c: CompactCatalogIndex): HttpStats {
+  const pubkeys = Array.isArray(c.pubkeys) ? c.pubkeys : [];
+  const archives: HttpStatsArchive[] = (Array.isArray(c.rows) ? c.rows : []).map((r) => {
+    const modelId = r[0];
+    const type: "model" | "dataset" = r[2] === 1 ? "dataset" : "model";
+    const upCode = r[14];
+    const upstream =
+      upCode === 0
+        ? type === "dataset"
+          ? `https://huggingface.co/datasets/${modelId}`
+          : `https://huggingface.co/${modelId}`
+        : upCode;
+    return {
+      modelId,
+      title: r[1] ?? modelId,
+      type,
+      infoHashHex: r[3],
+      infoHashV2: r[4],
+      oapContentId: r[5],
+      totalSize: r[6],
+      formats: r[7] ?? [],
+      license: r[8],
+      architecture: r[9],
+      quantization: r[10],
+      params: r[11],
+      baseModel: r[12],
+      revision: r[13],
+      upstream,
+      pubkey: r[15] >= 0 ? pubkeys[r[15]] : undefined,
+      hashesPublished: r[16] === 1,
+      filesCount: r[17],
+      ...(r[18] && r[18].length > 0 ? { ipfsCids: r[18] } : {}),
+      seeders: r[19],
+      leechers: r[20],
+      completed: r[21],
+      scrapedAt: r[22],
+      healthPubkey: r[23] >= 0 ? pubkeys[r[23]] ?? null : null,
+      createdAt: r[24],
+    };
+  });
+  return { generatedAt: c.generatedAt, archives };
+}
+
+/** Normalize either compact `v: 2` or legacy `/stats.json` payloads into `HttpStats`. */
+export function normalizeCatalogPayload(raw: unknown): HttpStats | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Partial<CompactCatalogIndex> & Partial<HttpStats>;
+  if (obj.v === 2 && Array.isArray(obj.rows) && obj.rows.length > 0) {
+    return rehydrateCompactCatalog(obj as CompactCatalogIndex);
+  }
+  if (Array.isArray(obj.archives) && obj.archives.length > 0) {
+    return obj as HttpStats;
+  }
+  return null;
 }
 
 interface HttpSingleModel {
@@ -86,6 +190,26 @@ interface HttpSingleModel {
 }
 
 const STATS_CACHE_KEY = "stats:v1";
+const CATALOG_IDB_KEY = "catalog:v2";
+/** In-memory reference to the latest hydrated catalog so SPA route transitions hydrate synchronously in 0ms. */
+let lastHttpStats: HttpStats | null = null;
+
+async function readCachedCatalogStats(): Promise<HttpStats | null> {
+  if (lastHttpStats && lastHttpStats.archives.length > 0) return lastHttpStats;
+  const idbEntry = await idbCacheGet<unknown>(CATALOG_IDB_KEY);
+  const fromIdb = normalizeCatalogPayload(idbEntry?.data);
+  if (fromIdb) {
+    lastHttpStats = fromIdb;
+    return fromIdb;
+  }
+  const legacy = cacheGet<unknown>(STATS_CACHE_KEY);
+  const fromLegacy = normalizeCatalogPayload(legacy?.data);
+  if (fromLegacy) {
+    lastHttpStats = fromLegacy;
+    return fromLegacy;
+  }
+  return null;
+}
 
 function isNostrFaceRelay(url: string): boolean {
   return (
@@ -125,8 +249,19 @@ function canUseEdgeApi(relays: string[]): boolean {
 function resolveHttpStatsUrls(relays: string[]): string[] {
   if (!canUseEdgeApi(relays)) return [];
   const host = window.location.hostname.toLowerCase();
+  const isNostrFaceOrigin = host === "nostrface.co" || host.endsWith(".nostrface.co");
   const urls: string[] = [];
-  if (host === "nostrface.co" || host.endsWith(".nostrface.co")) {
+  // Prefer compact v2 catalog index (~2.9× smaller JSON, ~7× smaller gzipped)
+  if (isNostrFaceOrigin) {
+    urls.push("/api/catalog-index.json");
+  }
+  for (const r of relays) {
+    if (!isNostrFaceRelay(r)) continue;
+    const candidate = relayHttpUrl(r, "/catalog-index.json");
+    if (candidate && !urls.includes(candidate)) urls.push(candidate);
+  }
+  // Automatic fallback to legacy /stats.json if an older relay lacks /catalog-index.json
+  if (isNostrFaceOrigin) {
     urls.push("/api/stats.json");
   }
   for (const r of relays) {
@@ -170,9 +305,13 @@ function fetchDefaultHttpStats(relays: string[]): Promise<HttpStats | null> {
               : {}),
           });
           if (!res.ok) continue;
-          const data = (await res.json()) as HttpStats;
-          if (data && Array.isArray(data.archives) && data.archives.length > 0) {
-            cacheSet(STATS_CACHE_KEY, data);
+          const raw = (await res.json()) as unknown;
+          const data = normalizeCatalogPayload(raw);
+          if (data) {
+            lastHttpStats = data;
+            // Persist in IndexedDB (no 5 MiB localStorage cap) and reclaim legacy localStorage slot
+            void idbCacheSet(CATALOG_IDB_KEY, raw);
+            cacheRemove(STATS_CACHE_KEY);
             return data;
           }
         } catch {
@@ -522,9 +661,15 @@ export function buildCatalogIndex(
 function hydrateCacheFromLocalStorage(): void {
   const relays = loadRelays();
   if (canUseEdgeApi(relays)) {
-    const cachedStats = cacheGet<HttpStats>(STATS_CACHE_KEY);
-    if (cachedStats?.data && Array.isArray(cachedStats.data.archives)) {
-      hydrateSummariesFromStats(cachedStats.data);
+    if (lastHttpStats && lastHttpStats.archives.length > 0) {
+      hydrateSummariesFromStats(lastHttpStats);
+    } else {
+      const cachedStats = cacheGet<unknown>(STATS_CACHE_KEY);
+      const normalized = normalizeCatalogPayload(cachedStats?.data);
+      if (normalized) {
+        lastHttpStats = normalized;
+        hydrateSummariesFromStats(normalized);
+      }
     }
   }
   const relaysScope = relays.slice().sort().join(",");
@@ -556,6 +701,13 @@ export function useCatalogIndex(): CatalogIndex {
     let cancelled = false;
     if (summaryCache.size < 20) {
       const relays = loadRelays();
+      if (canUseEdgeApi(relays)) {
+        void readCachedCatalogStats().then((cached) => {
+          if (cancelled || !cached || summaryCache.size >= 20) return;
+          hydrateSummariesFromStats(cached);
+          setVersion(summaryCacheVersion);
+        });
+      }
       fetchDefaultHttpStats(relays).then((stats) => {
         if (cancelled || !stats || !Array.isArray(stats.archives) || stats.archives.length === 0) return;
         hydrateSummariesFromStats(stats);
@@ -831,11 +983,18 @@ export function useModelFeed(
     const useEdge = canUseEdgeApi(relays);
     let initialModels: ParsedModelEvent[] = [];
 
-    // SWR: hydrate immediately from compact edge stats cache (unfiltered) or verified event cache
+    // SWR: hydrate immediately from in-memory / legacy localStorage cache (0ms),
+    // and asynchronously from IndexedDB when cold-loading a fresh tab.
     if (!options.tagFilter && useEdge) {
-      const cachedStats = cacheGet<HttpStats>(STATS_CACHE_KEY);
-      if (cachedStats?.data && Array.isArray(cachedStats.data.archives) && cachedStats.data.archives.length > 0) {
-        initialModels = hydrateSummariesFromStats(cachedStats.data);
+      if (lastHttpStats && lastHttpStats.archives.length > 0) {
+        initialModels = hydrateSummariesFromStats(lastHttpStats);
+      } else {
+        const cachedStats = cacheGet<unknown>(STATS_CACHE_KEY);
+        const normalized = normalizeCatalogPayload(cachedStats?.data);
+        if (normalized) {
+          lastHttpStats = normalized;
+          initialModels = hydrateSummariesFromStats(normalized);
+        }
       }
     }
     if (initialModels.length === 0) {
@@ -863,6 +1022,19 @@ export function useModelFeed(
     const pool = new RelayPool(relays, { timeoutMs: 12000 });
     let hasSnapshot = initialModels.length > 0;
     let edgeStatsGeneratedAt: number | null = null;
+
+    if (initialModels.length === 0 && !options.tagFilter && useEdge) {
+      void readCachedCatalogStats().then((cached) => {
+        if (cancelled || edgeStatsGeneratedAt !== null || !cached) return;
+        const hydrated = hydrateSummariesFromStats(cached);
+        if (hydrated.length === 0) return;
+        const merged = mergeModelLists(modelsRef.current, hydrated);
+        modelsRef.current = merged;
+        hasSnapshot = true;
+        setModels(merged);
+        setStatus((prev) => (prev === "connecting" ? "degraded" : prev));
+      });
+    }
 
     // Fast Cloudflare Edge bootstrap (~200 KB gzipped /api/stats.json for lists;
     // ~3 KB Schnorr-verified signed event /api/model/:hash.json for detail views)
@@ -1160,14 +1332,22 @@ export function useSwarmHealth(): UseSwarmHealthResult {
     const useEdge = canUseEdgeApi(relays);
     const scopedHealthKey = `${HEALTH_CACHE_KEY}:${relays.slice().sort().join(",")}`;
 
-    // SWR: hydrate health immediately from compact stats cache or raw event cache
+    // SWR: hydrate health immediately from in-memory / legacy cache, or async from IndexedDB
     let hasCached = false;
     if (useEdge) {
-      const cachedStats = cacheGet<HttpStats>(STATS_CACHE_KEY);
-      if (cachedStats?.data && Array.isArray(cachedStats.data.archives) && cachedStats.data.archives.length > 0) {
-        setStatsHealth(cachedStats.data);
+      if (lastHttpStats && lastHttpStats.archives.length > 0) {
+        setStatsHealth(lastHttpStats);
         setStatus("degraded");
         hasCached = true;
+      } else {
+        const cachedStats = cacheGet<unknown>(STATS_CACHE_KEY);
+        const normalized = normalizeCatalogPayload(cachedStats?.data);
+        if (normalized) {
+          lastHttpStats = normalized;
+          setStatsHealth(normalized);
+          setStatus("degraded");
+          hasCached = true;
+        }
       }
     } else {
       setStatsHealth(null);
@@ -1183,6 +1363,15 @@ export function useSwarmHealth(): UseSwarmHealthResult {
 
     const pool = new RelayPool(relays, { timeoutMs: 12000 });
     let edgeGeneratedAt: number | null = null;
+
+    if (!hasCached && useEdge) {
+      void readCachedCatalogStats().then((cached) => {
+        if (cancelled || edgeGeneratedAt !== null || !cached) return;
+        setStatsHealth(cached);
+        setStatus((prev) => (prev === "connecting" ? "degraded" : prev));
+        hasCached = true;
+      });
+    }
 
     // Shares the single memoized /stats.json request (~200 KB edge-cached, zero extra fetch)
     const edgeReady = useEdge

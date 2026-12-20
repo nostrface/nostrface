@@ -33,6 +33,7 @@ import { getPublicKey, nip19, verifyEvent, type Event } from "nostr-tools";
 import { fileURLToPath } from "node:url";
 import { createWriteStream, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { rename as renameAsync } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import path from "node:path";
 
 import {
@@ -670,16 +671,93 @@ function buildHttpViews(stored: Event[], trustedHealthPubkeys?: ReadonlySet<stri
     archives: enriched,
   };
 
+  const pubkeyIndexMap = new Map<string, number>();
+  const internPubkey = (pk?: string | null): number => {
+    if (!pk) return -1;
+    let idx = pubkeyIndexMap.get(pk);
+    if (idx === undefined) {
+      idx = pubkeyIndexMap.size;
+      pubkeyIndexMap.set(pk, idx);
+    }
+    return idx;
+  };
+  const compactRows = enriched.map((a) => {
+    const stdHf =
+      a.type === "dataset"
+        ? `https://huggingface.co/datasets/${a.modelId}`
+        : `https://huggingface.co/${a.modelId}`;
+    const upstreamCode: string | 0 | null = !a.upstream
+      ? null
+      : a.upstream === stdHf
+        ? 0
+        : a.upstream;
+    return [
+      a.modelId,
+      a.title === a.modelId ? null : a.title,
+      a.type === "dataset" ? 1 : 0,
+      a.infoHashHex,
+      a.infoHashV2,
+      a.oapContentId,
+      a.totalSize,
+      a.formats,
+      a.license,
+      a.architecture,
+      a.quantization,
+      a.params,
+      a.baseModel,
+      a.revision,
+      upstreamCode,
+      internPubkey(a.pubkey),
+      a.hashesPublished ? 1 : 0,
+      a.filesCount,
+      a.ipfsCids && a.ipfsCids.length > 0 ? a.ipfsCids : null,
+      a.seeders,
+      a.leechers,
+      a.completed,
+      a.scrapedAt,
+      internPubkey(a.healthPubkey),
+      a.createdAt,
+    ];
+  });
+  const catalogIndexObj = {
+    v: 2 as const,
+    generatedAt,
+    totalArchives: enriched.length,
+    models: modelsCount,
+    datasets: datasetsCount,
+    totalBytes,
+    seeders: totalSeeders,
+    leechers: totalLeechers,
+    endangered,
+    verifiedCount,
+    pubkeys: Array.from(pubkeyIndexMap.keys()),
+    rows: compactRows,
+  };
+
   let snapshotJsonCache: string | null = null;
+  let snapshotGzipCache: Buffer | null = null;
   let statsJsonCache: string | null = null;
+  let statsGzipCache: Buffer | null = null;
+  let catalogIndexJsonCache: string | null = null;
+  let catalogIndexGzipCache: Buffer | null = null;
+
+  const getSnapshotJson = () => (snapshotJsonCache ??= JSON.stringify(snapshotObj));
+  const getStatsJson = () => (statsJsonCache ??= JSON.stringify(statsObj));
+  const getCatalogIndexJson = () => (catalogIndexJsonCache ??= JSON.stringify(catalogIndexObj));
 
   return {
     snapshot: snapshotObj,
     stats: statsObj,
+    catalogIndex: catalogIndexObj,
     modelEventByHash,
     healthEventByHash,
-    getSnapshotJson: () => (snapshotJsonCache ??= JSON.stringify(snapshotObj)),
-    getStatsJson: () => (statsJsonCache ??= JSON.stringify(statsObj)),
+    getSnapshotJson,
+    getSnapshotGzip: () => (snapshotGzipCache ??= gzipSync(Buffer.from(getSnapshotJson(), "utf8"), { level: 6 })),
+    getStatsJson,
+    getStatsGzip: () => (statsGzipCache ??= gzipSync(Buffer.from(getStatsJson(), "utf8"), { level: 6 })),
+    getCatalogIndexJson,
+    getCatalogIndexGzip: () =>
+      (catalogIndexGzipCache ??= gzipSync(Buffer.from(getCatalogIndexJson(), "utf8"), { level: 6 })),
   };
 }
 
@@ -887,23 +965,46 @@ export async function startRelay(
       return;
     }
 
-    if (req.method === "GET" && pathname === "/snapshot.json") {
-      const body = getViews().getSnapshotJson();
+    const sendJsonView = (
+      getPlain: () => string,
+      getGzip: () => Buffer,
+      cacheControl = "public, max-age=120",
+    ) => {
+      const acceptEnc = String(req.headers["accept-encoding"] ?? "");
+      if (/\bgzip\b/i.test(acceptEnc)) {
+        const gz = getGzip();
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Encoding": "gzip",
+          Vary: "Accept-Encoding",
+          "Cache-Control": cacheControl,
+        });
+        res.end(gz);
+        return;
+      }
       res.writeHead(200, {
         "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "public, max-age=120",
+        Vary: "Accept-Encoding",
+        "Cache-Control": cacheControl,
       });
-      res.end(body);
+      res.end(getPlain());
+    };
+
+    if (req.method === "GET" && pathname === "/snapshot.json") {
+      const views = getViews();
+      sendJsonView(views.getSnapshotJson, views.getSnapshotGzip);
       return;
     }
 
     if (req.method === "GET" && pathname === "/stats.json") {
-      const body = getViews().getStatsJson();
-      res.writeHead(200, {
-        "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "public, max-age=120",
-      });
-      res.end(body);
+      const views = getViews();
+      sendJsonView(views.getStatsJson, views.getStatsGzip);
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/catalog-index.json") {
+      const views = getViews();
+      sendJsonView(views.getCatalogIndexJson, views.getCatalogIndexGzip);
       return;
     }
 
