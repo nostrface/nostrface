@@ -325,6 +325,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     tagFilter,
   };
 
+  const { index: healthIndex } = useSwarmHealth();
   const { models, status } = useModelFeed(feedOptions);
   useEffect(() => {
     if (resolved || models.length === 0) return;
@@ -342,9 +343,10 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     const pool = matching.length > 0 ? matching : signedMatches;
     const ranked = rankModelPublishers(pool, {
       isTrusted: (pk) => getSocialRelation(pk).isTrustedAuthority,
+      ...(!effectiveHash ? { seedersOf: (item) => resolveHealth(item, healthIndex).seeders } : {}),
     });
     if (ranked?.primary.model) setResolved(ranked.primary.model);
-  }, [models, resolved, routeType, effectiveHash, targetModelId]);
+  }, [models, resolved, routeType, effectiveHash, targetModelId, healthIndex]);
 
   const sg = useSocialGraph();
   const [showHiddenComments, setShowHiddenComments] = useState(false);
@@ -368,7 +370,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
 
   const publisherResolution = useMemo(() => {
     const candidates: ParsedModelEvent[] = [];
-    const pinned = isValidOapContentId(effectiveHash);
+    const pinned = Boolean(effectiveHash);
     if (resolved && (!pinned || matchesModelKey(resolved, effectiveHash))) candidates.push(resolved);
     for (const rp of relayedPublishers) {
       if (pinned && !matchesModelKey(rp, effectiveHash)) continue;
@@ -378,8 +380,9 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     return rankModelPublishers(candidates, {
       labPubkeys: labClaim?.pubkeys ?? [],
       isTrusted: (pk) => getSocialRelation(pk).isTrustedAuthority,
+      ...(!pinned ? { seedersOf: (item) => resolveHealth(item, healthIndex).seeders } : {}),
     });
-  }, [resolved, relayedPublishers, routeType, labClaim, sg.version, effectiveHash]);
+  }, [resolved, relayedPublishers, routeType, labClaim, sg.version, effectiveHash, healthIndex]);
 
   const revisions = useMemo(() => {
     const all: ParsedModelEvent[] = [];
@@ -444,7 +447,6 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
 
   const { comments } = useComments(activeModel?.event.id ?? "");
   const { statuses } = useSeedingStatus(activeModel?.infoHashHex ?? "");
-  const { index: healthIndex } = useSwarmHealth();
   const cachedPublisherProfile = useProfile(activeModel?.event.pubkey);
 
   const lineage = useMemo(() => {

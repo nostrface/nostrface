@@ -176,22 +176,30 @@ export function rankModelPublishers(
   opts: {
     labPubkeys?: ReadonlySet<string> | string[];
     isTrusted: (pubkey: string) => boolean;
+    /** Optional live seeder count lookup used to prefer active swarms when a publisher has multiple torrents for the same modelId. */
+    seedersOf?: (m: ParsedModelEvent) => number;
   },
 ): PublisherResolution | null {
   const signed = events.filter((e) => Boolean(e.event?.sig) && Boolean(e.event?.pubkey));
   if (signed.length === 0) return null;
 
   const labSet = new Set(Array.from(opts.labPubkeys ?? [], (k) => k.toLowerCase()));
+  const seeders = (m: ParsedModelEvent) => opts.seedersOf?.(m) ?? 0;
 
-  // Deduplicate by pubkey, keeping each publisher's newest signed event (preferring full SHA-256 on ties)
+  // Deduplicate by pubkey, preferring the healthiest live swarm (when seedersOf is supplied),
+  // then newest signed event (preferring full SHA-256 on ties).
   const byPubkey = new Map<string, ParsedModelEvent>();
   for (const m of signed) {
     const pk = m.event.pubkey.toLowerCase();
     const prev = byPubkey.get(pk);
+    const mSeeders = seeders(m);
+    const prevSeeders = prev ? seeders(prev) : -1;
     if (
       !prev ||
-      m.event.created_at > prev.event.created_at ||
-      (m.event.created_at === prev.event.created_at && hasFullHashes(m) && !hasFullHashes(prev))
+      mSeeders > prevSeeders ||
+      (mSeeders === prevSeeders &&
+        (m.event.created_at > prev.event.created_at ||
+          (m.event.created_at === prev.event.created_at && hasFullHashes(m) && !hasFullHashes(prev))))
     ) {
       byPubkey.set(pk, m);
     }
@@ -218,6 +226,7 @@ export function rankModelPublishers(
   ranked.sort(
     (a, b) =>
       tierWeight(b.tier) - tierWeight(a.tier) ||
+      seeders(b.model) - seeders(a.model) ||
       Number(hasFullHashes(b.model)) - Number(hasFullHashes(a.model)) ||
       b.model.event.created_at - a.model.event.created_at ||
       a.model.event.id.localeCompare(b.model.event.id),

@@ -41,9 +41,6 @@ const DOCKER_PLEDGE_CMD =
 const FLAGSHIP_MIN_BYTES = 10 * 1000 ** 3; // 10 GB minimum for flagship spotlight when available
 
 function archivePath(m: ParsedModelEvent): string {
-  if (m.modelId && m.modelId.includes("/")) {
-    return m.type === "dataset" ? `/datasets/${m.modelId}` : `/${m.modelId}`;
-  }
   return `/model/${m.infoHashHex}`;
 }
 

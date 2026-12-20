@@ -149,6 +149,32 @@ describe("rankModelPublishers & co-signers", () => {
     expect(res!.coSigners[0].model.event.pubkey).toBe(strangerPk);
   });
 
+  it("prefers the healthier live swarm when a publisher has multiple torrents for the same modelId", () => {
+    const day0Swarm = makeModel({
+      sk: indexerSk,
+      modelId: "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      infoHashHex: "2".repeat(40),
+      createdAt: 100,
+      withSha: false,
+    });
+    const newerRepack = makeModel({
+      sk: indexerSk,
+      modelId: "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      infoHashHex: "9".repeat(40),
+      createdAt: 200,
+      withSha: true,
+    });
+    const seedMap: Record<string, number> = {
+      ["2".repeat(40)]: 258,
+      ["9".repeat(40)]: 1,
+    };
+    const res = rankModelPublishers([newerRepack, day0Swarm], {
+      isTrusted: () => true,
+      seedersOf: (m) => seedMap[m.infoHashHex] ?? 0,
+    });
+    expect(res!.primary.model.infoHashHex).toBe("2".repeat(40));
+  });
+
   it("separates same-infohash co-signers from different-infohash editions", () => {
     const labEvent = makeModel({ sk: labSk, infoHashHex: "1".repeat(40), createdAt: 100 });
     const coSigner = makeModel({ sk: indexerSk, infoHashHex: "1".repeat(40), createdAt: 120 });
