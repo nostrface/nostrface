@@ -10,7 +10,7 @@ cd "$release"
 case "$role" in
   relay)
     live=/opt/nostrface
-    files=(server/relay/dist/index.js scripts/relay-sync.mjs)
+    files=(server/relay/dist/index.js scripts/relay-sync.mjs scripts/sync-hf-metrics.mjs)
     state=/var/lib/nostrface/events.json
     node server/relay/dist/index.js --help >/dev/null
     node --input-type=module <<'JS'
