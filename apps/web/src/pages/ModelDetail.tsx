@@ -1004,10 +1004,10 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                       : t("detail.like.title")
                 }
               >
-                <Heart
-                  className={`ow-like-heart w-3.5 h-3.5 ${modelLikes.liked ? "fill-current" : ""}`}
-                  aria-hidden="true"
-                />
+                <span className="ow-like-heart-wrap w-3.5 h-3.5" aria-hidden="true">
+                  <Heart className="w-3.5 h-3.5" />
+                  <Heart className="ow-like-heart-fill w-3.5 h-3.5 fill-current" />
+                </span>
                 <span>
                   {modelLikes.nativeCount > 0
                     ? formatCompactCount(modelLikes.nativeCount)
