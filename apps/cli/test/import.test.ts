@@ -6,7 +6,9 @@ import { generateSecretKey, nip19 } from "nostr-tools";
 import { RelayPool, parseModelEvent } from "@nostrface/core/node";
 import { startRelay, type RelayHandle } from "@nostrface/relay";
 import {
+  discoverPirateFaceRepos,
   extractPirateFaceHomeRepos,
+  extractPirateFaceLineageRepos,
   parse6529Manifest,
   parseOpenFaceEntry,
   parsePirateFaceEntry,
@@ -303,6 +305,87 @@ describe("ow import (OpenFace + PirateFace)", () => {
     const j = JSON.parse(out);
     expect(j.published).toBe(1);
     expect(j.items[0].infoHashV1).toBe(V1_PF);
+  });
+
+  it("extracts PirateFace BEP-19 webseeds, respects torrent-only quant files, and discovers activity + author-uploads", async () => {
+    // 1. Multi-quant GGUF torrent should only include the torrent's packed files (not every file in detail)
+    //    and should preserve PirateFace BEP-19 webseed from magnet ws=
+    const pfGgufTorrent = {
+      repoId: "unsloth/Qwen3.8-27B-GGUF",
+      revision: "4ca720788d1e01f1bff70c033e0d0028fd02e502",
+      seeders: 33,
+      leechers: 2,
+      hf: true,
+      infohash: V1_A,
+      magnet:
+        `magnet:?xt=urn:btih:${V1_A}` +
+        `&tr=${encodeURIComponent("udp://tracker.pirateface.co:6969/announce")}` +
+        `&ws=${encodeURIComponent("https://pirateface.co/api/ws/unsloth/Qwen3.8-27B-GGUF/4ca720788d1e01f1bff70c033e0d0028fd02e502/")}`,
+      files: [{ path: "Qwen3.8-27B-UD-Q8_K_XL.gguf", sha256: SHA_A }],
+    };
+    const pfGgufDetail = {
+      model: {
+        id: "unsloth/Qwen3.8-27B-GGUF",
+        name: "Qwen3.8-27B-GGUF",
+        license: "apache-2.0",
+        files: [
+          { path: "Qwen3.8-27B-UD-Q8_K_XL.gguf", size: 30_000_000_000, sha256: SHA_A },
+          { path: "Qwen3.8-27B-UD-Q4_K_M.gguf", size: 17_000_000_000, sha256: SHA_B },
+        ],
+      },
+    };
+    const rec = parsePirateFaceEntry("unsloth/Qwen3.8-27B-GGUF", pfGgufTorrent, pfGgufDetail)!;
+    expect(rec.input.files).toEqual([
+      { name: "Qwen3.8-27B-UD-Q8_K_XL.gguf", size: 30_000_000_000, sha256: SHA_A },
+    ]);
+    expect(rec.input.totalSize).toBe(30_000_000_000);
+    expect(rec.input.webSeeds).toEqual([
+      "https://pirateface.co/api/ws/unsloth/Qwen3.8-27B-GGUF/4ca720788d1e01f1bff70c033e0d0028fd02e502/",
+    ]);
+    expect(rec.input.flatWebSeeds).toEqual([
+      "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/4ca720788d1e01f1bff70c033e0d0028fd02e502/",
+    ]);
+    expect(rec.input.quantization).toBe("Q8_K_XL");
+
+    // 2. Multi-source discovery: /api/home + /api/torrents/author-uploads + /api/models/lineage/browse + /api/activity
+    expect(
+      extractPirateFaceLineageRepos([
+        {
+          roots: ["Qwen/Qwen3.8-27B"],
+          originals: [{ root: { repoId: "Qwen/Qwen3.8-27B" }, derivatives: [{ id: "unsloth/Qwen3.8-27B-GGUF" }] }],
+        },
+      ]),
+    ).toEqual(["Qwen/Qwen3.8-27B", "unsloth/Qwen3.8-27B-GGUF"]);
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/home")) {
+        return new Response(JSON.stringify({ spotlights: [{ repoId: "org/home-model" }] }), { status: 200 });
+      }
+      if (url.endsWith("/api/torrents/author-uploads")) {
+        return new Response(JSON.stringify({ repoIds: ["org/author-model"] }), { status: 200 });
+      }
+      if (url.endsWith("/api/models/lineage/browse")) {
+        return new Response(JSON.stringify([{ roots: ["org/lineage-model"] }]), { status: 200 });
+      }
+      if (url.includes("/api/activity?")) {
+        return new Response(
+          JSON.stringify([
+            { id: "community:1", kind: "community", repo: "org/community-drop-1", at: "2026-12-21T12:00:00Z" },
+            { id: "community:2", kind: "community", repo: "org/author-model", at: "2026-12-21T11:59:00Z" },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+    const discovered = await discoverPirateFaceRepos({ targetCount: 20, fetchImpl: mockFetch });
+    expect(discovered).toEqual([
+      "org/home-model",
+      "org/author-model",
+      "org/lineage-model",
+      "org/community-drop-1",
+    ]);
   });
 
   it("enriches existing kind-2003 relay events with 6529-ai IPFS CIDs", async () => {

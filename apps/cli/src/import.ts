@@ -330,6 +330,35 @@ export function extractPirateFaceHomeRepos(homeBody: unknown): string[] {
   return [...ids];
 }
 
+/** Extract unique repo IDs from a PirateFace `/api/models/lineage/browse` payload. */
+export function extractPirateFaceLineageRepos(browseBody: unknown): string[] {
+  const ids = new Set<string>();
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    for (const key of ["repoId", "id"]) {
+      const v = obj[key];
+      if (typeof v === "string" && v.includes("/") && !v.includes(" ")) {
+        ids.add(v.trim());
+      }
+    }
+    if (Array.isArray(obj.roots)) {
+      for (const r of obj.roots) {
+        if (typeof r === "string" && r.includes("/") && !r.includes(" ")) ids.add(r.trim());
+      }
+    }
+    for (const v of Object.values(obj)) {
+      if (v && typeof v === "object") walk(v);
+    }
+  };
+  walk(browseBody);
+  return [...ids];
+}
+
 /** Combine a PirateFace `/api/torrents` entry + optional `/api/models/<id>/detail` response. */
 export function parsePirateFaceEntry(
   repoId: string,
@@ -347,6 +376,7 @@ export function parsePirateFaceEntry(
   let infoHashV1 = isHex40(t.infohash) ? t.infohash.toLowerCase() : undefined;
   let infoHashV2: string | undefined;
   let trackers: string[] = [];
+  let magnetWebSeeds: string[] = [];
 
   if (typeof t.magnet === "string" && t.magnet.startsWith("magnet:?")) {
     try {
@@ -354,6 +384,7 @@ export function parsePirateFaceEntry(
       if (!infoHashV1 && parsed.infoHashHex) infoHashV1 = parsed.infoHashHex;
       if (parsed.infoHashV2Hex) infoHashV2 = parsed.infoHashV2Hex;
       trackers = parsed.trackers;
+      magnetWebSeeds = parsed.webSeeds;
     } catch {
       /* keep raw infohash if magnet is malformed */
     }
@@ -367,33 +398,42 @@ export function parsePirateFaceEntry(
         ? detail.revision.trim()
         : undefined;
 
-  // Build file list merging detail sizes + torrent SHA-256s
-  const fileMap = new Map<string, ModelFile>();
+  // Build file list: when torrent.files is present, treat it as authoritative for this
+  // torrent's infohash (multi-quant GGUF repos only pack the selected quant in the torrent)
+  // and enrich each entry with exact byte sizes from detail.files.
+  const detailByPath = new Map<string, { size: number; sha256?: string }>();
   const detailFiles = Array.isArray(detail?.files) ? detail.files : [];
   for (const f of detailFiles) {
     if (!f || typeof f !== "object") continue;
     const fo = f as Record<string, unknown>;
     const name = typeof fo.path === "string" ? fo.path : "";
     if (!name) continue;
-    fileMap.set(name, {
-      name,
+    detailByPath.set(name, {
       size: typeof fo.size === "number" && Number.isFinite(fo.size) ? fo.size : 0,
       sha256: isHex64(fo.sha256) ? fo.sha256.toLowerCase() : undefined,
     });
   }
+
+  const fileMap = new Map<string, ModelFile>();
   const torrentFiles = Array.isArray(t.files) ? t.files : [];
-  for (const f of torrentFiles) {
-    if (!f || typeof f !== "object") continue;
-    const fo = f as Record<string, unknown>;
-    const name = typeof fo.path === "string" ? fo.path : "";
-    if (!name) continue;
-    const cur = fileMap.get(name);
-    const sha = isHex64(fo.sha256) ? fo.sha256.toLowerCase() : cur?.sha256;
-    const size =
-      typeof fo.size === "number" && Number.isFinite(fo.size)
-        ? fo.size
-        : cur?.size ?? 0;
-    fileMap.set(name, { name, size, sha256: sha });
+  if (torrentFiles.length > 0) {
+    for (const f of torrentFiles) {
+      if (!f || typeof f !== "object") continue;
+      const fo = f as Record<string, unknown>;
+      const name = typeof fo.path === "string" ? fo.path : "";
+      if (!name) continue;
+      const det = detailByPath.get(name);
+      const sha = isHex64(fo.sha256) ? fo.sha256.toLowerCase() : det?.sha256;
+      const size =
+        typeof fo.size === "number" && Number.isFinite(fo.size)
+          ? fo.size
+          : det?.size ?? 0;
+      fileMap.set(name, { name, size, sha256: sha });
+    }
+  } else {
+    for (const [name, det] of detailByPath.entries()) {
+      fileMap.set(name, { name, size: det.size, sha256: det.sha256 });
+    }
   }
   const files = [...fileMap.values()];
   const fileNames = files.map((f) => f.name);
@@ -403,10 +443,18 @@ export function parsePirateFaceEntry(
 
   const hfBacked = t.hf === true || detail?.hfBacked === true;
   const upstream = hfBacked ? `https://huggingface.co/${repoId}` : undefined;
-  const flatWebSeeds =
-    hfBacked && revision
-      ? [`https://huggingface.co/${repoId}/resolve/${revision}/`]
-      : [];
+  const webSeedSet = new Set<string>();
+  const flatWebSeedSet = new Set<string>();
+  for (const u of magnetWebSeeds) {
+    if (!/^https?:\/\//i.test(u)) continue;
+    if (isFlatHfWebSeed(u)) flatWebSeedSet.add(u);
+    else webSeedSet.add(u);
+  }
+  if (hfBacked && revision) {
+    flatWebSeedSet.add(`https://huggingface.co/${repoId}/resolve/${revision}/`);
+  }
+  const webSeeds = [...webSeedSet];
+  const flatWebSeeds = [...flatWebSeedSet];
 
   const license =
     typeof detail?.license === "string" && detail.license.trim()
@@ -452,6 +500,7 @@ export function parsePirateFaceEntry(
     totalSize: totalSize > 0 ? totalSize : undefined,
     files,
     trackers: trackers.length > 0 ? trackers : undefined,
+    webSeeds: webSeeds.length > 0 ? webSeeds : undefined,
     flatWebSeeds: flatWebSeeds.length > 0 ? flatWebSeeds : undefined,
     categories: [...categories],
     description: [
@@ -470,9 +519,104 @@ export function parsePirateFaceEntry(
   };
 }
 
+async function fetchJsonOptional(
+  url: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<unknown | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const text = await fetchTextWithTimeout(url, fetchImpl, timeoutMs);
+      return JSON.parse(text);
+    } catch {
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  return null;
+}
+
+/**
+ * Discover PirateFace candidate repo IDs from:
+ * 1. `/api/home` (spotlights, makers, needsSeeders)
+ * 2. `/api/torrents/author-uploads` (direct author uploads)
+ * 3. `/api/models/lineage/browse` (top flagship families)
+ * 4. `/api/activity?kind=torrent,community,firstSeeded&limit=100` (cursor-paginated torrent drops)
+ */
+export async function discoverPirateFaceRepos(opts: {
+  baseUrl?: string;
+  targetCount: number;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<string[]> {
+  const base = (opts.baseUrl ?? PIRATEFACE_BASE_URL).replace(/\/+$/, "");
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const timeoutMs = opts.timeoutMs ?? IMPORT_TIMEOUT_MS;
+  const seen = new Set<string>();
+  const add = (id: unknown) => {
+    if (typeof id === "string") {
+      const trimmed = id.trim();
+      if (trimmed.includes("/") && !trimmed.includes(" ")) seen.add(trimmed);
+    }
+  };
+
+  // 1. Always fetch /api/home, /api/torrents/author-uploads, /api/models/lineage/browse in parallel
+  const [homeJson, authorUploadsJson, browseJson] = await Promise.all([
+    fetchJsonOptional(`${base}/api/home`, fetchImpl, timeoutMs),
+    fetchJsonOptional(`${base}/api/torrents/author-uploads`, fetchImpl, timeoutMs),
+    fetchJsonOptional(`${base}/api/models/lineage/browse`, fetchImpl, timeoutMs),
+  ]);
+
+  if (homeJson) {
+    for (const id of extractPirateFaceHomeRepos(homeJson)) add(id);
+  }
+  if (authorUploadsJson && typeof authorUploadsJson === "object") {
+    const ids = (authorUploadsJson as { repoIds?: unknown }).repoIds;
+    if (Array.isArray(ids)) for (const id of ids) add(id);
+  }
+  if (browseJson) {
+    for (const id of extractPirateFaceLineageRepos(browseJson)) add(id);
+  }
+
+  // 2. Paginate /api/activity for recent community + torrent + firstSeeded drops
+  const maxPages = Math.min(30, Math.max(2, Math.ceil(opts.targetCount / 75)));
+  let beforeAt: string | undefined;
+  let beforeId: string | undefined;
+  for (let page = 0; page < maxPages && seen.size < opts.targetCount; page++) {
+    const params = new URLSearchParams({
+      kind: "torrent,community,firstSeeded",
+      limit: "100",
+    });
+    if (beforeAt && beforeId) {
+      params.set("before", beforeAt);
+      params.set("beforeId", beforeId);
+    }
+    const items = await fetchJsonOptional(
+      `${base}/api/activity?${params.toString()}`,
+      fetchImpl,
+      timeoutMs,
+    );
+    if (!Array.isArray(items) || items.length === 0) break;
+    for (const item of items) {
+      if (item && typeof item === "object") {
+        add((item as Record<string, unknown>).repo);
+      }
+    }
+    const last = items[items.length - 1] as Record<string, unknown> | undefined;
+    const nextAt = typeof last?.at === "string" ? last.at : undefined;
+    const nextId = typeof last?.id === "string" ? last.id : undefined;
+    if (!nextAt || !nextId || items.length < 100) break;
+    beforeAt = nextAt;
+    beforeId = nextId;
+  }
+
+  return [...seen];
+}
+
 export async function fetchPirateFaceRecords(opts: {
   repos?: string[];
   limit?: number;
+  minSeeders?: number;
+  existingHashes?: Set<string>;
   file?: string;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
@@ -494,49 +638,71 @@ export async function fetchPirateFaceRecords(opts: {
   const base = (opts.baseUrl ?? PIRATEFACE_BASE_URL).replace(/\/+$/, "");
   const fetchImpl = opts.fetchImpl ?? fetch;
   const timeoutMs = opts.timeoutMs ?? IMPORT_TIMEOUT_MS;
+  const cap = opts.limit ?? 25;
 
   let repoIds = (opts.repos ?? []).map((r) => r.trim()).filter(Boolean);
   if (repoIds.length === 0) {
-    const homeJson = JSON.parse(
-      await fetchTextWithTimeout(`${base}/api/home`, fetchImpl, timeoutMs),
-    );
-    repoIds = extractPirateFaceHomeRepos(homeJson);
+    // Oversample discovery so minSeeders & existingHashes filtering still fills `cap`
+    const targetCount = Math.max(cap * 3, cap + 200);
+    repoIds = await discoverPirateFaceRepos({
+      baseUrl: base,
+      targetCount,
+      fetchImpl,
+      timeoutMs,
+    });
   }
-  const cap = opts.limit ?? 25;
-  repoIds = repoIds.slice(0, Math.max(cap * 2, cap));
   if (repoIds.length === 0) return [];
 
-  // Fetch torrents in batches of 15
+  // Fetch torrents in batches of 100 (matching PirateFace's client API limit)
   const torrentsByRepo: Record<string, unknown> = {};
-  for (let i = 0; i < repoIds.length; i += 15) {
-    const batch = repoIds.slice(i, i + 15);
+  for (let i = 0; i < repoIds.length; i += 100) {
+    const batch = repoIds.slice(i, i + 100);
     const url = `${base}/api/torrents?repos=${batch.map(encodeURIComponent).join(",")}`;
-    try {
-      const body = JSON.parse(await fetchTextWithTimeout(url, fetchImpl, timeoutMs)) as {
-        torrents?: Record<string, unknown>;
-      };
-      Object.assign(torrentsByRepo, body.torrents ?? {});
-    } catch {
-      /* skip failing batch */
-    }
+    const body = (await fetchJsonOptional(url, fetchImpl, timeoutMs)) as {
+      torrents?: Record<string, unknown>;
+    } | null;
+    if (body?.torrents) Object.assign(torrentsByRepo, body.torrents);
   }
 
-  const records: ImportedRecord[] = [];
+  // Filter & rank by upstream seeders BEFORE issuing per-repo /detail requests
+  const candidates: { id: string; torrent: Record<string, unknown>; seeders: number }[] = [];
   for (const id of repoIds) {
-    if (records.length >= cap) break;
-    const t = torrentsByRepo[id];
-    if (!t) continue;
-    let detail: unknown;
-    try {
-      const encoded = id.split("/").map(encodeURIComponent).join("/");
-      detail = JSON.parse(
-        await fetchTextWithTimeout(`${base}/api/models/${encoded}/detail`, fetchImpl, timeoutMs),
-      );
-    } catch {
-      detail = undefined;
+    const raw = torrentsByRepo[id];
+    if (!raw || typeof raw !== "object") continue;
+    const t = raw as Record<string, unknown>;
+    const hash = isHex40(t.infohash) ? t.infohash.toLowerCase() : undefined;
+    if (hash && opts.existingHashes?.has(hash)) continue;
+    const seeders =
+      typeof t.seeders === "number" && Number.isInteger(t.seeders) && t.seeders >= 0
+        ? t.seeders
+        : 0;
+    if (opts.minSeeders !== undefined && opts.minSeeders > 0 && seeders < opts.minSeeders) {
+      continue;
     }
-    const rec = parsePirateFaceEntry(id, t, detail);
-    if (rec) records.push(rec);
+    candidates.push({ id, torrent: t, seeders });
+  }
+  candidates.sort((a, b) => b.seeders - a.seeders);
+  const chosen = candidates.slice(0, cap);
+
+  // Fetch /detail concurrently in small batches so bulk imports finish in seconds
+  const records: ImportedRecord[] = [];
+  const DETAIL_CONCURRENCY = 8;
+  for (let i = 0; i < chosen.length; i += DETAIL_CONCURRENCY) {
+    const slice = chosen.slice(i, i + DETAIL_CONCURRENCY);
+    const batch = await Promise.all(
+      slice.map(async ({ id, torrent }) => {
+        const encoded = id.split("/").map(encodeURIComponent).join("/");
+        const detail = await fetchJsonOptional(
+          `${base}/api/models/${encoded}/detail`,
+          fetchImpl,
+          timeoutMs,
+        );
+        return parsePirateFaceEntry(id, torrent, detail ?? undefined);
+      }),
+    );
+    for (const rec of batch) {
+      if (rec) records.push(rec);
+    }
   }
   return records;
 }
@@ -658,16 +824,10 @@ function relayHttpOrigin(wsUrl: string): string | null {
   }
 }
 
-/**
- * Fetch all existing kind-2003 infohashes from NostrFace relays via HTTP
- * `/catalog-index.json` (compact v2, ~460 KB gzipped) with automatic fallback
- * to `/stats.json`, avoiding the 4 MiB WebSocket backpressure cap, plus WS fallback.
- */
-async function fetchExistingHashes(
+async function fetchExistingHashesHttpOnly(
   relays: string[],
-  pool: RelayPool,
   fetchImpl: typeof fetch = fetch,
-): Promise<Set<string>> {
+): Promise<{ hashes: Set<string>; gotHttpStats: boolean }> {
   const existingHashes = new Set<string>();
   let gotHttpStats = false;
   for (const r of relays) {
@@ -708,6 +868,20 @@ async function fetchExistingHashes(
       }
     }
   }
+  return { hashes: existingHashes, gotHttpStats };
+}
+
+/**
+ * Fetch all existing kind-2003 infohashes from NostrFace relays via HTTP
+ * `/catalog-index.json` (compact v2, ~460 KB gzipped) with automatic fallback
+ * to `/stats.json`, avoiding the 4 MiB WebSocket backpressure cap, plus WS fallback.
+ */
+async function fetchExistingHashes(
+  relays: string[],
+  pool: RelayPool,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Set<string>> {
+  const { hashes: existingHashes, gotHttpStats } = await fetchExistingHashesHttpOnly(relays, fetchImpl);
   if (!gotHttpStats) {
     const existing = await pool.query({ kinds: [2003], limit: 5000 });
     for (const ev of existing) {
@@ -959,6 +1133,14 @@ export async function runImport(
   }
   const limit = opts.limit ?? (opts.source === "openface" ? 50 : 25);
 
+  // For PirateFace live imports, pre-fetch existing hashes via relay HTTP /catalog-index.json
+  // so we skip already-archived infohashes BEFORE fetching per-repo /detail metadata.
+  let preFetchedExistingHashes: Set<string> | undefined;
+  if (opts.source === "pirateface" && !opts.force && !opts.file && opts.relays.length > 0) {
+    const pre = await fetchExistingHashesHttpOnly(opts.relays, opts.fetchImpl);
+    if (pre.gotHttpStats) preFetchedExistingHashes = pre.hashes;
+  }
+
   let records =
     opts.source === "openface"
       ? await fetchOpenFaceRecords({
@@ -970,6 +1152,8 @@ export async function runImport(
       : await fetchPirateFaceRecords({
           repos: opts.repos,
           limit,
+          minSeeders: opts.minSeeders,
+          existingHashes: preFetchedExistingHashes,
           file: opts.file,
           baseUrl: opts.url,
           fetchImpl: opts.fetchImpl,
