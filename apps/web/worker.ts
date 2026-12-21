@@ -1129,6 +1129,21 @@ function buildPageOgSpec(slug: string, stats: RelayStats | null): PageOgSpec | n
   const endangeredVal = stats ? stats.endangered.toLocaleString("en-US") : "Tracked";
 
   switch (slug) {
+    case "patches":
+      return {
+        kicker: "KIND:2006 · QR MICRO-ADAPTERS",
+        accent: "#39FF88",
+        title: "Weight Patches & QR Micro-Adapters",
+        subtitle:
+          "Signed .safetensors deltas (rank-1 Q4, micro-LoRAs, steering vectors) stored inline on Nostr relays & scannable Version-40 binary QR codes.",
+        cards: [
+          { label: "SINGLE-QR PAYLOAD", value: "<= 2,953 B", sub: "Version-40 binary QR · air-gap ready" },
+          { label: "INLINE NOSTR EVENT", value: "kind:2006", sub: "Up to 64 KB zlib · zero seeders" },
+          { label: "ANY OPEN MODEL", value: "7B -> 422B+", sub: "SHA-256 + Web-of-Trust verified" },
+        ],
+        command: "nf patch apply <event-id> --model ./weights",
+        routePath: "/patches",
+      };
     case "models":
       return {
         kicker: "CATALOG · OPEN MODELS",
@@ -2602,8 +2617,8 @@ export default {
       pageTitle = "Weight Patches & QR Micro-Adapters (kind:2006) — NostrFace";
       pageDesc =
         "Signed safetensors micro-adapters, rank-1 Q4 weight patches, and scannable Version-40 QR patches stored directly on Nostr relays — zero hosting, zero takedowns.";
-      pageOgImage = "https://nostrface.co/og/page/models.png";
-      pageOgAlt = "Weight Patches & QR Micro-Adapters on NostrFace";
+      pageOgImage = "https://nostrface.co/og/page/patches.png";
+      pageOgAlt = "Weight Patches & QR Micro-Adapters (kind:2006) on NostrFace";
       fallbackHtml = renderDiscoverSsr(stats, ssrOpts, query);
     } else if (cleanPath === "/families") {
       pageTitle = "Model Families & Independent Labs Atlas — NostrFace";
