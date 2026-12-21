@@ -1137,7 +1137,7 @@ function buildPageOgSpec(slug: string, stats: RelayStats | null): PageOgSpec | n
         subtitle:
           "Signed .safetensors deltas (rank-1 Q4, micro-LoRAs, steering vectors) stored inline on Nostr relays & scannable Version-40 binary QR codes.",
         cards: [
-          { label: "SINGLE-QR PAYLOAD", value: "<= 2,953 B", sub: "Version-40 binary QR · air-gap ready" },
+          { label: "SINGLE-QR PAYLOAD", value: "<= 2,953 B", sub: "Version-40 QR · air-gap ready" },
           { label: "INLINE NOSTR EVENT", value: "kind:2006", sub: "Up to 64 KB zlib · zero seeders" },
           { label: "ANY OPEN MODEL", value: "7B -> 422B+", sub: "SHA-256 + Web-of-Trust verified" },
         ],
