@@ -1010,15 +1010,13 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                   <Heart className="w-3.5 h-3.5" />
                   <Heart className="ow-like-heart-fill w-3.5 h-3.5 fill-current" />
                 </span>
-                <span>
-                  {modelLikes.liked
-                    ? modelLikes.nativeCount > 0
-                      ? `${t("detail.like.liked")} · ${formatCompactCount(modelLikes.nativeCount)}`
-                      : t("detail.like.liked")
-                    : modelLikes.nativeCount > 0
-                      ? formatCompactCount(modelLikes.nativeCount)
-                      : t("detail.like.button")}
-                </span>
+                {modelLikes.nativeCount > 0 ? (
+                  <span key={modelLikes.nativeCount} className="ow-like-count">
+                    {formatCompactCount(modelLikes.nativeCount)}
+                  </span>
+                ) : (
+                  <span>{t("detail.like.button")}</span>
+                )}
               </button>
 
               {modelLikes.hfLikes > 0 && (

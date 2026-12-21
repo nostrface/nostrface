@@ -607,46 +607,47 @@ dialog.ow-modal::backdrop {
   }
 }
 
-/* Graceful empty-to-full heart fill on hover & tactile pulse on click */
+/* X-style Like button: graceful empty-to-full hover fill + burst pop & count slide on click */
 @keyframes ow-heart-pop {
-  0% { transform: scale(1); }
-  40% { transform: scale(1.32); }
+  0% { transform: scale(0.75); }
+  45% { transform: scale(1.36); }
   75% { transform: scale(0.92); }
   100% { transform: scale(1); }
 }
 
-@keyframes ow-like-ring {
+@keyframes ow-heart-sparks {
   0% {
-    opacity: 0.65;
-    transform: scale(0.96);
+    opacity: 1;
+    transform: scale(0.35);
+  }
+  65% {
+    opacity: 0.95;
+    transform: scale(1.15);
   }
   100% {
     opacity: 0;
-    transform: scale(1.16, 1.38);
+    transform: scale(1.45);
+  }
+}
+
+@keyframes ow-like-count-in {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.85);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
 
 .ow-like-btn {
   position: relative;
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 180ms ease,
     background-color 180ms ease,
     color 180ms ease,
     box-shadow 220ms ease;
-}
-
-.ow-like-btn::after {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  border: 1.5px solid var(--ow-primary);
-  opacity: 0;
-  pointer-events: none;
-}
-
-.ow-like-btn[data-liked="true"]::after {
-  animation: ow-like-ring 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .ow-like-btn:hover:not(:disabled) {
@@ -664,6 +665,27 @@ dialog.ow-modal::backdrop {
   align-items: center;
   justify-content: center;
   transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 6 tiny radial burst sparks around the heart (X-style) when liked */
+.ow-like-heart-wrap::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 3px;
+  margin: -1.5px 0 0 -1.5px;
+  border-radius: 9999px;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow:
+    0 -11px 0 0 var(--ow-primary),
+    9.5px -5.5px 0 0 var(--ow-info),
+    9.5px 5.5px 0 0 var(--ow-warn),
+    0 11px 0 0 var(--ow-primary),
+    -9.5px 5.5px 0 0 var(--ow-info),
+    -9.5px -5.5px 0 0 var(--ow-warn);
 }
 
 .ow-like-heart-fill {
@@ -685,7 +707,11 @@ dialog.ow-modal::backdrop {
 }
 
 .ow-like-btn[data-liked="true"] .ow-like-heart-wrap {
-  animation: ow-heart-pop 400ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: ow-heart-pop 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ow-like-btn[data-liked="true"] .ow-like-heart-wrap::before {
+  animation: ow-heart-sparks 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .ow-like-btn[data-liked="true"] .ow-like-heart-fill {
@@ -693,16 +719,22 @@ dialog.ow-modal::backdrop {
   opacity: 1;
 }
 
+.ow-like-count {
+  display: inline-block;
+  animation: ow-like-count-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ow-like-btn,
-  .ow-like-btn::after,
   .ow-like-btn:hover:not(:disabled),
   .ow-like-btn:active:not(:disabled),
   .ow-like-heart-wrap,
+  .ow-like-heart-wrap::before,
   .ow-like-heart-fill,
+  .ow-like-count,
   .ow-like-btn:hover:not(:disabled) .ow-like-heart-wrap,
   .ow-like-btn[data-liked="true"] .ow-like-heart-wrap,
-  .ow-like-btn[data-liked="true"]::after {
+  .ow-like-btn[data-liked="true"] .ow-like-heart-wrap::before {
     animation: none;
     transition: none;
     transform: none;
