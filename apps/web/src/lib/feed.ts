@@ -374,6 +374,8 @@ function fetchEdgeModel(
 /** Module-level live likes/hfLikes cache keyed by lowercase infohash so
  *  Detail <-> List transitions preserve fresh counts without re-fetching. */
 const likesByHashCache = new Map<string, { likes: number; hfLikes: number }>();
+let likesCacheVersion = 0;
+const likesCacheListeners = new Set<() => void>();
 
 function rememberArchiveLikes(infoHashHex: string, likes?: number, hfLikes?: number): void {
   const h = infoHashHex.toLowerCase();
@@ -381,8 +383,11 @@ function rememberArchiveLikes(infoHashHex: string, likes?: number, hfLikes?: num
   const prev = likesByHashCache.get(h);
   const nextLikes = typeof likes === "number" && Number.isFinite(likes) ? Math.max(0, Math.floor(likes)) : (prev?.likes ?? 0);
   const nextHf = typeof hfLikes === "number" && Number.isFinite(hfLikes) ? Math.max(0, Math.floor(hfLikes)) : (prev?.hfLikes ?? 0);
+  if (prev && prev.likes === nextLikes && prev.hfLikes === nextHf) return;
   if (nextLikes > 0 || nextHf > 0 || prev) {
     likesByHashCache.set(h, { likes: nextLikes, hfLikes: nextHf });
+    likesCacheVersion += 1;
+    for (const fn of likesCacheListeners) fn();
   }
 }
 
@@ -1630,6 +1635,16 @@ export function useModelLikes(
 ): UseModelLikesResult {
   const infoHash = model?.infoHashHex?.toLowerCase() ?? "";
   const sg = useSocialGraph();
+  const [cacheVer, setCacheVer] = useState(() => likesCacheVersion);
+  useEffect(() => {
+    const onChange = () => setCacheVer(likesCacheVersion);
+    likesCacheListeners.add(onChange);
+    if (likesCacheVersion !== cacheVer) setCacheVer(likesCacheVersion);
+    return () => {
+      likesCacheListeners.delete(onChange);
+    };
+  }, []);
+  void cacheVer;
   const initialNative = model ? archiveLikes(model) : 0;
   const initialHf = model ? archiveHfLikes(model) : 0;
 

@@ -807,45 +807,6 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              disabled={modelLikes.busy}
-              aria-pressed={modelLikes.liked}
-              onClick={() => void modelLikes.toggleLike()}
-              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider transition-colors disabled:opacity-60 cursor-pointer tabular-nums ${
-                modelLikes.liked
-                  ? "border-primary bg-primary-tint text-primary"
-                  : "border-edge-strong bg-panel-subtle text-ink-dim hover:border-primary hover:text-primary"
-              }`}
-              title={
-                modelLikes.followedLikers > 0
-                  ? `${modelLikes.liked ? t("detail.like.unlikeTitle") : t("detail.like.title")} · ${t("detail.like.followedHint", { count: modelLikes.followedLikers })}`
-                  : modelLikes.liked
-                    ? t("detail.like.unlikeTitle")
-                    : t("detail.like.title")
-              }
-            >
-              <Heart
-                className={`w-3 h-3 ${modelLikes.liked ? "fill-current" : ""}`}
-                aria-hidden="true"
-              />
-              {modelLikes.nativeCount > 0
-                ? formatCompactCount(modelLikes.nativeCount)
-                : modelLikes.liked
-                  ? t("detail.like.liked")
-                  : t("detail.like.button")}
-            </button>
-
-            {modelLikes.hfLikes > 0 && (
-              <span
-                className="inline-flex items-center gap-1 rounded border border-edge bg-panel-subtle/70 px-2 py-0.5 text-[10px] font-medium tracking-wider text-ink-faint tabular-nums"
-                title={t("detail.like.hfTitle", { count: modelLikes.hfLikes.toLocaleString() })}
-              >
-                <Heart className="w-2.5 h-2.5" aria-hidden="true" />
-                HF {formatCompactCount(modelLikes.hfLikes)}
-              </span>
-            )}
-
-            <button
-              type="button"
               onClick={() => setShareOpen((v) => !v)}
               className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider transition-colors cursor-pointer ${
                 shareOpen
@@ -969,34 +930,79 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
           </div>
         </div>
 
-        {/* Title + concise status */}
+        {/* Title + concise status + likes */}
         <div className="space-y-2.5">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
-              {m.title}
-            </h1>
-            <TypeBadge type={m.type} />
-            {!trust?.signatureValid ? (
-              <Badge tone="danger">
-                <ShieldAlert className="w-3 h-3" aria-hidden="true" />
-                {t("detail.badge.sigInvalid")}
-              </Badge>
-            ) : publisherRelation?.isOvermuted ? (
-              <Badge tone="danger">
-                <ShieldAlert className="w-3 h-3" aria-hidden="true" />
-                {t("detail.badge.overmuted")}
-              </Badge>
-            ) : !hashesPublished ? (
-              <Badge tone="unverified">
-                <ShieldAlert className="w-3 h-3" aria-hidden="true" />
-                {t("detail.badge.noSha")}
-              </Badge>
-            ) : (
-              <Badge tone="verified">
-                <ShieldCheck className="w-3 h-3" aria-hidden="true" />
-                {t("detail.badge.sigValid")}
-              </Badge>
-            )}
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink">
+                {m.title}
+              </h1>
+              <TypeBadge type={m.type} />
+              {!trust?.signatureValid ? (
+                <Badge tone="danger">
+                  <ShieldAlert className="w-3 h-3" aria-hidden="true" />
+                  {t("detail.badge.sigInvalid")}
+                </Badge>
+              ) : publisherRelation?.isOvermuted ? (
+                <Badge tone="danger">
+                  <ShieldAlert className="w-3 h-3" aria-hidden="true" />
+                  {t("detail.badge.overmuted")}
+                </Badge>
+              ) : !hashesPublished ? (
+                <Badge tone="unverified">
+                  <ShieldAlert className="w-3 h-3" aria-hidden="true" />
+                  {t("detail.badge.noSha")}
+                </Badge>
+              ) : (
+                <Badge tone="verified">
+                  <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                  {t("detail.badge.sigValid")}
+                </Badge>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 font-mono">
+              <button
+                type="button"
+                disabled={modelLikes.busy}
+                aria-pressed={modelLikes.liked}
+                onClick={() => void modelLikes.toggleLike()}
+                className={`inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-semibold tracking-wide transition-colors disabled:opacity-60 cursor-pointer tabular-nums ${
+                  modelLikes.liked
+                    ? "border-primary bg-primary-tint text-primary"
+                    : "border-edge-strong bg-panel-subtle text-ink hover:border-primary hover:text-primary"
+                }`}
+                title={
+                  modelLikes.followedLikers > 0
+                    ? `${modelLikes.liked ? t("detail.like.unlikeTitle") : t("detail.like.title")} · ${t("detail.like.followedHint", { count: modelLikes.followedLikers })}`
+                    : modelLikes.liked
+                      ? t("detail.like.unlikeTitle")
+                      : t("detail.like.title")
+                }
+              >
+                <Heart
+                  className={`w-3.5 h-3.5 ${modelLikes.liked ? "fill-current" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {modelLikes.nativeCount > 0
+                    ? formatCompactCount(modelLikes.nativeCount)
+                    : modelLikes.liked
+                      ? t("detail.like.liked")
+                      : t("detail.like.button")}
+                </span>
+              </button>
+
+              {modelLikes.hfLikes > 0 && (
+                <span
+                  className="inline-flex items-center gap-1.5 rounded border border-edge bg-panel-subtle/70 px-2.5 py-1.5 text-xs font-medium text-ink-dim tabular-nums"
+                  title={t("detail.like.hfTitle", { count: modelLikes.hfLikes.toLocaleString() })}
+                >
+                  <Heart className="w-3 h-3 text-ink-faint" aria-hidden="true" />
+                  <span>HF {formatCompactCount(modelLikes.hfLikes)}</span>
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap font-mono text-xs">
