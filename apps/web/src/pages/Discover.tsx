@@ -56,6 +56,7 @@ const DISCOVER_SORTS: { value: SortKey; label: string }[] = [
   { value: "newest", label: "browse.sort.newest" },
   { value: "trust", label: "browse.sort.trust" },
   { value: "seeded", label: "browse.sort.seededCap" },
+  { value: "liked", label: "browse.sort.likedCap" },
   { value: "largest", label: "browse.sort.largest" },
   { value: "smallest", label: "browse.sort.smallest" },
   { value: "name", label: "browse.sort.name" },

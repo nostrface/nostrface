@@ -5,13 +5,14 @@
  * MAGNET + copyable `$ nf pull` actions.
  */
 import { Link } from "react-router-dom";
-import { Magnet } from "lucide-react";
+import { Heart, Magnet } from "lucide-react";
 import type { ParsedModelEvent } from "@nostrface/core";
 import { createMagnet } from "@nostrface/core";
 import { AsciiHealthBar, Chip, CopyCommand, Panel } from "./ui";
 import { TrustBadge, TypeBadge } from "./HealthBadge";
 import PublisherBadge from "./PublisherBadge";
-import { downloadCommandFor, humanSize } from "../lib/format";
+import { archiveHfLikes, archiveLikes } from "../lib/feed";
+import { downloadCommandFor, formatCompactCount, humanSize } from "../lib/format";
 import { NO_HEALTH, type ModelHealth } from "../lib/health";
 import { useT } from "../lib/i18n";
 import { bep19WebSeedsFor } from "../lib/webseed";
@@ -53,6 +54,8 @@ export default function ModelCard({
   const magnet = magnetFor(m);
   const cmd = downloadCommandFor(m, true);
   const publisherPubkey = m.event.pubkey;
+  const nfLikes = archiveLikes(m);
+  const hfLikes = archiveHfLikes(m);
 
   const healthLabelTone =
     health.health === "immortal"
@@ -105,6 +108,18 @@ export default function ModelCard({
         {m.license && <Chip>{m.license}</Chip>}
         {m.params && <Chip>{m.params}</Chip>}
         {m.architecture && <Chip>{m.architecture}</Chip>}
+        {nfLikes > 0 && (
+          <Chip tone="primary" title={t("browse.likes.nfTitle", { count: nfLikes.toLocaleString() })}>
+            <Heart className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
+            {formatCompactCount(nfLikes)}
+          </Chip>
+        )}
+        {hfLikes > 0 && (
+          <Chip title={t("browse.likes.hfTitle", { count: hfLikes.toLocaleString() })}>
+            <Heart className="w-2.5 h-2.5 text-ink-faint" aria-hidden="true" />
+            HF {formatCompactCount(hfLikes)}
+          </Chip>
+        )}
       </div>
 
       {/* Row 4: Swarm health + ASCII progress bar */}

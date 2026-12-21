@@ -4,12 +4,13 @@
  * and tabindex="0", semantic <thead>/<tbody>/<th scope="col">, crisp tabular monospace data.
  */
 import { Link } from "react-router-dom";
-import { Magnet } from "lucide-react";
+import { Heart, Magnet } from "lucide-react";
 import type { Row } from "../lib/facets";
 import { magnetFor } from "./ModelCard";
 import { HealthBadge, TrustBadge, TypeBadge } from "./HealthBadge";
 import PublisherBadge from "./PublisherBadge";
-import { humanSize } from "../lib/format";
+import { archiveHfLikes, archiveLikes } from "../lib/feed";
+import { formatCompactCount, humanSize } from "../lib/format";
 import { tCount, useT } from "../lib/i18n";
 import type { SocialRelation } from "../lib/socialGraph";
 
@@ -53,6 +54,8 @@ export default function ArchiveTable({
             const relation = row.social ?? getRelation?.(m.event.pubkey) ?? null;
             const followed = relation ? relation.isFollowed : follows.has(m.event.pubkey);
             const magnet = magnetFor(m);
+            const nfLikes = archiveLikes(m);
+            const hfLikes = archiveHfLikes(m);
             const fmtLabel = [
               ...m.formats.map((f) => f.toUpperCase()),
               m.quantization ? `(${m.quantization})` : "",
@@ -73,8 +76,28 @@ export default function ArchiveTable({
                   >
                     {m.title}
                   </Link>
-                  <div className="font-mono text-[10px] text-ink-faint truncate" title={m.modelId}>
-                    {m.modelId}
+                  <div className="flex items-center gap-2 min-w-0 font-mono text-[10px] text-ink-faint">
+                    <span className="truncate" title={m.modelId}>
+                      {m.modelId}
+                    </span>
+                    {nfLikes > 0 && (
+                      <span
+                        className="inline-flex items-center gap-0.5 text-primary font-semibold shrink-0 tabular-nums"
+                        title={t("browse.likes.nfTitle", { count: nfLikes.toLocaleString() })}
+                      >
+                        <Heart className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
+                        {formatCompactCount(nfLikes)}
+                      </span>
+                    )}
+                    {hfLikes > 0 && (
+                      <span
+                        className="inline-flex items-center gap-0.5 text-ink-faint shrink-0 tabular-nums"
+                        title={t("browse.likes.hfTitle", { count: hfLikes.toLocaleString() })}
+                      >
+                        <Heart className="w-2.5 h-2.5" aria-hidden="true" />
+                        HF {formatCompactCount(hfLikes)}
+                      </span>
+                    )}
                   </div>
                 </th>
                 <td className="py-2.5 px-1.5 whitespace-nowrap">

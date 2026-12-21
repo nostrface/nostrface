@@ -16,6 +16,18 @@ export function humanSize(bytes: number): string {
   return `${u === 0 || (v >= 100 && u < 4) ? Math.round(v) : v.toFixed(1)} ${units[u]}`;
 }
 
+/** Compact popularity count formatter (e.g. 4210 -> "4.2k", 125000 -> "125k"). */
+export function formatCompactCount(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n < 1000) return String(Math.floor(n));
+  if (n < 100_000) {
+    const v = n / 1000;
+    return `${v >= 10 ? v.toFixed(1).replace(/\.0$/, "") : v.toFixed(1)}k`;
+  }
+  if (n < 1_000_000) return `${Math.round(n / 1000)}k`;
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+}
+
 export function truncHex(hex: string, head = 8, tail = 6): string {
   if (!hex) return "";
   if (tail <= 0) return hex.length <= head ? hex : `${hex.slice(0, head)}…`;

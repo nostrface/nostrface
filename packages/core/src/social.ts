@@ -21,6 +21,8 @@ import {
   type EventTemplate,
 } from "nostr-tools";
 
+export const DELETION_EVENT_KIND = 5;
+export const REACTION_EVENT_KIND = 7;
 export const COMMENT_EVENT_KIND = 2004;
 export const SEEDING_STATUS_KIND = 2005;
 export const REPORT_EVENT_KIND = 1984;
@@ -428,4 +430,104 @@ export function swarmStatsFor(event: Event): SwarmStats | null {
   }
   if (seeders === null && leechers === null) return null;
   return { seeders: seeders ?? 0, leechers: leechers ?? 0 };
+}
+
+// ---------------------------------------------------------------------------
+// kind 7 — NIP-25 archive likes / reactions (+ NIP-09 kind 5 unlike)
+// ---------------------------------------------------------------------------
+
+export interface ReactionInput {
+  /** id of the kind-2003 model event being liked */
+  targetEventId: string;
+  /** BitTorrent infohash (`x` tag) so likes stay attached across metadata updates */
+  infoHashHex: string;
+  /** publisher pubkey of the kind-2003 event → `p` tag */
+  publisherPubkey?: string;
+  /** model address (e.g. "org/model") → optional `a` tag */
+  modelId?: string;
+  /** reaction content (default "+") */
+  content?: string;
+  createdAt?: number;
+}
+
+export interface ParsedReactionEvent {
+  event: Event;
+  targetEventId: string;
+  infoHashHex: string;
+  publisherPubkey?: string;
+  modelId?: string;
+  content: string;
+  isDislike: boolean;
+}
+
+export function buildReactionTags(input: ReactionInput): string[][] {
+  const hash = input.infoHashHex.trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(hash)) {
+    throw new Error(`buildReactionTags: invalid infohash "${input.infoHashHex}"`);
+  }
+  const tags: string[][] = [];
+  if (input.targetEventId && /^[0-9a-f]{64}$/i.test(input.targetEventId)) {
+    tags.push(["e", input.targetEventId.toLowerCase()]);
+  }
+  if (input.publisherPubkey && /^[0-9a-f]{64}$/i.test(input.publisherPubkey)) {
+    tags.push(["p", input.publisherPubkey.toLowerCase()]);
+  }
+  tags.push(["k", "2003"]);
+  tags.push(["x", hash]);
+  if (input.modelId && input.modelId.trim()) {
+    tags.push(["a", input.modelId.trim()]);
+  }
+  return tags;
+}
+
+/** Create and sign a NIP-25 kind-7 like/reaction event for an archive. */
+export function createReactionEvent(
+  input: ReactionInput,
+  secretKey: Uint8Array,
+): Event {
+  const template: EventTemplate = {
+    kind: REACTION_EVENT_KIND,
+    created_at: input.createdAt ?? Math.floor(Date.now() / 1000),
+    tags: buildReactionTags(input),
+    content: input.content ?? "+",
+  };
+  return finalizeEvent(template, secretKey);
+}
+
+/** Parse and signature-verify a NIP-25 kind-7 archive reaction event. */
+export function parseReactionEvent(
+  event: Event | null | undefined,
+  opts?: { skipSignatureVerification?: boolean },
+): ParsedReactionEvent | null {
+  if (!event || event.kind !== REACTION_EVENT_KIND) return null;
+  if (!opts?.skipSignatureVerification && !verifySignedEvent(event)) return null;
+  const k = event.tags.find((t) => t[0] === "k")?.[1];
+  if (k && k !== "2003") return null;
+  const x = event.tags.find((t) => t[0] === "x")?.[1]?.trim().toLowerCase() ?? "";
+  if (!/^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(x)) return null;
+  const targetEventId = event.tags.find((t) => t[0] === "e")?.[1]?.trim().toLowerCase() ?? "";
+  const publisherPubkey = event.tags.find((t) => t[0] === "p")?.[1]?.trim().toLowerCase();
+  const modelId = event.tags.find((t) => t[0] === "a")?.[1]?.trim();
+  const content = (event.content ?? "+").trim() || "+";
+  return {
+    event,
+    targetEventId,
+    infoHashHex: x,
+    publisherPubkey: publisherPubkey && /^[0-9a-f]{64}$/.test(publisherPubkey) ? publisherPubkey : undefined,
+    modelId: modelId || undefined,
+    content,
+    isDislike: content === "-",
+  };
+}
+
+/** Build NIP-09 kind-5 deletion tags to remove a previously published kind-7 reaction. */
+export function buildUnlikeDeletionTags(reactionEventId: string): string[][] {
+  const id = reactionEventId.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(id)) {
+    throw new Error(`buildUnlikeDeletionTags: invalid event id "${reactionEventId}"`);
+  }
+  return [
+    ["e", id],
+    ["k", String(REACTION_EVENT_KIND)],
+  ];
 }

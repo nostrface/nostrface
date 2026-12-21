@@ -45,6 +45,7 @@ const OFFICIAL_ORGS: Record<FamilyId, readonly string[]> = {
 
 const FAMILY_SORTS: { value: SortKey; labelKey: string }[] = [
   { value: "seeded", labelKey: "browse.sort.seeded" },
+  { value: "liked", labelKey: "browse.sort.liked" },
   { value: "newest", labelKey: "browse.sort.newest" },
   { value: "largest", labelKey: "browse.sort.largest" },
   { value: "smallest", labelKey: "browse.sort.smallest" },

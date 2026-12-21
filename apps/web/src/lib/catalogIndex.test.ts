@@ -49,6 +49,8 @@ describe("compact catalog-index v2 rehydration", () => {
         1769999900,
         1,
         1769990000,
+        7,
+        4210,
       ],
       [
         "HuggingFaceFW/fineweb-edu",
@@ -162,6 +164,8 @@ describe("compact catalog-index v2 rehydration", () => {
       ipfsCids: ["bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"],
       seeders: 30,
       leechers: 2,
+      likes: 7,
+      hfLikes: 4210,
       completed: 99,
       scrapedAt: 1769999900,
       healthPubkey: sample.pubkeys[1],

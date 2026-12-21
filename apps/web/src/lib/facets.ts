@@ -7,6 +7,7 @@
  *   (comma-separated, OR within a facet, AND across facets), sort, per, page.
  */
 import type { ModelType, ParsedModelEvent } from "@nostrface/core";
+import { archiveTotalLikes } from "./feed";
 import { canonicalOrgOf, canonicalOrgSlug, classifyFamily } from "./families";
 import { healthBucket, type HealthBucket, type ModelHealth } from "./health";
 import type { SocialRelation } from "./socialGraph";
@@ -57,7 +58,7 @@ export const WOT_FACETS: { value: WotFacet; label: string; maxDistance: number |
   { value: "extended", label: "browse.wot.extended", maxDistance: 3 },
 ];
 
-export type SortKey = "relevance" | "trust" | "newest" | "largest" | "smallest" | "seeded" | "name";
+export type SortKey = "relevance" | "trust" | "newest" | "largest" | "smallest" | "seeded" | "liked" | "name";
 /** `label` is a `browse.*` message key. Render with `t(label)`; `value` stays URL state. */
 export const SORTS: { value: SortKey; label: string }[] = [
   { value: "relevance", label: "browse.sort.relevance" },
@@ -66,6 +67,7 @@ export const SORTS: { value: SortKey; label: string }[] = [
   { value: "largest", label: "browse.sort.largest" },
   { value: "smallest", label: "browse.sort.smallest" },
   { value: "seeded", label: "browse.sort.seeded" },
+  { value: "liked", label: "browse.sort.liked" },
   { value: "name", label: "browse.sort.name" },
 ];
 
@@ -284,6 +286,13 @@ export function sortRows(rows: Row[], s: FacetState): Row[] {
           // trusted numbers outrank claimed ones at equal seeders
           b.health.seeders - a.health.seeders ||
           Number(b.health.source === "trusted") - Number(a.health.source === "trusted") ||
+          byNewest(a, b),
+      );
+    case "liked":
+      return out.sort(
+        (a, b) =>
+          archiveTotalLikes(b.m) - archiveTotalLikes(a.m) ||
+          b.health.seeders - a.health.seeders ||
           byNewest(a, b),
       );
     case "name":

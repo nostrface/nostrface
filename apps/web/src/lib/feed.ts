@@ -14,11 +14,16 @@ import {
   isValidOapContentId,
   parseModelEvent,
   parseCommentEvent,
+  parseReactionEvent,
   parseSeedingStatusEvent,
   buildCommentTags,
+  buildReactionTags,
+  buildUnlikeDeletionTags,
   buildSeedingStatusTags,
   buildReportTags,
   COMMENT_EVENT_KIND,
+  DELETION_EVENT_KIND,
+  REACTION_EVENT_KIND,
   SEEDING_STATUS_KIND,
   REPORT_EVENT_KIND,
   SWARM_HEALTH_KIND,
@@ -31,6 +36,7 @@ import {
   type ParsedSeedingStatus,
   type ParsedSwarmHealth,
   type CommentInput,
+  type ReactionInput,
   type SeedingStatusInput,
   type ReportInput,
   type PublishResult,
@@ -70,6 +76,8 @@ interface HttpStatsArchive {
   ipfsCids?: string[];
   seeders: number;
   leechers: number;
+  likes?: number;
+  hfLikes?: number;
   completed?: number | null;
   scrapedAt?: number | null;
   healthPubkey?: string | null;
@@ -125,6 +133,8 @@ export interface CompactCatalogIndex {
     number | null,
     number,
     number,
+    number?,
+    number?,
   ][];
 }
 
@@ -162,6 +172,8 @@ export function rehydrateCompactCatalog(c: CompactCatalogIndex): HttpStats {
       ...(r[18] && r[18].length > 0 ? { ipfsCids: r[18] } : {}),
       seeders: r[19],
       leechers: r[20],
+      likes: typeof r[25] === "number" ? r[25] : 0,
+      hfLikes: typeof r[26] === "number" ? r[26] : 0,
       completed: r[21],
       scrapedAt: r[22],
       healthPubkey: r[23] >= 0 ? pubkeys[r[23]] ?? null : null,
@@ -187,6 +199,8 @@ export function normalizeCatalogPayload(raw: unknown): HttpStats | null {
 interface HttpSingleModel {
   model: Event;
   health: Event | null;
+  likes?: number;
+  hfLikes?: number;
 }
 
 const STATS_CACHE_KEY = "stats:v1";
@@ -357,6 +371,46 @@ function fetchEdgeModel(
   })();
 }
 
+/** Module-level live likes/hfLikes cache keyed by lowercase infohash so
+ *  Detail <-> List transitions preserve fresh counts without re-fetching. */
+const likesByHashCache = new Map<string, { likes: number; hfLikes: number }>();
+
+function rememberArchiveLikes(infoHashHex: string, likes?: number, hfLikes?: number): void {
+  const h = infoHashHex.toLowerCase();
+  if (!h) return;
+  const prev = likesByHashCache.get(h);
+  const nextLikes = typeof likes === "number" && Number.isFinite(likes) ? Math.max(0, Math.floor(likes)) : (prev?.likes ?? 0);
+  const nextHf = typeof hfLikes === "number" && Number.isFinite(hfLikes) ? Math.max(0, Math.floor(hfLikes)) : (prev?.hfLikes ?? 0);
+  if (nextLikes > 0 || nextHf > 0 || prev) {
+    likesByHashCache.set(h, { likes: nextLikes, hfLikes: nextHf });
+  }
+}
+
+/** Native NostrFace (NIP-25 kind:7) like count for an archive. */
+export function archiveLikes(m: ParsedModelEvent): number {
+  const h = m.infoHashHex.toLowerCase();
+  const cached = likesByHashCache.get(h);
+  if (cached) return cached.likes;
+  const raw = m.event.tags.find((t) => t[0] === "ow_likes")?.[1];
+  const n = raw ? Number(raw) : 0;
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/** Upstream Hugging Face like count for an archive (from relay hf-metrics sidecar). */
+export function archiveHfLikes(m: ParsedModelEvent): number {
+  const h = m.infoHashHex.toLowerCase();
+  const cached = likesByHashCache.get(h);
+  if (cached) return cached.hfLikes;
+  const raw = m.event.tags.find((t) => t[0] === "ow_hf_likes")?.[1];
+  const n = raw ? Number(raw) : 0;
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/** Combined popularity score used by "Most liked" sort (native NostrFace + upstream HF). */
+export function archiveTotalLikes(m: ParsedModelEvent): number {
+  return archiveLikes(m) + archiveHfLikes(m);
+}
+
 /** Real file count for both full kind:2003 events and compact /stats.json summaries. */
 export function archiveFileCount(m: ParsedModelEvent): number {
   const tagVal = m.event.tags.find((t) => t[0] === "files_count")?.[1];
@@ -370,6 +424,9 @@ export function archiveFileCount(m: ParsedModelEvent): number {
 function summaryToParsedModel(a: HttpStatsArchive): ParsedModelEvent {
   const pubkey = a.pubkey ?? "";
   const id = a.eventId ?? `summary:${a.infoHashHex.toLowerCase()}`;
+  const likes = typeof a.likes === "number" && a.likes > 0 ? Math.floor(a.likes) : 0;
+  const hfLikes = typeof a.hfLikes === "number" && a.hfLikes > 0 ? Math.floor(a.hfLikes) : 0;
+  rememberArchiveLikes(a.infoHashHex, likes, hfLikes);
   const tags: string[][] = [
     ["x", a.infoHashHex.toLowerCase()],
     ["title", a.title],
@@ -382,6 +439,8 @@ function summaryToParsedModel(a: HttpStatsArchive): ParsedModelEvent {
   if (a.filesCount > 0) tags.push(["files_count", String(a.filesCount)]);
   if (a.seeders > 0) tags.push(["seeders", String(a.seeders)]);
   if (a.leechers > 0) tags.push(["leechers", String(a.leechers)]);
+  if (likes > 0) tags.push(["ow_likes", String(likes)]);
+  if (hfLikes > 0) tags.push(["ow_hf_likes", String(hfLikes)]);
   return {
     event: {
       id,
@@ -1060,6 +1119,9 @@ export function useModelFeed(
         if (cancelled || !single?.model) return;
         const parsed = parseModelEvent(single.model);
         if (!parsed || !matchesModelKey(parsed, targetKey)) return;
+        if (typeof single.likes === "number" || typeof single.hfLikes === "number") {
+          rememberArchiveLikes(parsed.infoHashHex, single.likes, single.hfLikes);
+        }
         storeFullModel(parsed);
         commit([single.model], true);
         hasSnapshot = true;
@@ -1523,6 +1585,196 @@ export async function publishReport(input: ReportInput): Promise<PublishResult> 
   const signed = await signTemplate(template);
   observeSocialGraphEvent(signed);
   return publishEvent(signed);
+}
+
+/** Publish a signed NIP-25 kind-7 like reaction on an archive. Returns the signed event. */
+export async function likeModel(input: ReactionInput): Promise<Event> {
+  const template: EventTemplate = {
+    kind: REACTION_EVENT_KIND,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: buildReactionTags(input),
+    content: input.content ?? "+",
+  };
+  const signed = await signTemplate(template);
+  await publishEvent(signed);
+  return signed;
+}
+
+/** Publish a signed NIP-09 kind-5 deletion to unlike a previously published kind-7 reaction. */
+export async function unlikeModel(reactionEventId: string): Promise<PublishResult> {
+  const template: EventTemplate = {
+    kind: DELETION_EVENT_KIND,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: buildUnlikeDeletionTags(reactionEventId),
+    content: "",
+  };
+  return publishEvent(await signTemplate(template));
+}
+
+export interface UseModelLikesResult {
+  nativeCount: number;
+  hfLikes: number;
+  liked: boolean;
+  followedLikers: number;
+  busy: boolean;
+  toggleLike: () => Promise<void>;
+}
+
+/**
+ * Live NIP-25 (`kind: 7`) likes for a single archive (`#x` infohash), merged with
+ * cached relay counts & upstream Hugging Face likes (`hfLikes`), WoT-filtered
+ * against muted pubkeys, with optimistic like/unlike toggling.
+ */
+export function useModelLikes(
+  model: ParsedModelEvent | null | undefined,
+): UseModelLikesResult {
+  const infoHash = model?.infoHashHex?.toLowerCase() ?? "";
+  const sg = useSocialGraph();
+  const initialNative = model ? archiveLikes(model) : 0;
+  const initialHf = model ? archiveHfLikes(model) : 0;
+
+  const [likersByPubkey, setLikersByPubkey] = useState<Map<string, string>>(() => new Map());
+  const [loadedFromRelay, setLoadedFromRelay] = useState(false);
+  const [myReactionId, setMyReactionId] = useState<string | null>(null);
+  const [myPubkey, setMyPubkey] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // Resolve current viewer pubkey without triggering an unsolicited NIP-07 prompt
+  const knownViewerPubkey = useMemo(() => {
+    if (myPubkey) return myPubkey;
+    if (sg.stats.viewerPubkey) return sg.stats.viewerPubkey.toLowerCase();
+    try {
+      const { pubkey } = loadOrCreateLocalKey();
+      return pubkey.toLowerCase();
+    } catch {
+      return null;
+    }
+  }, [myPubkey, sg.stats.viewerPubkey]);
+
+  useEffect(() => {
+    setLikersByPubkey(new Map());
+    setLoadedFromRelay(false);
+    setMyReactionId(null);
+    if (!infoHash) return;
+
+    let cancelled = false;
+    const relays = loadRelays();
+    const pool = new RelayPool(relays, { timeoutMs: 5000 });
+
+    (async () => {
+      try {
+        await pool.connect();
+      } catch {
+        /* partial connect ok */
+      }
+      if (cancelled || pool.connectedRelays.length === 0) {
+        pool.close();
+        return;
+      }
+      const raw = await pool.query({
+        kinds: [REACTION_EVENT_KIND],
+        "#x": [infoHash],
+        limit: 500,
+      });
+      pool.close();
+      if (cancelled) return;
+
+      const byPk = new Map<string, { id: string; createdAt: number; isDislike: boolean }>();
+      for (const ev of raw) {
+        const parsed = parseReactionEvent(ev);
+        if (!parsed || parsed.infoHashHex !== infoHash) continue;
+        const pk = ev.pubkey.toLowerCase();
+        const prev = byPk.get(pk);
+        if (!prev || ev.created_at > prev.createdAt) {
+          byPk.set(pk, { id: ev.id, createdAt: ev.created_at, isDislike: parsed.isDislike });
+        }
+      }
+      const active = new Map<string, string>();
+      for (const [pk, entry] of byPk) {
+        if (!entry.isDislike) active.set(pk, entry.id);
+      }
+      setLikersByPubkey(active);
+      setLoadedFromRelay(true);
+      rememberArchiveLikes(infoHash, active.size, initialHf);
+      if (knownViewerPubkey && active.has(knownViewerPubkey)) {
+        setMyReactionId(active.get(knownViewerPubkey) ?? null);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      pool.close();
+    };
+  }, [infoHash, initialHf, knownViewerPubkey]);
+
+  const { visibleCount, followedLikers, viewerLiked } = useMemo(() => {
+    let count = 0;
+    let followed = 0;
+    for (const pk of likersByPubkey.keys()) {
+      const rel = getSocialRelation(pk);
+      if (rel.isMuted || rel.isOvermuted) continue;
+      count += 1;
+      if (rel.isFollowed) followed += 1;
+    }
+    const likedNow =
+      Boolean(myReactionId) ||
+      Boolean(knownViewerPubkey && likersByPubkey.has(knownViewerPubkey));
+    return {
+      visibleCount: loadedFromRelay ? count : Math.max(initialNative, count),
+      followedLikers: followed,
+      viewerLiked: likedNow,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [likersByPubkey, loadedFromRelay, initialNative, myReactionId, knownViewerPubkey, sg.version]);
+
+  const toggleLike = async () => {
+    if (!model || !infoHash || busy) return;
+    setBusy(true);
+    try {
+      const existingId =
+        myReactionId ?? (knownViewerPubkey ? likersByPubkey.get(knownViewerPubkey) ?? null : null);
+      if (viewerLiked && existingId) {
+        // Optimistic unlike
+        setMyReactionId(null);
+        setLikersByPubkey((prev) => {
+          const next = new Map(prev);
+          if (knownViewerPubkey) next.delete(knownViewerPubkey);
+          for (const [pk, id] of next) if (id === existingId) next.delete(pk);
+          rememberArchiveLikes(infoHash, next.size, initialHf);
+          return next;
+        });
+        await unlikeModel(existingId);
+      } else {
+        const signed = await likeModel({
+          targetEventId: model.event.id,
+          infoHashHex: infoHash,
+          publisherPubkey: model.event.pubkey,
+          modelId: model.modelId,
+        });
+        const pk = signed.pubkey.toLowerCase();
+        setMyPubkey(pk);
+        setMyReactionId(signed.id);
+        setLoadedFromRelay(true);
+        setLikersByPubkey((prev) => {
+          const next = new Map(prev);
+          next.set(pk, signed.id);
+          rememberArchiveLikes(infoHash, next.size, initialHf);
+          return next;
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return {
+    nativeCount: visibleCount,
+    hfLikes: initialHf,
+    liked: viewerLiked,
+    followedLikers,
+    busy,
+    toggleLike,
+  };
 }
 
 // ---------------------------------------------------------------------------

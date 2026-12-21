@@ -41,6 +41,7 @@ import {
   OAP_LEGACY_MANIFEST_EVENT_KIND,
   OAP_LOCATION_EVENT_KIND,
   OAP_MANIFEST_EVENT_KIND,
+  REACTION_EVENT_KIND,
   SWARM_HEALTH_KIND,
   TRACKER_SCRAPE_SOURCE,
   isValidOapContentId,
@@ -57,13 +58,14 @@ import {
   type ModelScrapeReport,
 } from "./scrape.js";
 
-// Independent budgets keep chat, health updates and native OAP copies from
+// Independent budgets keep chat, reactions, health updates and native OAP copies from
 // displacing kind-2003 archives. Preserve the original 20k archive capacity.
-const retentionLimits = { archive: 20_000, catalog: 20_000, location: 20_000, chat: 2_000, other: 20_000 };
+const retentionLimits = { archive: 20_000, catalog: 20_000, location: 20_000, reactions: 50_000, chat: 2_000, other: 20_000 };
 function retentionGroup(kind: number): keyof typeof retentionLimits {
   if (kind === 2003) return "archive";
   if (kind === OAP_MANIFEST_EVENT_KIND || kind === OAP_LEGACY_MANIFEST_EVENT_KIND) return "catalog";
   if (kind === OAP_LOCATION_EVENT_KIND) return "location";
+  if (kind === REACTION_EVENT_KIND) return "reactions";
   if (kind === 40 || kind === 41 || kind === 42) return "chat";
   return "other";
 }
@@ -178,6 +180,8 @@ export interface RelayOptions {
   dataPath?: string;
   /** Public OAP Bitcoin lineage-state.json file served at GET /oap-lineage.json */
   lineagePath?: string;
+  /** Optional Hugging Face popularity metrics sidecar (hf-metrics.json) merged into stats/catalog-index */
+  hfMetricsPath?: string;
   /** in-process tracker scraper publishing kind-2005 events to this relay */
   scrape?: RelayScrapeOptions;
 }
@@ -330,6 +334,80 @@ export function createLineageReader(resolvedLineagePath?: string): () => string 
   };
 }
 
+export interface HfMetricEntry {
+  likes: number;
+  downloads?: number;
+}
+
+export interface HfMetricsSnapshot {
+  updatedAt: number;
+  mtimeMs: number;
+  rawJson: string;
+  byModelId: Map<string, HfMetricEntry>;
+}
+
+const EMPTY_HF_METRICS_JSON = JSON.stringify({ updatedAt: 0, metrics: {} });
+
+/** Hot-reloading reader for optional `hf-metrics.json` sidecar (no kind:2003 churn). */
+export function createHfMetricsReader(resolvedPath?: string): () => HfMetricsSnapshot {
+  let cached: HfMetricsSnapshot = {
+    updatedAt: 0,
+    mtimeMs: -1,
+    rawJson: EMPTY_HF_METRICS_JSON,
+    byModelId: new Map(),
+  };
+  return (): HfMetricsSnapshot => {
+    if (!resolvedPath || !existsSync(resolvedPath)) {
+      if (cached.mtimeMs !== -1) {
+        cached = { updatedAt: 0, mtimeMs: -1, rawJson: EMPTY_HF_METRICS_JSON, byModelId: new Map() };
+      }
+      return cached;
+    }
+    try {
+      const st = statSync(resolvedPath);
+      if (st.mtimeMs === cached.mtimeMs) return cached;
+      const rawText = readFileSync(resolvedPath, "utf8");
+      const parsed = JSON.parse(rawText) as {
+        updatedAt?: unknown;
+        metrics?: Record<string, { likes?: unknown; downloads?: unknown } | number>;
+      };
+      const byModelId = new Map<string, HfMetricEntry>();
+      if (parsed && isPlainObject(parsed.metrics)) {
+        for (const [k, v] of Object.entries(parsed.metrics)) {
+          const key = k.trim().toLowerCase();
+          if (!key) continue;
+          if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+            byModelId.set(key, { likes: Math.floor(v) });
+          } else if (isPlainObject(v)) {
+            const likes =
+              typeof v.likes === "number" && Number.isFinite(v.likes) && v.likes >= 0
+                ? Math.floor(v.likes)
+                : 0;
+            const downloads =
+              typeof v.downloads === "number" && Number.isFinite(v.downloads) && v.downloads >= 0
+                ? Math.floor(v.downloads)
+                : undefined;
+            byModelId.set(key, downloads !== undefined ? { likes, downloads } : { likes });
+          }
+        }
+      }
+      const updatedAt =
+        typeof parsed?.updatedAt === "number" && Number.isFinite(parsed.updatedAt)
+          ? Math.floor(parsed.updatedAt)
+          : Math.floor(st.mtimeMs / 1000);
+      cached = {
+        updatedAt,
+        mtimeMs: st.mtimeMs,
+        rawJson: rawText,
+        byModelId,
+      };
+      return cached;
+    } catch {
+      return cached;
+    }
+  };
+}
+
 export interface RelayHandle {
   port: number;
   url: string;
@@ -346,6 +424,7 @@ const ALLOWED_STORED_KINDS = new Set<number>([
   1, // NIP-01 notes / release posts
   3, // NIP-02 follow list / Web of Trust (replaceable)
   5, // NIP-09 deletion
+  7, // NIP-25 archive reactions / likes
   40, // NIP-28 public chat channel creation
   41, // NIP-28 public chat channel metadata (replaceable per channel)
   42, // NIP-28 public chat channel message
@@ -465,7 +544,19 @@ function isValidNip28ChatEvent(event: Event): boolean {
   return false;
 }
 
+const HEX40_OR_64_RE = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/i;
+
+/** Structural validator for NIP-25 archive reaction events (kind 7). */
+function isValidReactionEvent(event: Event): boolean {
+  if (typeof event.content !== "string" || event.content.length > 16) return false;
+  const k = event.tags.find((t) => t[0] === "k")?.[1];
+  if (k !== "2003") return false;
+  const x = event.tags.find((t) => t[0] === "x")?.[1]?.trim() ?? "";
+  return HEX40_OR_64_RE.test(x);
+}
+
 /** Deduplication key for replaceable/singleton-per-key events:
+ * - kind:7 -> keep newest per (pubkey, infohash) (1 like per pubkey per archive)
  * - kind:2003 -> keep newest per (pubkey, infohash) (preserves revisions & multi-publisher co-signers)
  * - kind:3420 / kind:13420 -> keep newest per (kind, pubkey, object-digest x) (append-only across distinct OAP objects)
  * - kind:41 -> keep newest per (pubkey, channel root e-tag) per NIP-28
@@ -474,6 +565,10 @@ function isValidNip28ChatEvent(event: Event): boolean {
  * - NIP-01 addressable (30000..39999) -> keep newest per (kind, pubkey, d-tag)
  */
 function replacementKey(event: Event): string | null {
+  if (event.kind === REACTION_EVENT_KIND) {
+    const x = event.tags.find((t) => t[0] === "x")?.[1]?.trim().toLowerCase();
+    return x && HEX40_OR_64_RE.test(x) ? `7:${event.pubkey}:${x}` : null;
+  }
   if (event.kind === 41) {
     const rootE = extractNip28RootChannelId(event);
     return rootE ? `nip28:41:${event.pubkey}:${rootE}` : null;
@@ -528,7 +623,11 @@ function compactStoredEvents(events: Event[]): Event[] {
 }
 
 /** Build read-only signed snapshot, single-model index & parsed stats for HTTP endpoints. */
-function buildHttpViews(stored: Event[], trustedHealthPubkeys?: ReadonlySet<string>) {
+function buildHttpViews(
+  stored: Event[],
+  trustedHealthPubkeys?: ReadonlySet<string>,
+  hfMetrics?: ReadonlyMap<string, HfMetricEntry>,
+) {
   const ordered = [...stored].sort((a, b) => {
     if (trustedHealthPubkeys && trustedHealthPubkeys.size > 0) {
       const aTrusted = trustedHealthPubkeys.has(a.pubkey) ? 1 : 0;
@@ -592,6 +691,26 @@ function buildHttpViews(stored: Event[], trustedHealthPubkeys?: ReadonlySet<stri
   }
   const healthRaw = Array.from(healthByPair.values());
 
+  // Aggregate unique NIP-25 kind-7 likes per archive infohash (1 per pubkey)
+  const likePubkeysByHash = new Map<string, Set<string>>();
+  for (const ev of ordered) {
+    if (ev.kind !== REACTION_EVENT_KIND) continue;
+    if ((ev.content ?? "").trim() === "-") continue;
+    const x = ev.tags.find((t) => t[0] === "x")?.[1]?.trim().toLowerCase();
+    if (!x || !HEX40_OR_64_RE.test(x)) continue;
+    let set = likePubkeysByHash.get(x);
+    if (!set) {
+      set = new Set();
+      likePubkeysByHash.set(x, set);
+    }
+    set.add(ev.pubkey);
+  }
+  const likesByHash = new Map<string, number>();
+  for (const [h, set] of likePubkeysByHash) {
+    likesByHash.set(h, set.size);
+  }
+  const hfLikesByHash = new Map<string, number>();
+
   let modelsCount = 0;
   let datasetsCount = 0;
   let totalBytes = 0;
@@ -606,6 +725,12 @@ function buildHttpViews(stored: Event[], trustedHealthPubkeys?: ReadonlySet<stri
     // Only trust signed tracker-scrape health events; never trust unverified self-reported `seeders` tags.
     const seeders = live ? live.seeders : 0;
     const leechers = live ? live.leechers : 0;
+    const likes = likesByHash.get(h) ?? 0;
+    const hfEntry =
+      hfMetrics?.get(`${m.type}:${m.modelId.toLowerCase()}`) ??
+      hfMetrics?.get(m.modelId.toLowerCase());
+    const hfLikes = hfEntry?.likes ?? 0;
+    if (hfLikes > 0) hfLikesByHash.set(h, hfLikes);
     const hashesPublished = m.files.length > 0 && m.files.every((f) => Boolean(f.sha256));
     if (m.type === "dataset") datasetsCount += 1;
     else modelsCount += 1;
@@ -638,6 +763,8 @@ function buildHttpViews(stored: Event[], trustedHealthPubkeys?: ReadonlySet<stri
       ...(m.ipfsCids.length > 0 ? { ipfsCids: m.ipfsCids } : {}),
       seeders,
       leechers,
+      likes,
+      hfLikes,
       completed: live?.completed ?? null,
       scrapedAt: live?.scrapedAt ?? null,
       healthPubkey: live?.pubkey ?? null,
@@ -717,6 +844,8 @@ function buildHttpViews(stored: Event[], trustedHealthPubkeys?: ReadonlySet<stri
       a.scrapedAt,
       internPubkey(a.healthPubkey),
       a.createdAt,
+      a.likes,
+      a.hfLikes,
     ];
   });
   const catalogIndexObj = {
@@ -751,6 +880,8 @@ function buildHttpViews(stored: Event[], trustedHealthPubkeys?: ReadonlySet<stri
     catalogIndex: catalogIndexObj,
     modelEventByHash,
     healthEventByHash,
+    likesByHash,
+    hfLikesByHash,
     getSnapshotJson,
     getSnapshotGzip: () => (snapshotGzipCache ??= gzipSync(Buffer.from(getSnapshotJson(), "utf8"), { level: 6 })),
     getStatsJson,
@@ -812,6 +943,9 @@ export async function startRelay(
             continue;
           }
           if ((e.kind === 40 || e.kind === 41 || e.kind === 42) && !isValidNip28ChatEvent(e)) {
+            continue;
+          }
+          if (e.kind === REACTION_EVENT_KIND && !isValidReactionEvent(e)) {
             continue;
           }
           if (verifyOnLoad && !verifyEvent(e)) continue;
@@ -920,7 +1054,16 @@ export async function startRelay(
     if (/^[0-9a-f]{64}$/.test(pk)) trustedHealthPubkeys.add(pk);
   }
 
+  const resolvedHfMetricsPath =
+    options.hfMetricsPath ??
+    process.env.NF_HF_METRICS_PATH ??
+    (options.dataPath
+      ? path.join(path.dirname(options.dataPath), "hf-metrics.json")
+      : undefined);
+  const getHfMetrics = createHfMetricsReader(resolvedHfMetricsPath);
+
   let cachedViews: ReturnType<typeof buildHttpViews> | null = null;
+  let cachedViewsHfMtime = -1;
   let cachedOrdered: Event[] | null = null;
   const getOrdered = (): Event[] => {
     if (!cachedOrdered) {
@@ -936,11 +1079,14 @@ export async function startRelay(
     return cachedOrdered;
   };
   const getViews = () => {
-    if (!cachedViews) {
+    const hf = getHfMetrics();
+    if (!cachedViews || cachedViewsHfMtime !== hf.mtimeMs) {
       cachedViews = buildHttpViews(
         stored,
         trustedHealthPubkeys.size > 0 ? trustedHealthPubkeys : undefined,
+        hf.byModelId,
       );
+      cachedViewsHfMtime = hf.mtimeMs;
     }
     return cachedViews;
   };
@@ -1018,6 +1164,16 @@ export async function startRelay(
       return;
     }
 
+    if (req.method === "GET" && pathname === "/hf-metrics.json") {
+      const snap = getHfMetrics();
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=300",
+      });
+      res.end(snap.rawJson);
+      return;
+    }
+
     const modelRawMatch =
       req.method === "GET" && pathname.startsWith("/model/") && pathname.endsWith(".json")
         ? (() => {
@@ -1042,11 +1198,13 @@ export async function startRelay(
       }
       const xTag = modelEv.tags.find((t) => t[0] === "x")?.[1]?.toLowerCase() ?? hash;
       const healthEv = views.healthEventByHash.get(xTag) ?? null;
+      const likes = views.likesByHash.get(xTag) ?? 0;
+      const hfLikes = views.hfLikesByHash.get(xTag) ?? 0;
       res.writeHead(200, {
         "Content-Type": "application/json; charset=utf-8",
         "Cache-Control": "public, max-age=120",
       });
-      res.end(JSON.stringify({ model: modelEv, health: healthEv }));
+      res.end(JSON.stringify({ model: modelEv, health: healthEv, likes, hfLikes }));
       return;
     }
 
@@ -1060,7 +1218,7 @@ export async function startRelay(
           name: "NostrFace Relay",
           description:
             "Uncensorable open-weight AI model & dataset relay (NIP-35 kind 2003 + swarm telemetry)",
-          supported_nips: [1, 9, 11, 28, 35, 56],
+          supported_nips: [1, 9, 11, 25, 28, 35, 56],
           software: "https://github.com/nostrface/nostrface",
           version: "0.5.0",
         }),
@@ -1229,6 +1387,9 @@ export async function startRelay(
       !isValidNip28ChatEvent(event)
     ) {
       return { ok: false, reason: "invalid: malformed NIP-28 chat event" };
+    }
+    if (event.kind === REACTION_EVENT_KIND && !isValidReactionEvent(event)) {
+      return { ok: false, reason: "invalid: malformed NIP-25 reaction event" };
     }
     // Deduplicate by event.id so replaying the same event cannot evict stored models.
     if (stored.some((e) => e.id === event.id)) {
@@ -1487,6 +1648,7 @@ if (resolvedArgv1 && fileURLToPath(import.meta.url) === resolvedArgv1) {
   const host = get("host") ?? "0.0.0.0";
   const dataPath = get("data");
   const lineagePath = get("lineage");
+  const hfMetricsPath = get("hf-metrics");
   let scrape: RelayScrapeOptions | undefined;
   try {
     const interval = get("scrape-interval");
@@ -1514,7 +1676,7 @@ if (resolvedArgv1 && fileURLToPath(import.meta.url) === resolvedArgv1) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
-  startRelay(port, host, { dataPath, lineagePath, scrape }).then((h) => {
+  startRelay(port, host, { dataPath, lineagePath, hfMetricsPath, scrape }).then((h) => {
     console.log(
       `nf-relay listening on ws://${host}:${h.port}` +
         (dataPath ? ` (persisting to ${dataPath})` : "") +

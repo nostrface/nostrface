@@ -89,10 +89,12 @@ export function Chip({
   children,
   tone = "default",
   className = "",
+  title,
 }: {
   children: ReactNode;
   tone?: "default" | "primary" | "info" | "warn" | "danger";
   className?: string;
+  title?: string;
 }) {
   const tones: Record<string, string> = {
     default: "border-edge bg-panel-subtle text-ink-dim",
@@ -103,7 +105,8 @@ export function Chip({
   };
   return (
     <span
-      className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wide whitespace-nowrap ${tones[tone]} ${className}`}
+      title={title}
+      className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wide whitespace-nowrap ${tones[tone]} ${className}`}
     >
       {children}
     </span>

@@ -20,14 +20,14 @@
  * - Idempotent & trustless: every event is already cryptographically signed and verified by
  *   the receiving relay.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 
 // ws belongs to the relay package. Strict pnpm installs do not hoist it.
 const WebSocket = createRequire(new URL("../server/relay/package.json", import.meta.url))("ws");
 
-const SYNC_KINDS = [0, 5, 40, 41, 42, 1984, 2003, 2004, 2005, 3420, 13420, 33420];
+const SYNC_KINDS = [0, 5, 7, 40, 41, 42, 1984, 2003, 2004, 2005, 3420, 13420, 33420];
 
 function argValue(name, fallback = "") {
   const prefix = `--${name}=`;
@@ -246,7 +246,7 @@ async function main() {
       // 1. Pull non-2003/2005 social events (full on bootstrap) + delta for all kinds from remote
       const pullFilter =
         bootstrappedNow || FULL
-          ? { kinds: [0, 5, 40, 41, 42, 1984, 2004, 3420, 13420, 33420] }
+          ? { kinds: [0, 5, 7, 40, 41, 42, 1984, 2004, 3420, 13420, 33420] }
           : { kinds: SYNC_KINDS };
       const pullSince = bootstrappedNow || FULL ? 0 : since;
       const until = now + LOOKBACK_SEC; // the relay accepts events up to 10 minutes in the future
@@ -271,11 +271,49 @@ async function main() {
       console.log(
         `[relay-sync] done (since=${since}): remote->local +${rIn.accepted}/${toLocal.length}, local->remote +${rOut.accepted}/${toRemote.length}`,
       );
+      await mirrorHfMetrics();
     } finally {
       remoteWs.close();
     }
   } finally {
     localWs.close();
+  }
+}
+
+async function mirrorHfMetrics() {
+  const remoteOrigin = REMOTE_URL
+    .replace(/^wss:\/\//, "https://")
+    .replace(/^ws:\/\//, "http://")
+    .replace(/\/+$/, "");
+  const targetPath = path.join(path.dirname(STATE_PATH), "hf-metrics.json");
+  let localUpdatedAt = 0;
+  try {
+    if (existsSync(targetPath)) {
+      const cur = JSON.parse(readFileSync(targetPath, "utf8"));
+      if (typeof cur?.updatedAt === "number") localUpdatedAt = cur.updatedAt;
+    }
+  } catch {
+    /* overwrite corrupt file */
+  }
+  try {
+    const res = await fetch(`${remoteOrigin}/hf-metrics.json`, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return;
+    const text = await res.text();
+    const parsed = JSON.parse(text);
+    const remoteUpdatedAt = typeof parsed?.updatedAt === "number" ? parsed.updatedAt : 0;
+    const count = parsed?.metrics && typeof parsed.metrics === "object" ? Object.keys(parsed.metrics).length : 0;
+    if (count > 0 && remoteUpdatedAt > localUpdatedAt) {
+      mkdirSync(path.dirname(targetPath), { recursive: true });
+      const tmp = `${targetPath}.tmp`;
+      writeFileSync(tmp, text, "utf8");
+      renameSync(tmp, targetPath);
+      console.log(`[relay-sync] mirrored hf-metrics.json (${count} entries, updatedAt=${remoteUpdatedAt})`);
+    }
+  } catch {
+    /* non-fatal — remote may not serve /hf-metrics.json yet */
   }
 }
 

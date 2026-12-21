@@ -62,6 +62,8 @@ interface ArchiveSummary {
   ipfsCids?: string[];
   seeders: number;
   leechers: number;
+  likes?: number;
+  hfLikes?: number;
   completed?: number | null;
   scrapedAt?: number | null;
   healthPubkey?: string | null;
@@ -450,6 +452,8 @@ interface CompactCatalogIndex {
     number | null,
     number,
     number,
+    number?,
+    number?,
   ][];
 }
 
@@ -490,6 +494,8 @@ function rehydrateCompactCatalog(c: CompactCatalogIndex): RelayStats {
       ...(r[18] && r[18].length > 0 ? { ipfsCids: r[18] } : {}),
       seeders: r[19],
       leechers: r[20],
+      likes: typeof r[25] === "number" ? r[25] : 0,
+      hfLikes: typeof r[26] === "number" ? r[26] : 0,
       completed: r[21],
       scrapedAt: r[22],
       healthPubkey: r[23] >= 0 ? pubkeys[r[23]] ?? null : null,

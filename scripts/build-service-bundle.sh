@@ -12,7 +12,7 @@ for pkg in packages/core server/relay; do
   cp "$pkg/package.json" "$stage/$pkg/"
   cp -R "$pkg/dist" "$stage/$pkg/"
 done
-cp scripts/{relay-sync,hf-archiver,hf-hash-worker,magnet-metadata}.mjs "$stage/scripts/"
+cp scripts/{relay-sync,sync-hf-metrics,hf-archiver,hf-hash-worker,magnet-metadata}.mjs "$stage/scripts/"
 (
   cd "$stage"
   # The deployed services use pure JS. Do not copy platform-specific addons,
@@ -21,6 +21,7 @@ cp scripts/{relay-sync,hf-archiver,hf-hash-worker,magnet-metadata}.mjs "$stage/s
   node server/relay/dist/index.js --help >/dev/null
   node scripts/hf-archiver.mjs --self-test
   node --check scripts/relay-sync.mjs
+  node --check scripts/sync-hf-metrics.mjs
 )
 tar_flags=()
 if tar --version 2>/dev/null | grep -qi bsdtar; then

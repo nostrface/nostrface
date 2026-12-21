@@ -17,6 +17,7 @@ import {
   ExternalLink,
   Flag,
   GitBranch,
+  Heart,
   Link2,
   Magnet,
   MoreHorizontal,
@@ -50,6 +51,7 @@ import {
   matchesModelKey,
   useCatalogIndex,
   useModelFeed,
+  useModelLikes,
   useModelPublishers,
   useComments,
   useSeedingStatus,
@@ -109,6 +111,7 @@ import { buildRevisionHistory, findRevision } from "../lib/revisions";
 import { displayWebSeedsFor } from "../lib/webseed";
 import {
   downloadCommandFor,
+  formatCompactCount,
   humanSize,
   relativeTime,
   runCommandFor,
@@ -448,6 +451,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
 
   const { comments } = useComments(activeModel?.event.id ?? "");
   const { statuses } = useSeedingStatus(activeModel?.infoHashHex ?? "");
+  const modelLikes = useModelLikes(activeModel);
   const cachedPublisherProfile = useProfile(activeModel?.event.pubkey);
 
   const lineage = useMemo(() => {
@@ -801,6 +805,45 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
             <span className="text-ink-dim">{namePart}</span>
           </nav>
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              disabled={modelLikes.busy}
+              aria-pressed={modelLikes.liked}
+              onClick={() => void modelLikes.toggleLike()}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider transition-colors disabled:opacity-60 cursor-pointer tabular-nums ${
+                modelLikes.liked
+                  ? "border-primary bg-primary-tint text-primary"
+                  : "border-edge-strong bg-panel-subtle text-ink-dim hover:border-primary hover:text-primary"
+              }`}
+              title={
+                modelLikes.followedLikers > 0
+                  ? `${modelLikes.liked ? t("detail.like.unlikeTitle") : t("detail.like.title")} · ${t("detail.like.followedHint", { count: modelLikes.followedLikers })}`
+                  : modelLikes.liked
+                    ? t("detail.like.unlikeTitle")
+                    : t("detail.like.title")
+              }
+            >
+              <Heart
+                className={`w-3 h-3 ${modelLikes.liked ? "fill-current" : ""}`}
+                aria-hidden="true"
+              />
+              {modelLikes.nativeCount > 0
+                ? formatCompactCount(modelLikes.nativeCount)
+                : modelLikes.liked
+                  ? t("detail.like.liked")
+                  : t("detail.like.button")}
+            </button>
+
+            {modelLikes.hfLikes > 0 && (
+              <span
+                className="inline-flex items-center gap-1 rounded border border-edge bg-panel-subtle/70 px-2 py-0.5 text-[10px] font-medium tracking-wider text-ink-faint tabular-nums"
+                title={t("detail.like.hfTitle", { count: modelLikes.hfLikes.toLocaleString() })}
+              >
+                <Heart className="w-2.5 h-2.5" aria-hidden="true" />
+                HF {formatCompactCount(modelLikes.hfLikes)}
+              </span>
+            )}
+
             <button
               type="button"
               onClick={() => setShareOpen((v) => !v)}
