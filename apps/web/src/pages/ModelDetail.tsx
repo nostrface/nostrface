@@ -723,7 +723,11 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   const hasUpstreamUrl = Boolean(m.upstream && /^https?:\/\//.test(m.upstream));
   const isBitTorrentNative = isMagnetArchive || !hasUpstreamUrl;
   const hasCanonicalSlug = Boolean(orgPart && namePart && !orgPart.includes(" ") && !namePart.includes(" "));
-  const hasHfRepoId = Boolean(!isMagnetArchive && hasCanonicalSlug);
+  const hasHfRepoId = Boolean(
+    !isBitTorrentNative &&
+      hasCanonicalSlug &&
+      /^https?:\/\/(?:huggingface\.co|hf\.co)\//i.test(m.upstream ?? ""),
+  );
   const supportsSlices =
     Boolean(m.infoHashV2) ||
     m.files.some((f) => f.name.includes("/.pad/") || f.name.startsWith(".pad/"));
