@@ -6,6 +6,28 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ## Unreleased
 
+### Nostr-Native Weight Patches & QR Micro-Adapters (`kind:2006`)
+- Ship **`kind:2006` Weight Patches** in `@nostrface/core` (`packages/core/src/patch.ts`) — compact, cryptographically signed `.safetensors` deltas (rank-1 Q4 weight patches, micro-LoRAs, steering vectors ≤ 64 KiB zlib-compressed) stored directly inline inside Nostr events with zero central hosting or BitTorrent seeders required, working for any open-weight model from 7B to 422B+. Patches ≤ 2,953 bytes compressed encode 1:1 into a single scannable **Version-40 binary QR code** for air-gapped/offline sharing.
+- Add relay validation, gzipped `GET /patches.json`, per-model `patches` attachment on `GET /model/:hash.json`, `kind:2006` replication in `scripts/relay-sync.mjs`, and edge-cached `/api/patches.json` + `/patches` SSR metadata in `apps/web/worker.ts`.
+- Add **`nf patch <inspect|list|publish|export|apply>`** to the CLI (`apps/cli/src/patch.ts`) with pure-TS numerical rank-1 Q4 patch application ($W_{\text{new}} = W_{\text{old}} + \alpha \cdot u v^T$) on `F32`, `BF16`, and `F16` `.safetensors` shards (with automatic `.bak` backup).
+- Launch **`/patches` Studio & Directory** (`apps/web/src/pages/Patches.tsx`, `PatchCard.tsx`) plus a **`QR Patches`** tab on model detail pages (`ModelDetail.tsx`), `Explore ▾` menu, and `/` Command Palette across all 4 locales (`en`, `fr`, `de`, `zh`) — supporting 100% client-side drag-and-drop Version-40 binary QR image decoding (`jsqr`), live tensor/scale/SHA-256 verification, scannable `<canvas>` binary QR PNG generation (`uqr`), and 1-click signed `kind:2006` publishing via NIP-07 or local key.
+
+### `/trending` Leaderboard & Hardware Fit ("Fits Your Rig")
+- Add **`/trending`** leaderboard (`apps/web/src/pages/Trending.tsx`, slot #1 in `Explore ▾`, `/` Command Palette, and Cloudflare Worker SSR/sitemap) with 3 modes (`Trending Now`, `Most Liked`, `Hot Swarms`), `All | Models | Datasets` tabs, repo-deduped ranked cards, and live Hugging Face `trendingScore` (`col [27]` of `/catalog-index.json`) synced every 6 hours across all 3 relays (`79a932e`, `07e1cbd`).
+- Add **Hardware Fit ("Fits Your Rig")** cumulative VRAM/unified-memory filtering (`?hw=16g|32g|96g|128g|256g|datacenter` — `apps/web/src/lib/hardware.ts`, `HardwareFitBar.tsx`) across `/trending`, `/discover`, `/search`, and clickable `Fits <Rig>` chips on `ModelDetail` in all 4 locales (`79a932e`).
+
+### Hybrid Likes (NIP-25 `kind:7` + HF Likes Sidecar)
+- Add signed **NIP-25 `kind:7` likes** (with NIP-09 `kind:5` unlike, WoT mute filtering, and 6h Hugging Face `hfLikes` sidecar via `scripts/sync-hf-metrics.mjs`) across Relays 1–3, Cloudflare Edge, and all 4 locales (`fa4a831`, `4f454d1`, `4ad06cf`, `7648109`).
+- Place a 0ms optimistic X-style Like button (smooth hover fill, radial spark burst, immediate count slide) beside the `ModelDetail` title alongside muted `HF ♡` counts, add **`Most liked`** sorting across Search, Discover, and Families, hide native `0`-like counters on cards/tables, fix local/Tor/Nsite README badge previews, and hide `Check HF` on BitTorrent-Native archives (`aa60bc1`, `2af8725`, `f90ea86`, `a9f4c08`).
+
+### Compact `/catalog-index.json` (`v2`), IndexedDB SWR & Native CLIs (`v0.4.1`)
+- Ship compact gzipped **`/catalog-index.json` (`v: 2`)** on relays + Cloudflare Edge (7.4× smaller over the wire than raw `/stats.json`) with **IndexedDB SWR persistence** (`apps/web/src/lib/idbCache.ts`), reclaiming legacy `localStorage` cache (`ee061d7`).
+- Upgrade `apps/cli` (`7795b86`), **`nf-go v0.4.1`** (`456c5c9`), and **`nf-rs v0.4.1`** (`b4beac4`) to prefer `/catalog-index.json` (`v: 2`) with seamless `/stats.json` fallback.
+
+### PirateFace Multi-Source Importer & Relay Persistence
+- Expand `nf import pirateface` (`apps/cli/src/import.ts`, `c641d1d`) with multi-source discovery (`/api/home`, `/api/torrents/author-uploads`, `/api/models/lineage/browse`, and cursor-paginated `/api/activity`), 100-repo batching, pre-filtering by existing relay infohashes and `--min-seeders`, BEP-19 `ws=` webseed preservation, and single-quant GGUF file list accuracy — bringing the live catalog to **3,460 archives**.
+- Fix `persistAsync()` in `server/relay/src/index.ts` to run a single debounced pass per timer cycle instead of tight-looping back-to-back writes during bulk imports.
+
 ### Native CLIs (`nf-go v0.4.0` & `nf-rs v0.4.0`)
 - Ship **Universal Hugging Face Hub Fallback** across `nf pull`, `nf run`, `nf info`, `nf search --hf`, `nf revisions`, `nf seed --publish`, `nf serve`, and `nf ui` so both native CLIs act as an in-place `hf` replacement even for repos not yet archived on NostrFace — verifying LFS shards via streamed SHA-256 and non-LFS Git files via byte-size + Git blob SHA-1, with one-step `nf pull <org/name> --publish --seed`, 1-click `Pull & Archive` inside `nf ui`, and strict relay-only `--no-upstream` / `NF_NO_UPSTREAM=1`.
 - Document the embedded zero-CDN local Web UI (`nf ui --port 8765`) and universal Hugging Face fallback (`--publish`, `--no-upstream`, `NF_NO_UPSTREAM=1`) on `/cli` and in `DOC-05`, `DOC-07`, `DOC-12`, and `DOC-18` across all 4 locales (`en`, `fr`, `de`, `zh`) (`484e8e6`).

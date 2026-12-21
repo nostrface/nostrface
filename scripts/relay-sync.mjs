@@ -27,7 +27,7 @@ import { createRequire } from "node:module";
 // ws belongs to the relay package. Strict pnpm installs do not hoist it.
 const WebSocket = createRequire(new URL("../server/relay/package.json", import.meta.url))("ws");
 
-const SYNC_KINDS = [0, 5, 7, 40, 41, 42, 1984, 2003, 2004, 2005, 3420, 13420, 33420];
+const SYNC_KINDS = [0, 5, 7, 40, 41, 42, 1984, 2003, 2004, 2005, 2006, 3420, 13420, 33420];
 
 function argValue(name, fallback = "") {
   const prefix = `--${name}=`;

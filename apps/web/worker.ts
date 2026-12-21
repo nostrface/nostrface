@@ -1403,6 +1403,7 @@ function buildSitemapXml(stats: RelayStats | null): string {
     "/models",
     "/datasets",
     "/trending",
+    "/patches",
     "/families",
     ...Object.keys(FAMILY_SSR_META).map((slug) => `/families/${slug}`),
     "/discover",
@@ -1980,19 +1981,22 @@ export default {
     if (
       pathname === "/api/stats.json" ||
       pathname === "/api/catalog-index.json" ||
-      pathname === "/api/catalog.json"
+      pathname === "/api/catalog.json" ||
+      pathname === "/api/patches.json"
     ) {
       const upstreamPath =
         pathname === "/api/stats.json"
           ? "/stats.json"
           : pathname === "/api/catalog-index.json"
             ? "/catalog-index.json"
-            : "/snapshot.json";
+            : pathname === "/api/patches.json"
+              ? "/patches.json"
+              : "/snapshot.json";
       return serveCachedRelayJson(
         `${url.origin}${pathname}`,
         upstreamPath,
-        120,
-        600,
+        pathname === "/api/patches.json" ? 30 : 120,
+        pathname === "/api/patches.json" ? 120 : 600,
         ctx,
       );
     }
@@ -2497,6 +2501,7 @@ export default {
       "/models",
       "/datasets",
       "/trending",
+      "/patches",
       "/families",
       "/discover",
       "/discover/3d",
@@ -2592,6 +2597,13 @@ export default {
         : "Trending open-weight AI models, most-liked archives, and hottest P2P BitTorrent swarms on NostrFace.";
       pageOgImage = "https://nostrface.co/og/page/models.png";
       pageOgAlt = "Trending Open-Weight AI Models & Datasets on NostrFace";
+      fallbackHtml = renderDiscoverSsr(stats, ssrOpts, query);
+    } else if (cleanPath === "/patches") {
+      pageTitle = "Weight Patches & QR Micro-Adapters (kind:2006) — NostrFace";
+      pageDesc =
+        "Signed safetensors micro-adapters, rank-1 Q4 weight patches, and scannable Version-40 QR patches stored directly on Nostr relays — zero hosting, zero takedowns.";
+      pageOgImage = "https://nostrface.co/og/page/models.png";
+      pageOgAlt = "Weight Patches & QR Micro-Adapters on NostrFace";
       fallbackHtml = renderDiscoverSsr(stats, ssrOpts, query);
     } else if (cleanPath === "/families") {
       pageTitle = "Model Families & Independent Labs Atlas — NostrFace";

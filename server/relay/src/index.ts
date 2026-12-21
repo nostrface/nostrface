@@ -44,9 +44,11 @@ import {
   REACTION_EVENT_KIND,
   SWARM_HEALTH_KIND,
   TRACKER_SCRAPE_SOURCE,
+  WEIGHT_PATCH_EVENT_KIND,
   isValidOapContentId,
   parseModelEvent,
   parseSwarmHealthEvent,
+  parseWeightPatchEvent,
   type ParsedModelEvent,
 } from "@nostrface/core/node";
 
@@ -60,12 +62,13 @@ import {
 
 // Independent budgets keep chat, reactions, health updates and native OAP copies from
 // displacing kind-2003 archives. Preserve the original 20k archive capacity.
-const retentionLimits = { archive: 20_000, catalog: 20_000, location: 20_000, reactions: 50_000, chat: 2_000, other: 20_000 };
+const retentionLimits = { archive: 20_000, catalog: 20_000, location: 20_000, reactions: 50_000, patches: 5_000, chat: 2_000, other: 20_000 };
 function retentionGroup(kind: number): keyof typeof retentionLimits {
   if (kind === 2003) return "archive";
   if (kind === OAP_MANIFEST_EVENT_KIND || kind === OAP_LEGACY_MANIFEST_EVENT_KIND) return "catalog";
   if (kind === OAP_LOCATION_EVENT_KIND) return "location";
   if (kind === REACTION_EVENT_KIND) return "reactions";
+  if (kind === WEIGHT_PATCH_EVENT_KIND) return "patches";
   if (kind === 40 || kind === 41 || kind === 42) return "chat";
   return "other";
 }
@@ -441,6 +444,7 @@ const ALLOWED_STORED_KINDS = new Set<number>([
   2003, // NIP-35 open-weight model/dataset manifest
   2004, // model comments
   2005, // seeding status & swarm health
+  WEIGHT_PATCH_EVENT_KIND, // inline safetensors weight patches & QR micro-adapters (kind 2006)
   OAP_MANIFEST_EVENT_KIND, // OAP oap.nostr@1.0 append-only catalog record (kind 3420)
   9734, // NIP-57 zap request
   9735, // NIP-57 zap receipt
@@ -877,16 +881,45 @@ function buildHttpViews(
     rows: compactRows,
   };
 
+  // Collect valid kind:2006 weight patches (newest first) and index by base infohash & base model ID
+  const patchEvents: Event[] = [];
+  const patchesByHash = new Map<string, Event[]>();
+  const patchesByBase = new Map<string, Event[]>();
+  for (let i = stored.length - 1; i >= 0; i--) {
+    const ev = stored[i];
+    if (ev.kind !== WEIGHT_PATCH_EVENT_KIND) continue;
+    const parsedPatch = parseWeightPatchEvent(ev, { skipSignatureVerification: true });
+    if (!parsedPatch) continue;
+    patchEvents.push(ev);
+    if (parsedPatch.baseInfoHashHex) {
+      const list = patchesByHash.get(parsedPatch.baseInfoHashHex) ?? [];
+      list.push(ev);
+      patchesByHash.set(parsedPatch.baseInfoHashHex, list);
+    }
+    const baseKey = parsedPatch.baseModelId.toLowerCase();
+    const byBase = patchesByBase.get(baseKey) ?? [];
+    byBase.push(ev);
+    patchesByBase.set(baseKey, byBase);
+  }
+  const patchesObj = {
+    generatedAt,
+    totalPatches: patchEvents.length,
+    patches: patchEvents,
+  };
+
   let snapshotJsonCache: string | null = null;
   let snapshotGzipCache: Buffer | null = null;
   let statsJsonCache: string | null = null;
   let statsGzipCache: Buffer | null = null;
   let catalogIndexJsonCache: string | null = null;
   let catalogIndexGzipCache: Buffer | null = null;
+  let patchesJsonCache: string | null = null;
+  let patchesGzipCache: Buffer | null = null;
 
   const getSnapshotJson = () => (snapshotJsonCache ??= JSON.stringify(snapshotObj));
   const getStatsJson = () => (statsJsonCache ??= JSON.stringify(statsObj));
   const getCatalogIndexJson = () => (catalogIndexJsonCache ??= JSON.stringify(catalogIndexObj));
+  const getPatchesJson = () => (patchesJsonCache ??= JSON.stringify(patchesObj));
 
   return {
     snapshot: snapshotObj,
@@ -897,6 +930,8 @@ function buildHttpViews(
     likesByHash,
     hfLikesByHash,
     trendingByHash,
+    patchesByHash,
+    patchesByBase,
     getSnapshotJson,
     getSnapshotGzip: () => (snapshotGzipCache ??= gzipSync(Buffer.from(getSnapshotJson(), "utf8"), { level: 6 })),
     getStatsJson,
@@ -904,6 +939,8 @@ function buildHttpViews(
     getCatalogIndexJson,
     getCatalogIndexGzip: () =>
       (catalogIndexGzipCache ??= gzipSync(Buffer.from(getCatalogIndexJson(), "utf8"), { level: 6 })),
+    getPatchesJson,
+    getPatchesGzip: () => (patchesGzipCache ??= gzipSync(Buffer.from(getPatchesJson(), "utf8"), { level: 6 })),
   };
 }
 
@@ -957,6 +994,12 @@ export async function startRelay(
           ) {
             continue;
           }
+          if (
+            e.kind === WEIGHT_PATCH_EVENT_KIND &&
+            !parseWeightPatchEvent(e, { skipSignatureVerification: !verifyOnLoad })
+          ) {
+            continue;
+          }
           if ((e.kind === 40 || e.kind === 41 || e.kind === 42) && !isValidNip28ChatEvent(e)) {
             continue;
           }
@@ -1001,7 +1044,7 @@ export async function startRelay(
     if (!options.dataPath || persistInFlight) return;
     persistInFlight = true;
     try {
-      while (persistDirty) {
+      if (persistDirty) {
         persistDirty = false;
         const snapshot = stored.slice();
         const dataPath = options.dataPath;
@@ -1169,6 +1212,12 @@ export async function startRelay(
       return;
     }
 
+    if (req.method === "GET" && pathname === "/patches.json") {
+      const views = getViews();
+      sendJsonView(views.getPatchesJson, views.getPatchesGzip);
+      return;
+    }
+
     if (req.method === "GET" && pathname === "/oap-lineage.json") {
       const body = getLineageJson();
       res.writeHead(200, {
@@ -1212,15 +1261,27 @@ export async function startRelay(
         return;
       }
       const xTag = modelEv.tags.find((t) => t[0] === "x")?.[1]?.toLowerCase() ?? hash;
+      const dTag = modelEv.tags.find((t) => t[0] === "d")?.[1]?.toLowerCase() ?? "";
       const healthEv = views.healthEventByHash.get(xTag) ?? null;
       const likes = views.likesByHash.get(xTag) ?? 0;
       const hfLikes = views.hfLikesByHash.get(xTag) ?? 0;
       const trendingScore = views.trendingByHash.get(xTag) ?? 0;
+      const seenPatchIds = new Set<string>();
+      const patches: Event[] = [];
+      for (const ev of [
+        ...(views.patchesByHash.get(xTag) ?? []),
+        ...(dTag ? views.patchesByBase.get(dTag) ?? [] : []),
+      ]) {
+        if (!seenPatchIds.has(ev.id)) {
+          seenPatchIds.add(ev.id);
+          patches.push(ev);
+        }
+      }
       res.writeHead(200, {
         "Content-Type": "application/json; charset=utf-8",
         "Cache-Control": "public, max-age=120",
       });
-      res.end(JSON.stringify({ model: modelEv, health: healthEv, likes, hfLikes, trendingScore }));
+      res.end(JSON.stringify({ model: modelEv, health: healthEv, likes, hfLikes, trendingScore, patches }));
       return;
     }
 
@@ -1406,6 +1467,9 @@ export async function startRelay(
     }
     if (event.kind === REACTION_EVENT_KIND && !isValidReactionEvent(event)) {
       return { ok: false, reason: "invalid: malformed NIP-25 reaction event" };
+    }
+    if (event.kind === WEIGHT_PATCH_EVENT_KIND && !parseWeightPatchEvent(event)) {
+      return { ok: false, reason: "invalid: malformed kind-2006 weight patch event" };
     }
     // Deduplicate by event.id so replaying the same event cannot evict stored models.
     if (stored.some((e) => e.id === event.id)) {

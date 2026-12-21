@@ -23,6 +23,7 @@ import {
   Magnet,
   MoreHorizontal,
   Network,
+  QrCode,
   Radio,
   RefreshCw,
   Share2,
@@ -45,6 +46,7 @@ import {
   partitionModelSlices,
   REPORT_TYPES,
   type ParsedModelEvent,
+  type ParsedWeightPatchEvent,
 } from "@nostrface/core";
 import {
   getCachedModel,
@@ -76,6 +78,9 @@ import {
   toggleLocalMute,
   useSocialGraph,
 } from "../lib/socialGraph";
+import { fetchAllPatches, filterPatchesForModel } from "../lib/patches";
+import { loadRelays } from "../lib/store";
+import PatchCard from "../components/PatchCard";
 import { magnetFor } from "../components/ModelCard";
 import {
   AsciiHealthBar,
@@ -144,10 +149,10 @@ function noticeText(
   return translate(notice.key, notice.vars);
 }
 
-type DetailTab = "card" | "files" | "lineage" | "slices" | "comments" | "seeding" | "reports";
+type DetailTab = "card" | "files" | "lineage" | "slices" | "patches" | "comments" | "seeding" | "reports";
 type DownloadTab = "cli" | "bittorrent" | "webseeds" | "ipfs";
 
-const DETAIL_TABS = new Set<DetailTab>(["card", "files", "lineage", "slices", "comments", "seeding", "reports"]);
+const DETAIL_TABS = new Set<DetailTab>(["card", "files", "lineage", "slices", "patches", "comments", "seeding", "reports"]);
 function detailTabFromHash(hash: string): DetailTab {
   const clean = hash.replace(/^#/, "").trim().toLowerCase();
   if (clean === "overview") return "card";
@@ -188,6 +193,8 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   const [resolved, setResolved] = useState<ParsedModelEvent | null>(() =>
     resolveFromCache(infohash),
   );
+  const [modelPatches, setModelPatches] = useState<ParsedWeightPatchEvent[]>([]);
+  const [patchesLoading, setPatchesLoading] = useState(false);
   const [previewFile, setPreviewFile] = useState<{ name: string; size: number; sha256?: string } | null>(null);
   const [expandedSliceId, setExpandedSliceId] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
@@ -595,6 +602,29 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     }
   };
 
+  useEffect(() => {
+    if (!activeModel || activeModel.type !== "model") {
+      setModelPatches([]);
+      return;
+    }
+    let active = true;
+    setPatchesLoading(true);
+    fetchAllPatches(loadRelays())
+      .then((all) => {
+        if (!active) return;
+        setModelPatches(filterPatchesForModel(all, activeModel.modelId, activeModel.infoHashHex));
+      })
+      .catch(() => {
+        if (active) setModelPatches([]);
+      })
+      .finally(() => {
+        if (active) setPatchesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeModel?.modelId, activeModel?.infoHashHex, activeModel?.type]);
+
   const seedThis = async () => {
     if (!activeModel) return;
     setSeedingMsg(null);
@@ -734,7 +764,12 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   const supportsSlices =
     Boolean(m.infoHashV2) ||
     m.files.some((f) => f.name.includes("/.pad/") || f.name.startsWith(".pad/"));
-  const activeTab: DetailTab = tab === "slices" && !supportsSlices ? "files" : tab;
+  const activeTab: DetailTab =
+    tab === "slices" && !supportsSlices
+      ? "files"
+      : tab === "patches" && m.type !== "model"
+        ? "files"
+        : tab;
   const canonicalUrl = hasCanonicalSlug
     ? `https://nostrface.co/${m.type === "dataset" ? "datasets/" : ""}${orgPart}/${namePart}`
     : `https://nostrface.co/model/${m.infoHashHex.toLowerCase()}`;
@@ -1718,6 +1753,17 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
               ...(supportsSlices
                 ? [{ value: "slices" as const, label: t("detail.tabs.slices", { count: slices.length }) }]
                 : []),
+              ...(m.type === "model"
+                ? [
+                    {
+                      value: "patches" as const,
+                      label:
+                        modelPatches.length > 0
+                          ? `QR Patches (${modelPatches.length})`
+                          : "QR Patches",
+                    },
+                  ]
+                : []),
               { value: "comments", label: tCount("detail.tabs.comments", comments.length) },
               { value: "seeding", label: tCount("detail.tabs.seeding", statuses.length) },
               { value: "reports", label: t("detail.tabs.reports") },
@@ -2084,6 +2130,45 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                     <CopyCommand command={downloadCommandFor(m, true)} />
                   </div>
                 </>
+              )}
+            </div>
+          )}
+
+          {activeTab === "patches" && m.type === "model" && (
+            <div role="tabpanel" className="space-y-4">
+              <div className="flex items-center justify-between gap-3 flex-wrap rounded border border-edge bg-panel-subtle px-3.5 py-3">
+                <div className="space-y-0.5">
+                  <div className="font-mono text-xs font-semibold text-ink flex items-center gap-1.5">
+                    <QrCode className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+                    <span>Signed Weight Patches &amp; QR Micro-Adapters (kind:2006)</span>
+                  </div>
+                  <p className="font-mono text-[11px] text-ink-dim">
+                    Compact rank-1 Q4 deltas, steering vectors &amp; micro-LoRAs stored inline on Nostr relays.
+                  </p>
+                </div>
+                <Link
+                  to={`/patches?base=${encodeURIComponent(m.modelId)}&x=${encodeURIComponent(m.infoHashHex)}`}
+                  className="ow-btn-primary inline-flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-on-primary hover:bg-primary-hover shrink-0"
+                >
+                  <Upload className="w-3 h-3" aria-hidden="true" />
+                  Publish / Scan QR Patch
+                </Link>
+              </div>
+              {patchesLoading ? (
+                <p className="font-mono text-xs text-ink-faint">Loading kind:2006 weight patches…</p>
+              ) : modelPatches.length === 0 ? (
+                <p className="font-mono text-xs text-ink-dim">
+                  No signed weight patches linked to {m.modelId} yet. Upload a Version-40 QR image or
+                  .safetensors micro-adapter to attach one directly on Nostr.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {modelPatches
+                    .filter((p) => !shouldHideAuthor(p.pubkey))
+                    .map((p) => (
+                      <PatchCard key={p.id} patch={p} compactBase />
+                    ))}
+                </div>
               )}
             </div>
           )}

@@ -8,6 +8,7 @@ import NostrFaceLogo from "./components/NostrFaceLogo";
 import Home from "./pages/Home";
 import Discover from "./pages/Discover";
 import Trending from "./pages/Trending";
+import Patches from "./pages/Patches";
 import Families from "./pages/Families";
 import FamilyDetail from "./pages/FamilyDetail";
 import Search from "./pages/Search";
@@ -56,6 +57,7 @@ export default function App() {
             <Route path="/models" element={<Discover defaultType="model" />} />
             <Route path="/datasets" element={<Discover defaultType="dataset" />} />
             <Route path="/trending" element={<Trending />} />
+            <Route path="/patches" element={<Patches />} />
             <Route path="/families" element={<Families />} />
             <Route path="/families/:familyId" element={<FamilyDetail />} />
             <Route path="/discover" element={<Discover />} />

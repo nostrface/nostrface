@@ -17,6 +17,7 @@ import {
   MessageSquare,
   Moon,
   Orbit,
+  QrCode,
   Search as SearchIcon,
   Settings as SettingsIcon,
   ShieldCheck,
@@ -74,6 +75,13 @@ const NAV_DROPDOWNS: NavDropdownGroup[] = [
         descKey: "shell.nav.desc.trending",
         icon: <Flame className="w-3.5 h-3.5 text-warn shrink-0" aria-hidden="true" />,
         match: (p) => p === "/trending",
+      },
+      {
+        to: "/patches",
+        labelKey: "shell.nav.patches",
+        descKey: "shell.nav.desc.patches",
+        icon: <QrCode className="w-3.5 h-3.5 text-ok shrink-0" aria-hidden="true" />,
+        match: (p) => p === "/patches",
       },
       {
         to: "/families",

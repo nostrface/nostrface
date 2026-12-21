@@ -17,6 +17,7 @@ import {
   Heart,
   Layers,
   Orbit,
+  QrCode,
   Search as SearchIcon,
   Settings,
   ShieldCheck,
@@ -84,6 +85,14 @@ const PAGE_BEFORE_GUIDES: {
     to: "/trending",
     keywords: "trending hot popular leaderboard likes swarms hardware fit vram",
     icon: <Flame className="w-4 h-4 text-warn" aria-hidden="true" />,
+  },
+  {
+    id: "page:patches",
+    titleKey: "shell.palette.page.patches.title",
+    subtitleKey: "shell.palette.page.patches.subtitle",
+    to: "/patches",
+    keywords: "patches qr micro-adapter lora rank1 safetensors kind 2006 weight delta abliteration steering",
+    icon: <QrCode className="w-4 h-4 text-ok" aria-hidden="true" />,
   },
   {
     id: "page:families",

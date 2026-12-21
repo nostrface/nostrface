@@ -1,0 +1,510 @@
+/**
+ * /patches — Nostr-Native Weight Patches & QR Micro-Adapters (kind: 2006).
+ *
+ * - Drag & drop any Version-40 QR code image (PNG/JPG/WebP) or `.safetensors` / `.zlib`
+ *   micro-adapter (<= 64 KiB compressed) to decode, inspect tensors/scales/SHA-256
+ *   100% locally in the browser, generate a scannable binary QR PNG, and publish
+ *   signed kind:2006 events directly to NostrFace relays (no hosting or seeders needed).
+ * - Browse & verify community weight patches across all open-weight models.
+ */
+import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
+import {
+  CheckCircle2,
+  Download,
+  FileCode2,
+  QrCode,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+} from "lucide-react";
+import {
+  MAX_PATCH_ZLIB_BYTES,
+  MAX_QR_BINARY_BYTES,
+  inspectWeightPatchBytes,
+  type ParsedSafetensorsHeader,
+  type ParsedWeightPatchEvent,
+  type WeightPatchFormat,
+} from "@nostrface/core";
+import {
+  decodeQrImageFile,
+  downloadBinaryFile,
+  downloadBinaryQrPng,
+  fetchAllPatches,
+  publishWeightPatch,
+  renderBinaryQrToCanvas,
+} from "../lib/patches";
+import { loadRelays } from "../lib/store";
+import { shouldHideAuthor, useSocialGraph } from "../lib/socialGraph";
+import { humanSize, truncHex } from "../lib/format";
+import PatchCard from "../components/PatchCard";
+
+interface InspectedDraft {
+  sourceName: string;
+  sourceKind: "qr-image" | "file";
+  safetensorsBytes: Uint8Array;
+  zlibBytes: Uint8Array;
+  header: ParsedSafetensorsHeader;
+  sha256: string;
+  zlibSha256: string;
+  qrReady: boolean;
+}
+
+export default function Patches() {
+  const [searchParams] = useSearchParams();
+  useSocialGraph();
+
+  const [patches, setPatches] = useState<ParsedWeightPatchEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState(searchParams.get("q") ?? "");
+  const [formatFilter, setFormatFilter] = useState<"all" | WeightPatchFormat | "qr">("all");
+
+  // Drop-zone & publisher state
+  const [dragging, setDragging] = useState(false);
+  const [decoding, setDecoding] = useState(false);
+  const [decodeError, setDecodeError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<InspectedDraft | null>(null);
+
+  const [baseModelId, setBaseModelId] = useState(searchParams.get("base") ?? "");
+  const [baseInfoHash, setBaseInfoHash] = useState(searchParams.get("x") ?? "");
+  const [title, setTitle] = useState("");
+  const [summary, setSummary] = useState("");
+  const [publishing, setPublishing] = useState(false);
+  const [publishErr, setPublishErr] = useState<string | null>(null);
+  const [publishOk, setPublishOk] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewQrCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    fetchAllPatches(loadRelays())
+      .then((list) => {
+        if (active) setPatches(list);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!draft?.qrReady || !previewQrCanvasRef.current) return;
+    try {
+      renderBinaryQrToCanvas(previewQrCanvasRef.current, draft.zlibBytes);
+    } catch {
+      /* ignore */
+    }
+  }, [draft]);
+
+  async function processFile(file: File) {
+    setDecoding(true);
+    setDecodeError(null);
+    setPublishOk(null);
+    setPublishErr(null);
+    try {
+      const isImage =
+        file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
+      const rawBytes = isImage
+        ? await decodeQrImageFile(file)
+        : new Uint8Array(await file.arrayBuffer());
+      const inspected = await inspectWeightPatchBytes(rawBytes);
+
+      const nextDraft: InspectedDraft = {
+        sourceName: file.name,
+        sourceKind: isImage ? "qr-image" : "file",
+        ...inspected,
+      };
+      setDraft(nextDraft);
+
+      // Auto-suggest a sensible title if blank
+      if (!title.trim()) {
+        const firstLayer = inspected.header.layers[0] ?? "weight";
+        setTitle(`${inspected.header.format.toUpperCase()} patch (${firstLayer})`);
+      }
+    } catch (err) {
+      setDraft(null);
+      setDecodeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDecoding(false);
+    }
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setDragging(false);
+    const f = e.dataTransfer.files?.[0];
+    if (f) void processFile(f);
+  }
+
+  async function handlePublish(e: FormEvent) {
+    e.preventDefault();
+    if (!draft) return;
+    setPublishing(true);
+    setPublishErr(null);
+    setPublishOk(null);
+    try {
+      const res = await publishWeightPatch(
+        {
+          title: title.trim() || `${baseModelId.trim()} ${draft.header.format} patch`,
+          baseModelId: baseModelId.trim(),
+          baseInfoHashHex: baseInfoHash.trim() || undefined,
+          summary: summary.trim() || undefined,
+          zlibBytes: draft.zlibBytes,
+        },
+        loadRelays(),
+      );
+      setPatches((prev) => [res.parsed, ...prev.filter((p) => p.id !== res.parsed.id)]);
+      setPublishOk(`Published signed kind:2006 (${truncHex(res.event.id, 10, 6)}) to ${res.acceptedRelays} relay(s).`);
+    } catch (err) {
+      setPublishErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  const visiblePatches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return patches.filter((p) => {
+      if (shouldHideAuthor(p.pubkey)) return false;
+      if (formatFilter === "qr" && !p.qrReady) return false;
+      if (formatFilter !== "all" && formatFilter !== "qr" && p.format !== formatFilter) return false;
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.baseModelId.toLowerCase().includes(q) ||
+        p.layers.some((l) => l.toLowerCase().includes(q)) ||
+        (p.summary ?? "").toLowerCase().includes(q) ||
+        p.sha256.includes(q)
+      );
+    });
+  }, [patches, query, formatFilter]);
+
+  return (
+    <main className="mx-auto max-w-6xl px-4 py-8 space-y-8">
+      {/* Header */}
+      <section className="space-y-2">
+        <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-primary">
+          <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>kind:2006 · Inline Nostr Weight Patches</span>
+        </div>
+        <h1 className="font-display text-2xl sm:text-3xl font-bold text-ink">
+          Weight Patches &amp; QR Micro-Adapters
+        </h1>
+        <p className="font-mono text-xs text-ink-dim max-w-3xl leading-relaxed">
+          Compact safetensors deltas (rank-1 Q4 patches, micro-LoRAs, steering vectors ≤{" "}
+          {humanSize(MAX_PATCH_ZLIB_BYTES)} zlib) stored directly inside signed Nostr events — works
+          for any open-weight model from 7B to 422B+. Patches ≤{" "}
+          {MAX_QR_BINARY_BYTES.toLocaleString()} B fit inside a single scannable Version-40 binary QR
+          code with zero hosting or seeders required.
+        </p>
+      </section>
+
+      {/* Interactive QR / Safetensors Inspector & Publisher */}
+      <section className="rounded-lg border border-edge-strong bg-panel p-5 space-y-5">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h2 className="font-display text-base font-bold text-ink flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-primary" aria-hidden="true" />
+            <span>QR &amp; Safetensors Patch Studio</span>
+          </h2>
+          <span className="font-mono text-[11px] text-ink-faint">
+            100% local in-browser decode · zlib + safetensors + SHA-256
+          </span>
+        </div>
+
+        {/* Dropzone */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={handleDrop}
+          onClick={() => fileInputRef.current?.click()}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") fileInputRef.current?.click();
+          }}
+          className={`rounded-md border-2 border-dashed p-6 text-center transition-colors cursor-pointer ${
+            dragging
+              ? "border-primary bg-primary-tint/50"
+              : "border-edge-strong bg-panel-subtle/70 hover:border-primary/70"
+          }`}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".safetensors,.zlib,.bin,image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void processFile(f);
+            }}
+          />
+          <div className="flex flex-col items-center gap-2">
+            <div className="flex items-center gap-2 text-primary">
+              <QrCode className="w-6 h-6" aria-hidden="true" />
+              <FileCode2 className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <p className="font-mono text-xs font-semibold text-ink">
+              {decoding
+                ? "Decoding QR / decompressing safetensors…"
+                : "Drop a Version-40 QR image (.png/.jpg) or .safetensors / .zlib patch here"}
+            </p>
+            <p className="font-mono text-[11px] text-ink-faint">
+              Inspects tensors, shapes, scales &amp; SHA-256 locally — then download, generate QR, or
+              publish signed kind:2006 to Nostr relays.
+            </p>
+          </div>
+        </div>
+
+        {decodeError && (
+          <div className="rounded border border-danger/40 bg-danger-tint/40 px-3 py-2 font-mono text-xs text-danger">
+            {decodeError}
+          </div>
+        )}
+
+        {/* Inspected Draft Panel */}
+        {draft && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 pt-2 border-t border-edge">
+            {/* Left 2 cols: Tensor details + Publish form */}
+            <div className="lg:col-span-2 space-y-4">
+              <div className="rounded border border-ok/35 bg-ok-tint/30 p-3 space-y-2 font-mono text-xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-ok">
+                    <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                    Decoded {draft.sourceKind === "qr-image" ? "QR Image" : "Safetensors"}:{" "}
+                    {draft.sourceName}
+                  </span>
+                  <span className="text-[11px] text-ink-dim tabular-nums">
+                    {draft.zlibBytes.byteLength.toLocaleString()} B zlib ·{" "}
+                    {draft.safetensorsBytes.byteLength.toLocaleString()} B raw
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap text-[11px]">
+                  <span className="rounded border border-primary/40 bg-primary-tint px-1.5 py-0.5 text-primary font-semibold uppercase">
+                    {draft.header.format}
+                  </span>
+                  {draft.qrReady && (
+                    <span className="rounded border border-ok/40 bg-ok-tint px-1.5 py-0.5 text-ok font-semibold">
+                      SINGLE-QR READY ({draft.zlibBytes.byteLength} / {MAX_QR_BINARY_BYTES} B)
+                    </span>
+                  )}
+                  <span className="text-ink-faint break-all">sha256:{draft.sha256.slice(0, 16)}…</span>
+                </div>
+                {draft.header.rank1Layers.map((r1) => (
+                  <div
+                    key={r1.layer}
+                    className="rounded border border-edge bg-panel px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 flex-wrap"
+                  >
+                    <code className="text-ink font-semibold">{r1.layer}</code>
+                    <span className="text-ink-dim tabular-nums">
+                      [{r1.outDim} × {r1.inDim}] Q4
+                      {r1.scales ? ` · scales=[${r1.scales.map((s) => s.toFixed(4)).join(", ")}]` : ""}
+                    </span>
+                  </div>
+                ))}
+                <div className="flex items-center gap-2 pt-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadBinaryFile(
+                        draft.safetensorsBytes,
+                        `${draft.sha256.slice(0, 12)}.safetensors`,
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel px-2.5 py-1 text-[11px] font-semibold text-ink hover:border-primary hover:text-primary cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    Download .safetensors
+                  </button>
+                  {draft.qrReady && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadBinaryQrPng(
+                          draft.zlibBytes,
+                          `${draft.sha256.slice(0, 12)}-qr-v40.png`,
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded border border-primary/45 bg-primary-tint px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-primary/20 cursor-pointer"
+                    >
+                      <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                      Download QR PNG
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Publish to Nostr form */}
+              <form onSubmit={handlePublish} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block space-y-1 font-mono text-[11px]">
+                    <span className="text-ink-dim uppercase">Base Model (org/repo) *</span>
+                    <input
+                      type="text"
+                      required
+                      value={baseModelId}
+                      onChange={(e) => setBaseModelId(e.target.value)}
+                      placeholder="moonshotai/Kimi-K3 or Qwen/Qwen3.8-27B"
+                      className="w-full rounded border border-edge-strong bg-panel-subtle px-2.5 py-1.5 text-xs text-ink focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                  <label className="block space-y-1 font-mono text-[11px]">
+                    <span className="text-ink-dim uppercase">Patch Title *</span>
+                    <input
+                      type="text"
+                      required
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="Layer 42 Rank-1 Q4 Adapter"
+                      className="w-full rounded border border-edge-strong bg-panel-subtle px-2.5 py-1.5 text-xs text-ink focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block space-y-1 font-mono text-[11px]">
+                    <span className="text-ink-dim uppercase">Summary (optional)</span>
+                    <input
+                      type="text"
+                      value={summary}
+                      onChange={(e) => setSummary(e.target.value)}
+                      placeholder="What does this weight delta tune or modify?"
+                      className="w-full rounded border border-edge-strong bg-panel-subtle px-2.5 py-1.5 text-xs text-ink focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                  <label className="block space-y-1 font-mono text-[11px]">
+                    <span className="text-ink-dim uppercase">Base InfoHash (optional)</span>
+                    <input
+                      type="text"
+                      value={baseInfoHash}
+                      onChange={(e) => setBaseInfoHash(e.target.value)}
+                      placeholder="40-char v1 or 64-char v2 hex"
+                      className="w-full rounded border border-edge-strong bg-panel-subtle px-2.5 py-1.5 text-xs text-ink focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-3 flex-wrap">
+                  <button
+                    type="submit"
+                    disabled={publishing || !baseModelId.trim() || !title.trim()}
+                    className="ow-btn-primary inline-flex items-center gap-1.5 rounded bg-primary px-4 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-on-primary hover:bg-primary-hover disabled:opacity-50 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    {publishing ? "Signing & Publishing…" : "Publish Signed kind:2006"}
+                  </button>
+                  {publishOk && (
+                    <span className="inline-flex items-center gap-1 font-mono text-xs text-ok">
+                      <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                      {publishOk}
+                    </span>
+                  )}
+                  {publishErr && <span className="font-mono text-xs text-danger">{publishErr}</span>}
+                </div>
+              </form>
+            </div>
+
+            {/* Right col: Live Version-40 binary QR preview */}
+            <div className="flex flex-col items-center justify-center rounded border border-edge bg-panel-subtle p-4 space-y-2">
+              {draft.qrReady ? (
+                <>
+                  <div className="rounded bg-white p-2.5 border border-edge">
+                    <canvas
+                      ref={previewQrCanvasRef}
+                      className="w-48 h-48 sm:w-56 sm:h-56"
+                      style={{ imageRendering: "pixelated" }}
+                    />
+                  </div>
+                  <span className="font-mono text-[10px] text-ink-faint text-center">
+                    Scannable binary QR · {draft.zlibBytes.byteLength.toLocaleString()} B zlib
+                  </span>
+                </>
+              ) : (
+                <div className="text-center font-mono text-xs text-ink-faint space-y-1 p-4">
+                  <QrCode className="w-8 h-8 mx-auto opacity-40" aria-hidden="true" />
+                  <p>
+                    {humanSize(draft.zlibBytes.byteLength)} zlib exceeds single-QR limit (2,953 B),
+                    but still publishes directly inline in a Nostr kind:2006 event!
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Community Patches Feed */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="relative flex-1 min-w-[220px] max-w-md">
+            <Search
+              className="w-3.5 h-3.5 text-ink-faint absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter patches by model, layer, or SHA-256…"
+              className="w-full rounded border border-edge-strong bg-panel pl-8 pr-3 py-1.5 font-mono text-xs text-ink placeholder:text-ink-faint focus:border-primary focus:outline-none"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap font-mono text-[11px]">
+            {(
+              [
+                ["all", "All"],
+                ["qr", "QR-Ready"],
+                ["rank1-q4", "Rank-1 Q4"],
+                ["lora", "LoRA"],
+                ["steering", "Steering"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setFormatFilter(id)}
+                className={`rounded border px-2.5 py-1 transition-colors cursor-pointer ${
+                  formatFilter === id
+                    ? "border-primary bg-primary-tint text-primary font-semibold"
+                    : "border-edge bg-panel text-ink-dim hover:border-edge-strong hover:text-ink"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="rounded border border-edge bg-panel p-8 text-center font-mono text-xs text-ink-faint">
+            Loading signed kind:2006 patches from Nostr relays…
+          </div>
+        ) : visiblePatches.length === 0 ? (
+          <div className="rounded border border-edge bg-panel p-8 text-center space-y-2">
+            <p className="font-mono text-xs text-ink-dim">
+              No matching weight patches indexed yet.
+            </p>
+            <p className="font-mono text-[11px] text-ink-faint">
+              Drop a Version-40 QR code or .safetensors micro-adapter above — or run{" "}
+              <code className="text-primary">nf patch publish patch.safetensors --base org/model</code>.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {visiblePatches.map((patch) => (
+              <PatchCard key={patch.id} patch={patch} />
+            ))}
+          </div>
+        )}
+      </section>
+    </main>
+  );
+}

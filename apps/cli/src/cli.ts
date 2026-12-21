@@ -53,6 +53,13 @@ import { parseDiskSize, runPledge } from "./pledge.js";
 import { runModel, type RuntimeChoice } from "./run.js";
 import { runScrape } from "./scrape.js";
 import { runImport, type ImportSource } from "./import.js";
+import {
+  runPatchApply,
+  runPatchExport,
+  runPatchInspect,
+  runPatchList,
+  runPatchPublish,
+} from "./patch.js";
 import type { SeedPolicy } from "./download.js";
 import type { EngineKind, EngineOptions } from "./engine/types.js";
 import { parseDuration } from "@nostrface/relay/scrape";
@@ -77,6 +84,7 @@ const USAGE = [
   "  nf scrape <org/name> | --all [--tracker url]... [--no-default-trackers] [--timeout 8s] [--publish --nsec nsec1...]",
   "  nf hf-import <org/name> [--dataset] [--revision rev] [--out dir]",
   "  nf import <openface|pirateface|6529> [org/name ...] [--limit N] [--type model|dataset] [--min-seeders N] [--with-health] [--scrape] [--dry-run] [--relays ws://...] [--nsec nsec1...]",
+  "  nf patch <inspect|list|publish|export|apply> [file|eventId] [--base org/model] [--title T] [--model path] [--out path] [--zlib] [--dry-run] [--relays ws://...] [--nsec nsec1...]",
   "  nf publish <dir> --from-hf <org/name> [--dataset] [meta flags]   (HF prefill + revision pin + flat webseed)",
   "  nf comment <modelId> --content ... [--relay ws://a | --relays a,b]",
   "  nf seed-status <modelId> [--slice s00]... [--seeding | --no-seeding] [--relay ws://a | --relays a,b]",
@@ -822,6 +830,72 @@ export async function main(argv: string[]): Promise<number> {
         upstreamFallback: !hasFlag(args, "no-upstream"),
         engineOptions: engOpts,
       });
+    }
+    case "patch": {
+      const sub = args.positional[0];
+      const relays = relayList(args);
+      const effectiveRelays = relays.length > 0 ? relays : envRelays();
+      if (sub === "inspect") {
+        const target = args.positional[1];
+        if (!target) throw new Error("patch inspect: usage: nf patch inspect <file.safetensors|file.zlib|event-id>");
+        return await runPatchInspect({ target, relays: effectiveRelays });
+      }
+      if (sub === "list") {
+        const limitRaw = flag(args, "limit");
+        return await runPatchList({
+          base: flag(args, "base"),
+          limit: limitRaw ? Number(limitRaw) : undefined,
+          relays: effectiveRelays,
+        });
+      }
+      if (sub === "publish") {
+        const file = args.positional[1];
+        const baseModelId = flag(args, "base") ?? flag(args, "id");
+        if (!file || !baseModelId) {
+          throw new Error("patch publish: usage: nf patch publish <file.safetensors|file.zlib> --base <org/model> [--title T] [--summary S] [--relays ...] [--nsec ...]");
+        }
+        return await runPatchPublish({
+          file,
+          baseModelId,
+          title: flag(args, "title"),
+          baseInfoHashHex: flag(args, "infohash") ?? flag(args, "x"),
+          summary: flag(args, "summary") ?? flag(args, "content"),
+          tags: flagAll(args, "tag"),
+          dryRun: hasFlag(args, "dry-run"),
+          relays: effectiveRelays,
+          nsec: flag(args, "nsec") ?? envNsec(),
+        });
+      }
+      if (sub === "export") {
+        const eventId = args.positional[1];
+        const outPath = flag(args, "out") ?? flag(args, "o");
+        if (!eventId || !outPath) {
+          throw new Error("patch export: usage: nf patch export <event-id> --out <patch.safetensors> [--zlib]");
+        }
+        return await runPatchExport({
+          eventId,
+          outPath,
+          zlib: hasFlag(args, "zlib"),
+          relays: effectiveRelays,
+        });
+      }
+      if (sub === "apply") {
+        const target = args.positional[1];
+        const modelPath = flag(args, "model") ?? flag(args, "dir");
+        if (!target || !modelPath) {
+          throw new Error("patch apply: usage: nf patch apply <file|event-id> --model <model.safetensors|dir> [--out patched.safetensors] [--dry-run]");
+        }
+        return await runPatchApply({
+          target,
+          modelPath,
+          outPath: flag(args, "out") ?? flag(args, "o"),
+          dryRun: hasFlag(args, "dry-run"),
+          relays: effectiveRelays,
+        });
+      }
+      throw new Error(
+        "patch: usage: nf patch <inspect|list|publish|export|apply> ...",
+      );
     }
     default:
       process.stderr.write(USAGE + "\n");
