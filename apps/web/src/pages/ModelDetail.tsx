@@ -735,6 +735,29 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     ? `/badge/${m.type === "dataset" ? "datasets" : "models"}/${encodeURIComponent(orgPart)}/${encodeURIComponent(namePart)}.svg`
     : `/badge/${encodeURIComponent(m.infoHashHex.toLowerCase())}.svg`;
   const badgeFullUrl = `https://nostrface.co${badgePath}`;
+  const isNostrFaceHost =
+    typeof window !== "undefined" &&
+    (window.location.hostname === "nostrface.co" ||
+      window.location.hostname.endsWith(".nostrface.co"));
+  const badgeFallbackSvg = (() => {
+    const rightText =
+      health.seeders > 0
+        ? `archived · ${health.seeders} ${health.seeders === 1 ? "seeder" : "seeders"}`
+        : hashesPublished
+          ? "archived · sha-256"
+          : "archived";
+    const rightColor = health.seeders >= 3 ? "#087a3e" : health.seeders >= 1 ? "#9a5b00" : "#096d90";
+    const lw = 76;
+    const rw = Math.max(84, rightText.length * 6.5 + 16);
+    const tw = lw + rw;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${tw}" height="20" role="img" aria-label="NostrFace: ${rightText}"><linearGradient id="s" x2="0" y2="100%"><stop offset="0" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-opacity=".12"/></linearGradient><clipPath id="r"><rect width="${tw}" height="20" rx="3" fill="#fff"/></clipPath><g clip-path="url(#r)"><rect width="${lw}" height="20" fill="#111915"/><rect x="${lw}" width="${rw}" height="20" fill="${rightColor}"/><rect width="${tw}" height="20" fill="url(#s)"/></g><g fill="#fff" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11"><text x="${lw / 2}" y="14" fill="#39ff88" font-weight="700">NostrFace</text><text x="${lw + rw / 2}" y="14">${rightText}</text></g></svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  })();
+  const badgePreviewSrc = isOnionBrowser()
+    ? badgeFallbackSvg
+    : isNostrFaceHost
+      ? badgePath
+      : badgeFullUrl;
   const badgeMarkdown = `[![Archived on NostrFace](${badgeFullUrl})](${canonicalUrl})`;
   const badgeHtml = `<a href="${canonicalUrl}"><img src="${badgeFullUrl}" alt="Archived on NostrFace" height="20" /></a>`;
 
@@ -966,8 +989,9 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                 type="button"
                 disabled={modelLikes.busy}
                 aria-pressed={modelLikes.liked}
+                data-liked={modelLikes.liked ? "true" : "false"}
                 onClick={() => void modelLikes.toggleLike()}
-                className={`inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-semibold tracking-wide transition-colors disabled:opacity-60 cursor-pointer tabular-nums ${
+                className={`ow-like-btn inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-semibold tracking-wide disabled:opacity-60 cursor-pointer tabular-nums ${
                   modelLikes.liked
                     ? "border-primary bg-primary-tint text-primary"
                     : "border-edge-strong bg-panel-subtle text-ink hover:border-primary hover:text-primary"
@@ -981,7 +1005,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                 }
               >
                 <Heart
-                  className={`w-3.5 h-3.5 ${modelLikes.liked ? "fill-current" : ""}`}
+                  className={`ow-like-heart w-3.5 h-3.5 ${modelLikes.liked ? "fill-current" : ""}`}
                   aria-hidden="true"
                 />
                 <span>
@@ -2571,7 +2595,12 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
             </p>
             <div className="rounded border border-edge bg-panel-subtle p-2.5 flex items-center justify-between gap-2 flex-wrap">
               <img
-                src={badgePath}
+                src={badgePreviewSrc}
+                onError={(e) => {
+                  if (e.currentTarget.src !== badgeFallbackSvg) {
+                    e.currentTarget.src = badgeFallbackSvg;
+                  }
+                }}
                 alt={t("detail.badge.alt", { name: m.modelId })}
                 height={20}
                 loading="lazy"
@@ -2753,7 +2782,12 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                 <span id={badgeTitleId}>{t("detail.badge.heading")}</span>
               </div>
               <img
-                src={badgePath}
+                src={badgePreviewSrc}
+                onError={(e) => {
+                  if (e.currentTarget.src !== badgeFallbackSvg) {
+                    e.currentTarget.src = badgeFallbackSvg;
+                  }
+                }}
                 alt={t("detail.badge.alt", { name: m.modelId })}
                 height={20}
                 loading="lazy"
