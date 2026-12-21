@@ -607,19 +607,46 @@ dialog.ow-modal::backdrop {
   }
 }
 
-/* Graceful empty-to-full heart fill on hover & like */
+/* Graceful empty-to-full heart fill on hover & tactile pulse on click */
 @keyframes ow-heart-pop {
   0% { transform: scale(1); }
-  45% { transform: scale(1.22); }
+  40% { transform: scale(1.32); }
+  75% { transform: scale(0.92); }
   100% { transform: scale(1); }
 }
 
+@keyframes ow-like-ring {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.16, 1.38);
+  }
+}
+
 .ow-like-btn {
+  position: relative;
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 180ms ease,
     background-color 180ms ease,
     color 180ms ease,
     box-shadow 220ms ease;
+}
+
+.ow-like-btn::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 1.5px solid var(--ow-primary);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ow-like-btn[data-liked="true"]::after {
+  animation: ow-like-ring 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .ow-like-btn:hover:not(:disabled) {
@@ -628,7 +655,7 @@ dialog.ow-modal::backdrop {
 }
 
 .ow-like-btn:active:not(:disabled) {
-  transform: translateY(0) scale(0.97);
+  transform: translateY(0) scale(0.96);
 }
 
 .ow-like-heart-wrap {
@@ -658,7 +685,7 @@ dialog.ow-modal::backdrop {
 }
 
 .ow-like-btn[data-liked="true"] .ow-like-heart-wrap {
-  animation: ow-heart-pop 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: ow-heart-pop 400ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ow-like-btn[data-liked="true"] .ow-like-heart-fill {
@@ -668,12 +695,14 @@ dialog.ow-modal::backdrop {
 
 @media (prefers-reduced-motion: reduce) {
   .ow-like-btn,
+  .ow-like-btn::after,
   .ow-like-btn:hover:not(:disabled),
   .ow-like-btn:active:not(:disabled),
   .ow-like-heart-wrap,
   .ow-like-heart-fill,
   .ow-like-btn:hover:not(:disabled) .ow-like-heart-wrap,
-  .ow-like-btn[data-liked="true"] .ow-like-heart-wrap {
+  .ow-like-btn[data-liked="true"] .ow-like-heart-wrap,
+  .ow-like-btn[data-liked="true"]::after {
     animation: none;
     transition: none;
     transform: none;

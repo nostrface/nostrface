@@ -1622,13 +1622,14 @@ export interface UseModelLikesResult {
   liked: boolean;
   followedLikers: number;
   busy: boolean;
+  error: string | null;
   toggleLike: () => Promise<void>;
 }
 
 /**
  * Live NIP-25 (`kind: 7`) likes for a single archive (`#x` infohash), merged with
  * cached relay counts & upstream Hugging Face likes (`hfLikes`), WoT-filtered
- * against muted pubkeys, with optimistic like/unlike toggling.
+ * against muted pubkeys, with instant 0ms optimistic like/unlike toggling.
  */
 export function useModelLikes(
   model: ParsedModelEvent | null | undefined,
@@ -1647,12 +1648,16 @@ export function useModelLikes(
   void cacheVer;
   const initialNative = model ? archiveLikes(model) : 0;
   const initialHf = model ? archiveHfLikes(model) : 0;
+  const initialHfRef = useRef(initialHf);
+  initialHfRef.current = initialHf;
 
   const [likersByPubkey, setLikersByPubkey] = useState<Map<string, string>>(() => new Map());
   const [loadedFromRelay, setLoadedFromRelay] = useState(false);
   const [myReactionId, setMyReactionId] = useState<string | null>(null);
   const [myPubkey, setMyPubkey] = useState<string | null>(null);
+  const [optimisticLiked, setOptimisticLiked] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   // Resolve current viewer pubkey without triggering an unsolicited NIP-07 prompt
   const knownViewerPubkey = useMemo(() => {
@@ -1665,11 +1670,16 @@ export function useModelLikes(
       return null;
     }
   }, [myPubkey, sg.stats.viewerPubkey]);
+  const viewerPkRef = useRef<string | null>(knownViewerPubkey);
+  viewerPkRef.current = knownViewerPubkey;
 
+  // Only reset & query relays when the archive infoHash itself changes (never on signer/hf updates)
   useEffect(() => {
     setLikersByPubkey(new Map());
     setLoadedFromRelay(false);
     setMyReactionId(null);
+    setOptimisticLiked(null);
+    setError(null);
     if (!infoHash) return;
 
     let cancelled = false;
@@ -1708,11 +1718,20 @@ export function useModelLikes(
       for (const [pk, entry] of byPk) {
         if (!entry.isDislike) active.set(pk, entry.id);
       }
-      setLikersByPubkey(active);
+      setLikersByPubkey((prev) => {
+        // Preserve any reaction the viewer just published while this query was in flight
+        const merged = new Map(active);
+        const vpk = viewerPkRef.current;
+        if (vpk && prev.has(vpk) && !merged.has(vpk)) {
+          merged.set(vpk, prev.get(vpk)!);
+        }
+        rememberArchiveLikes(infoHash, merged.size, initialHfRef.current);
+        return merged;
+      });
       setLoadedFromRelay(true);
-      rememberArchiveLikes(infoHash, active.size, initialHf);
-      if (knownViewerPubkey && active.has(knownViewerPubkey)) {
-        setMyReactionId(active.get(knownViewerPubkey) ?? null);
+      const vpk = viewerPkRef.current;
+      if (vpk && active.has(vpk)) {
+        setMyReactionId((cur) => cur ?? active.get(vpk) ?? null);
       }
     })();
 
@@ -1720,7 +1739,7 @@ export function useModelLikes(
       cancelled = true;
       pool.close();
     };
-  }, [infoHash, initialHf, knownViewerPubkey]);
+  }, [infoHash]);
 
   const { visibleCount, followedLikers, viewerLiked } = useMemo(() => {
     let count = 0;
@@ -1731,52 +1750,79 @@ export function useModelLikes(
       count += 1;
       if (rel.isFollowed) followed += 1;
     }
-    const likedNow =
+    const relayLiked =
       Boolean(myReactionId) ||
       Boolean(knownViewerPubkey && likersByPubkey.has(knownViewerPubkey));
+    const likedNow = optimisticLiked !== null ? optimisticLiked : relayLiked;
+    let baseCount = loadedFromRelay ? count : Math.max(initialNative, count);
+    if (optimisticLiked === true && !relayLiked) baseCount += 1;
+    if (optimisticLiked === false && relayLiked) baseCount = Math.max(0, baseCount - 1);
     return {
-      visibleCount: loadedFromRelay ? count : Math.max(initialNative, count),
+      visibleCount: baseCount,
       followedLikers: followed,
       viewerLiked: likedNow,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [likersByPubkey, loadedFromRelay, initialNative, myReactionId, knownViewerPubkey, sg.version]);
+  }, [likersByPubkey, loadedFromRelay, initialNative, myReactionId, knownViewerPubkey, optimisticLiked, sg.version]);
 
   const toggleLike = async () => {
     if (!model || !infoHash || busy) return;
     setBusy(true);
-    try {
-      const existingId =
-        myReactionId ?? (knownViewerPubkey ? likersByPubkey.get(knownViewerPubkey) ?? null : null);
-      if (viewerLiked && existingId) {
-        // Optimistic unlike
+    setError(null);
+    const existingId =
+      myReactionId ?? (knownViewerPubkey ? likersByPubkey.get(knownViewerPubkey) ?? null : null);
+    const wasLiked = viewerLiked;
+
+    if (wasLiked) {
+      // Instant 0ms optimistic unlike
+      setOptimisticLiked(false);
+      try {
+        if (existingId && existingId !== "pending") {
+          await unlikeModel(existingId);
+        }
         setMyReactionId(null);
         setLikersByPubkey((prev) => {
           const next = new Map(prev);
           if (knownViewerPubkey) next.delete(knownViewerPubkey);
-          for (const [pk, id] of next) if (id === existingId) next.delete(pk);
-          rememberArchiveLikes(infoHash, next.size, initialHf);
+          if (existingId) {
+            for (const [pk, id] of next) if (id === existingId) next.delete(pk);
+          }
+          rememberArchiveLikes(infoHash, next.size, initialHfRef.current);
           return next;
         });
-        await unlikeModel(existingId);
-      } else {
-        const signed = await likeModel({
-          targetEventId: model.event.id,
-          infoHashHex: infoHash,
-          publisherPubkey: model.event.pubkey,
-          modelId: model.modelId,
-        });
-        const pk = signed.pubkey.toLowerCase();
-        setMyPubkey(pk);
-        setMyReactionId(signed.id);
-        setLoadedFromRelay(true);
-        setLikersByPubkey((prev) => {
-          const next = new Map(prev);
-          next.set(pk, signed.id);
-          rememberArchiveLikes(infoHash, next.size, initialHf);
-          return next;
-        });
+        setOptimisticLiked(null);
+      } catch (err) {
+        setOptimisticLiked(null);
+        setError(err instanceof Error ? err.message : "Failed to unlike");
+      } finally {
+        setBusy(false);
       }
+      return;
+    }
+
+    // Instant 0ms optimistic like — UI flips immediately before relay round-trip
+    setOptimisticLiked(true);
+    try {
+      const signed = await likeModel({
+        targetEventId: model.event.id,
+        infoHashHex: infoHash,
+        publisherPubkey: model.event.pubkey,
+        modelId: model.modelId,
+      });
+      const pk = signed.pubkey.toLowerCase();
+      setMyPubkey(pk);
+      setMyReactionId(signed.id);
+      setLoadedFromRelay(true);
+      setLikersByPubkey((prev) => {
+        const next = new Map(prev);
+        next.set(pk, signed.id);
+        rememberArchiveLikes(infoHash, next.size, initialHfRef.current);
+        return next;
+      });
+      setOptimisticLiked(null);
+    } catch (err) {
+      setOptimisticLiked(null);
+      setError(err instanceof Error ? err.message : "Failed to publish like");
     } finally {
       setBusy(false);
     }
@@ -1788,6 +1834,7 @@ export function useModelLikes(
     liked: viewerLiked,
     followedLikers,
     busy,
+    error,
     toggleLike,
   };
 }

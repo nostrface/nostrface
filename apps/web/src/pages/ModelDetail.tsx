@@ -991,17 +991,19 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                 aria-pressed={modelLikes.liked}
                 data-liked={modelLikes.liked ? "true" : "false"}
                 onClick={() => void modelLikes.toggleLike()}
-                className={`ow-like-btn inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-semibold tracking-wide disabled:opacity-60 cursor-pointer tabular-nums ${
+                className={`ow-like-btn inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-semibold tracking-wide cursor-pointer tabular-nums ${
                   modelLikes.liked
-                    ? "border-primary bg-primary-tint text-primary"
+                    ? "border-primary bg-primary-tint text-primary shadow-xs"
                     : "border-edge-strong bg-panel-subtle text-ink hover:border-primary hover:text-primary"
                 }`}
                 title={
-                  modelLikes.followedLikers > 0
-                    ? `${modelLikes.liked ? t("detail.like.unlikeTitle") : t("detail.like.title")} · ${t("detail.like.followedHint", { count: modelLikes.followedLikers })}`
-                    : modelLikes.liked
-                      ? t("detail.like.unlikeTitle")
-                      : t("detail.like.title")
+                  modelLikes.error
+                    ? modelLikes.error
+                    : modelLikes.followedLikers > 0
+                      ? `${modelLikes.liked ? t("detail.like.unlikeTitle") : t("detail.like.title")} · ${t("detail.like.followedHint", { count: modelLikes.followedLikers })}`
+                      : modelLikes.liked
+                        ? t("detail.like.unlikeTitle")
+                        : t("detail.like.title")
                 }
               >
                 <span className="ow-like-heart-wrap w-3.5 h-3.5" aria-hidden="true">
@@ -1009,10 +1011,12 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                   <Heart className="ow-like-heart-fill w-3.5 h-3.5 fill-current" />
                 </span>
                 <span>
-                  {modelLikes.nativeCount > 0
-                    ? formatCompactCount(modelLikes.nativeCount)
-                    : modelLikes.liked
-                      ? t("detail.like.liked")
+                  {modelLikes.liked
+                    ? modelLikes.nativeCount > 0
+                      ? `${t("detail.like.liked")} · ${formatCompactCount(modelLikes.nativeCount)}`
+                      : t("detail.like.liked")
+                    : modelLikes.nativeCount > 0
+                      ? formatCompactCount(modelLikes.nativeCount)
                       : t("detail.like.button")}
                 </span>
               </button>
