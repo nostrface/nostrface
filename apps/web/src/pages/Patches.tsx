@@ -36,6 +36,7 @@ import {
   renderBinaryQrToCanvas,
 } from "../lib/patches";
 import { loadRelays } from "../lib/store";
+import { useModelFeed } from "../lib/feed";
 import { shouldHideAuthor, useSocialGraph } from "../lib/socialGraph";
 import { humanSize, truncHex } from "../lib/format";
 import PatchCard from "../components/PatchCard";
@@ -54,6 +55,7 @@ interface InspectedDraft {
 export default function Patches() {
   const [searchParams] = useSearchParams();
   useSocialGraph();
+  const { models: catalogModels } = useModelFeed();
 
   const [patches, setPatches] = useState<ParsedWeightPatchEvent[]>([]);
   const [loading, setLoading] = useState(true);
@@ -68,6 +70,9 @@ export default function Patches() {
 
   const [baseModelId, setBaseModelId] = useState(searchParams.get("base") ?? "");
   const [baseInfoHash, setBaseInfoHash] = useState(searchParams.get("x") ?? "");
+  const [baseDropdownOpen, setBaseDropdownOpen] = useState(false);
+  const [baseHighlightIdx, setBaseHighlightIdx] = useState(0);
+  const baseComboRef = useRef<HTMLDivElement | null>(null);
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
   const [publishing, setPublishing] = useState(false);
@@ -76,6 +81,62 @@ export default function Patches() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewQrCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const onOutside = (e: MouseEvent) => {
+      if (baseComboRef.current && !baseComboRef.current.contains(e.target as Node)) {
+        setBaseDropdownOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    return () => document.removeEventListener("mousedown", onOutside);
+  }, []);
+
+  // Deduplicated model list for instant org/repo autocomplete
+  const uniqueCatalogModels = useMemo(() => {
+    const byId = new Map<
+      string,
+      { modelId: string; title: string; infoHashHex: string; params?: string; totalSize: number }
+    >();
+    for (const m of catalogModels) {
+      if (m.type !== "model" || !m.modelId) continue;
+      const key = m.modelId.toLowerCase();
+      if (!byId.has(key)) {
+        byId.set(key, {
+          modelId: m.modelId,
+          title: m.title,
+          infoHashHex: m.infoHashHex,
+          params: m.params,
+          totalSize: m.totalSize,
+        });
+      }
+    }
+    return [...byId.values()];
+  }, [catalogModels]);
+
+  const baseSuggestions = useMemo(() => {
+    const raw = baseModelId.trim().toLowerCase();
+    const tokens = raw.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return uniqueCatalogModels.slice(0, 8);
+    const scored: { item: (typeof uniqueCatalogModels)[number]; score: number }[] = [];
+    for (const item of uniqueCatalogModels) {
+      const hay = `${item.modelId} ${item.title} ${item.params ?? ""}`.toLowerCase();
+      if (!tokens.every((tok) => hay.includes(tok))) continue;
+      const idLow = item.modelId.toLowerCase();
+      const score =
+        idLow === raw ? 100 : idLow.startsWith(raw) ? 80 : idLow.includes(raw) ? 60 : 40;
+      scored.push({ item, score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.item.modelId.length - b.item.modelId.length);
+    return scored.slice(0, 8).map((s) => s.item);
+  }, [baseModelId, uniqueCatalogModels]);
+
+  function selectBaseSuggestion(item: (typeof uniqueCatalogModels)[number]) {
+    setBaseModelId(item.modelId);
+    setBaseInfoHash(item.infoHashHex);
+    setBaseDropdownOpen(false);
+    setBaseHighlightIdx(0);
+  }
 
   useEffect(() => {
     let active = true;
@@ -344,17 +405,76 @@ export default function Patches() {
               {/* Publish to Nostr form */}
               <form onSubmit={handlePublish} className="space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="block space-y-1 font-mono text-[11px]">
-                    <span className="text-ink-dim uppercase">Base Model (org/repo) *</span>
+                  <div ref={baseComboRef} className="relative space-y-1 font-mono text-[11px]">
+                    <label htmlFor="patch-base-model" className="block text-ink-dim uppercase">
+                      Base Model (org/repo) *
+                    </label>
                     <input
+                      id="patch-base-model"
                       type="text"
                       required
+                      autoComplete="off"
+                      role="combobox"
+                      aria-expanded={baseDropdownOpen && baseSuggestions.length > 0}
+                      aria-controls="patch-base-listbox"
                       value={baseModelId}
-                      onChange={(e) => setBaseModelId(e.target.value)}
-                      placeholder="moonshotai/Kimi-K3 or Qwen/Qwen3.8-27B"
+                      onFocus={() => setBaseDropdownOpen(true)}
+                      onChange={(e) => {
+                        setBaseModelId(e.target.value);
+                        setBaseDropdownOpen(true);
+                        setBaseHighlightIdx(0);
+                      }}
+                      onKeyDown={(e) => {
+                        if (!baseDropdownOpen || baseSuggestions.length === 0) return;
+                        if (e.key === "ArrowDown") {
+                          e.preventDefault();
+                          setBaseHighlightIdx((i) => (i + 1) % baseSuggestions.length);
+                        } else if (e.key === "ArrowUp") {
+                          e.preventDefault();
+                          setBaseHighlightIdx((i) => (i - 1 + baseSuggestions.length) % baseSuggestions.length);
+                        } else if (e.key === "Enter" && baseSuggestions[baseHighlightIdx]) {
+                          e.preventDefault();
+                          selectBaseSuggestion(baseSuggestions[baseHighlightIdx]);
+                        } else if (e.key === "Escape") {
+                          setBaseDropdownOpen(false);
+                        }
+                      }}
+                      placeholder="Search catalog (e.g. NemoChonk, Qwen3.8, Kimi)…"
                       className="w-full rounded border border-edge-strong bg-panel-subtle px-2.5 py-1.5 text-xs text-ink focus:border-primary focus:outline-none"
                     />
-                  </label>
+                    {baseDropdownOpen && baseSuggestions.length > 0 && (
+                      <ul
+                        id="patch-base-listbox"
+                        role="listbox"
+                        className="absolute left-0 right-0 top-full z-40 mt-1 max-h-60 overflow-y-auto rounded border border-edge-strong bg-panel shadow-xl divide-y divide-edge/50"
+                      >
+                        {baseSuggestions.map((item, idx) => (
+                          <li key={item.modelId} role="option" aria-selected={idx === baseHighlightIdx}>
+                            <button
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                selectBaseSuggestion(item);
+                              }}
+                              onMouseEnter={() => setBaseHighlightIdx(idx)}
+                              className={`w-full px-2.5 py-1.5 text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                                idx === baseHighlightIdx
+                                  ? "bg-primary-tint text-primary"
+                                  : "text-ink hover:bg-panel-subtle"
+                              }`}
+                            >
+                              <span className="truncate font-semibold">{item.modelId}</span>
+                              <span className="shrink-0 text-[10px] text-ink-faint tabular-nums">
+                                {[item.params, item.totalSize > 0 ? humanSize(item.totalSize) : null]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
                   <label className="block space-y-1 font-mono text-[11px]">
                     <span className="text-ink-dim uppercase">Patch Title *</span>
                     <input
