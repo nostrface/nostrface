@@ -107,8 +107,9 @@ backup="$release/previous"
 mkdir -m 700 "$backup"
 for file in "${files[@]}"; do
   test -f "$release/$file"
-  test -f "$live/$file"
-  cp -a "$live/$file" "$backup/${file##*/}"
+  if [[ -f "$live/$file" ]]; then
+    cp -a "$live/$file" "$backup/${file##*/}"
+  fi
 done
 
 # Scope NIP-11 metadata edits to the single relay vhost, never all of nginx.
@@ -118,7 +119,7 @@ if [[ "$role" == relay ]]; then
   [[ "$config" == /etc/nginx/* ]]
   grep -q '"supported_nips"' "$config"
   cp -p "$config" "$backup/nginx.conf"
-  before=$(curl -fsS --max-time 15 http://127.0.0.1:7777/stats.json |
+  before=$(curl -fsS --max-time 25 http://127.0.0.1:7777/stats.json |
     node -pe 'JSON.parse(require("fs").readFileSync(0)).archives.length')
   (( before > 0 ))
 else
@@ -137,8 +138,12 @@ rollback() {
   set +e
   echo "Activation failed. Restoring previous $role entry points." >&2
   for file in "${files[@]}"; do
-    cp -a "$backup/${file##*/}" "$live/$file.restore.$$" &&
-      mv -Tf "$live/$file.restore.$$" "$live/$file"
+    if [[ -f "$backup/${file##*/}" ]]; then
+      cp -a "$backup/${file##*/}" "$live/$file.restore.$$" &&
+        mv -Tf "$live/$file.restore.$$" "$live/$file"
+    else
+      rm -f "$live/$file"
+    fi
   done
   if [[ "$config" != "" ]]; then
     cp -p "$backup/nginx.conf" "$config" && nginx -t && systemctl reload nginx
