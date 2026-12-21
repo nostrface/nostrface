@@ -64,6 +64,7 @@ interface ArchiveSummary {
   leechers: number;
   likes?: number;
   hfLikes?: number;
+  trendingScore?: number;
   completed?: number | null;
   scrapedAt?: number | null;
   healthPubkey?: string | null;
@@ -454,6 +455,7 @@ interface CompactCatalogIndex {
     number,
     number?,
     number?,
+    number?,
   ][];
 }
 
@@ -496,6 +498,7 @@ function rehydrateCompactCatalog(c: CompactCatalogIndex): RelayStats {
       leechers: r[20],
       likes: typeof r[25] === "number" ? r[25] : 0,
       hfLikes: typeof r[26] === "number" ? r[26] : 0,
+      trendingScore: typeof r[27] === "number" ? r[27] : 0,
       completed: r[21],
       scrapedAt: r[22],
       healthPubkey: r[23] >= 0 ? pubkeys[r[23]] ?? null : null,
@@ -1399,6 +1402,7 @@ function buildSitemapXml(stats: RelayStats | null): string {
     "/",
     "/models",
     "/datasets",
+    "/trending",
     "/families",
     ...Object.keys(FAMILY_SSR_META).map((slug) => `/families/${slug}`),
     "/discover",
@@ -2492,6 +2496,7 @@ export default {
       "/",
       "/models",
       "/datasets",
+      "/trending",
       "/families",
       "/discover",
       "/discover/3d",
@@ -2579,6 +2584,14 @@ export default {
         : "Interactive 3D botanical lineage forest of uncensorable open-weight AI models on NostrFace.";
       pageOgImage = "https://nostrface.co/og/page/discover-3d.png";
       pageOgAlt = "3D Model Lineage Forest on NostrFace — interactive WebGL botanical trees";
+      fallbackHtml = renderDiscoverSsr(stats, ssrOpts, query);
+    } else if (cleanPath === "/trending") {
+      pageTitle = "Trending Open-Weight AI Models & Datasets — NostrFace";
+      pageDesc = stats
+        ? `Live leaderboard of trending open-weight AI models, most-liked archives, and hottest P2P BitTorrent swarms across ${stats.totalArchives} SHA-256 verified archives on NostrFace.`
+        : "Trending open-weight AI models, most-liked archives, and hottest P2P BitTorrent swarms on NostrFace.";
+      pageOgImage = "https://nostrface.co/og/page/models.png";
+      pageOgAlt = "Trending Open-Weight AI Models & Datasets on NostrFace";
       fallbackHtml = renderDiscoverSsr(stats, ssrOpts, query);
     } else if (cleanPath === "/families") {
       pageTitle = "Model Families & Independent Labs Atlas — NostrFace";

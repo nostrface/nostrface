@@ -24,6 +24,12 @@ import { useModelFeed, useSwarmHealth } from "../lib/feed";
 import { healthBucket, resolveHealth } from "../lib/health";
 import { paginate, sortRows, type Row, type SortKey } from "../lib/facets";
 import {
+  HARDWARE_TIERS,
+  fitsHardwareTier,
+  isHardwareTierId,
+  type HardwareTierId,
+} from "../lib/hardware";
+import {
   getSocialRelation,
   shouldHideAuthor,
   useSocialGraph,
@@ -45,6 +51,7 @@ import {
 import CatalogStatsStrip, { computeCatalogKpi } from "../components/CatalogStatsStrip";
 import ModelCard from "../components/ModelCard";
 import ArchiveTable from "../components/ArchiveTable";
+import HardwareFitBar from "../components/HardwareFitBar";
 import PublisherBadge from "../components/PublisherBadge";
 import Pager from "../components/Pager";
 
@@ -102,6 +109,17 @@ export default function Discover({
   const pageParam = Math.max(1, Number(params.get("page")) || 1);
   const sortParam = (params.get("sort") as SortKey) || "newest";
   const sort: SortKey = DISCOVER_SORTS.some((s) => s.value === sortParam) ? sortParam : "newest";
+  const hwRaw = params.get("hw")?.trim().toLowerCase() ?? null;
+  const hw: HardwareTierId | null =
+    type === "model" && isHardwareTierId(hwRaw) ? hwRaw : null;
+
+  const setHw = (nextHw: HardwareTierId | null) => {
+    const next = new URLSearchParams(params);
+    if (nextHw) next.set("hw", nextHw);
+    else next.delete("hw");
+    next.delete("page");
+    setParams(next, { replace: true });
+  };
 
   const [queryText, setQueryText] = useState("");
   const [scope, setScope] = useState<WotScope>("all");
@@ -199,13 +217,34 @@ export default function Discover({
     return c;
   }, [rows]);
 
+  const hwCounts = useMemo(() => {
+    const counts: Record<HardwareTierId, number> = {
+      "16g": 0,
+      "32g": 0,
+      "96g": 0,
+      "128g": 0,
+      "256g": 0,
+      datacenter: 0,
+    };
+    for (const r of rows) {
+      if (r.m.type !== "model") continue;
+      for (const tier of HARDWARE_TIERS) {
+        if (fitsHardwareTier(r.m, tier.id)) counts[tier.id] += 1;
+      }
+    }
+    return counts;
+  }, [rows]);
+
   const sortedOfType = useMemo(() => {
-    const filtered = rows.filter((r) => r.m.type === type);
+    const filtered = rows.filter(
+      (r) => r.m.type === type && (!hw || fitsHardwareTier(r.m, hw)),
+    );
     return sortRows(filtered, {
       q: "",
       type,
       wot: "all",
       ipfs: false,
+      hw,
       format: [],
       size: [],
       license: [],
@@ -218,7 +257,7 @@ export default function Discover({
       per: 25,
       page: 1,
     });
-  }, [rows, type, sort]);
+  }, [rows, type, hw, sort]);
 
   const PER = 25;
   const { slice, pages, page } = paginate(sortedOfType, PER, pageParam);
@@ -535,6 +574,10 @@ export default function Discover({
           </label>
         </div>
       </div>
+
+      {type === "model" && (
+        <HardwareFitBar value={hw} counts={hwCounts} onChange={setHw} />
+      )}
 
       {/* Notices & states */}
       {scope === "follows" && sg.trustedAuthorities.size === 0 && (

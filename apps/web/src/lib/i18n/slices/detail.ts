@@ -20,6 +20,7 @@ const rows: readonly (readonly [string, string, string, string, string])[] = [
   ["detail.like.unlikeTitle", "Remove your like (NIP-09 kind 5)", "Retirer votre j'aime (NIP-09 kind 5)", "Like entfernen (NIP-09 Kind 5)", "取消点赞（NIP-09 kind 5）"],
   ["detail.like.followedHint", "Liked by {count} you follow", "Aimé par {count} personnes suivies", "Geliked von {count}, denen du folgst", "你关注的 {count} 人已赞"],
   ["detail.like.hfTitle", "{count} likes on Hugging Face", "{count} j'aime sur Hugging Face", "{count} Likes auf Hugging Face", "Hugging Face 上有 {count} 个赞"],
+  ["detail.chip.fits", "Fits {rig}", "Compatible {rig}", "Passt: {rig}", "适配 {rig}"],
   ["detail.badge.button", "README Badge", "Badge README", "README-Badge", "README 徽章"],
   ["detail.badge.title", "Embed live NostrFace SVG badge in your README", "Intégrer le badge SVG NostrFace en direct dans votre README", "Live-NostrFace-SVG-Badge in die README einbetten", "在 README 中嵌入实时 NostrFace SVG 徽章"],
   ["detail.share.heading", "Share Permanent Archive Links", "Partager les liens d’archive permanents", "Dauerhafte Archiv-Links teilen", "分享永久归档链接"],

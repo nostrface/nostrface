@@ -9,6 +9,12 @@
 import type { ModelType, ParsedModelEvent } from "@nostrface/core";
 import { archiveTotalLikes } from "./feed";
 import { canonicalOrgOf, canonicalOrgSlug, classifyFamily } from "./families";
+import {
+  HARDWARE_TIERS,
+  fitsHardwareTier,
+  isHardwareTierId,
+  type HardwareTierId,
+} from "./hardware";
 import { healthBucket, type HealthBucket, type ModelHealth } from "./health";
 import type { SocialRelation } from "./socialGraph";
 
@@ -80,6 +86,7 @@ export interface FacetState {
   type: FacetType;
   wot: WotFacet;
   ipfs: boolean;
+  hw?: HardwareTierId | null;
   format: string[];
   size: string[];
   license: string[];
@@ -106,6 +113,7 @@ export function readFacetState(params: URLSearchParams): FacetState {
   const typeRaw = params.get("type");
   const wotRaw = params.get("wot") as WotFacet | null;
   const ipfsRaw = params.get("ipfs");
+  const hwRaw = params.get("hw")?.trim().toLowerCase() ?? null;
   const sortRaw = params.get("sort") as SortKey | null;
   const perRaw = Number(params.get("per"));
   const pageRaw = Number(params.get("page"));
@@ -114,6 +122,7 @@ export function readFacetState(params: URLSearchParams): FacetState {
     type: typeRaw === "model" || typeRaw === "dataset" ? typeRaw : "all",
     wot: wotRaw && WOT_FACETS.some((w) => w.value === wotRaw) ? wotRaw : "all",
     ipfs: ipfsRaw === "1" || ipfsRaw === "true",
+    hw: isHardwareTierId(hwRaw) ? hwRaw : null,
     format: list(params, "format"),
     size: list(params, "size"),
     license: list(params, "license"),
@@ -135,6 +144,7 @@ export function writeFacetState(s: FacetState): URLSearchParams {
   if (s.type !== "all") p.set("type", s.type);
   if (s.wot !== "all") p.set("wot", s.wot);
   if (s.ipfs) p.set("ipfs", "1");
+  if (s.hw) p.set("hw", s.hw);
   for (const k of LIST_KEYS) if (s[k].length > 0) p.set(k, s[k].join(","));
   if (s.sort !== "relevance") p.set("sort", s.sort);
   if (s.per !== 25) p.set("per", String(s.per));
@@ -227,13 +237,14 @@ function matchesFacets(r: Row, s: FacetState, skip?: ListFacetKey): boolean {
   return true;
 }
 
-/** Rows of the selected type + WoT + IPFS mirror scope that match the text query (pre-facet). */
-export function baseRows(rows: Row[], s: FacetState, skipIpfs = false): Row[] {
+/** Rows of the selected type + WoT + IPFS + Hardware Fit scope that match the text query (pre-facet). */
+export function baseRows(rows: Row[], s: FacetState, skipIpfs = false, skipHw = false): Row[] {
   return rows.filter(
     (r) =>
       (s.type === "all" || r.m.type === s.type) &&
       matchesWot(r, s.wot) &&
       (skipIpfs || !s.ipfs || r.m.ipfsCids.length > 0) &&
+      (skipHw || !s.hw || fitsHardwareTier(r.m, s.hw)) &&
       textScore(r.m, s.q) > 0,
   );
 }
@@ -341,6 +352,26 @@ export function ipfsCount(rows: Row[], s: FacetState): number {
     if (r.m.ipfsCids.length > 0) n += 1;
   }
   return n;
+}
+
+/** Count of models fitting each hardware rig tier under all other active facets. */
+export function hardwareCounts(rows: Row[], s: FacetState): Record<HardwareTierId, number> {
+  const counts: Record<HardwareTierId, number> = {
+    "16g": 0,
+    "32g": 0,
+    "96g": 0,
+    "128g": 0,
+    "256g": 0,
+    datacenter: 0,
+  };
+  for (const r of baseRows(rows, s, false, true)) {
+    if (!matchesFacets(r, s)) continue;
+    if (r.m.type !== "model") continue;
+    for (const tier of HARDWARE_TIERS) {
+      if (fitsHardwareTier(r.m, tier.id)) counts[tier.id] += 1;
+    }
+  }
+  return counts;
 }
 
 export function paginate<T>(items: T[], per: number, page: number): { slice: T[]; pages: number; page: number } {

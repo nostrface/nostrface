@@ -24,6 +24,7 @@ import {
   applyFacets,
   baseRows,
   facetCounts,
+  hardwareCounts,
   ipfsCount,
   paginate,
   readFacetState,
@@ -47,6 +48,7 @@ import {
 import { LoadingLine, Panel, Segmented, StatusDot } from "../components/ui";
 import ModelCard from "../components/ModelCard";
 import ArchiveTable from "../components/ArchiveTable";
+import HardwareFitBar from "../components/HardwareFitBar";
 import Pager from "../components/Pager";
 import { tCount, usePageTitle, useT } from "../lib/i18n";
 
@@ -118,6 +120,7 @@ export default function Search() {
 
   const wotFacetCounts = useMemo(() => wotCounts(rows, s), [rows, params]); // eslint-disable-line react-hooks/exhaustive-deps
   const ipfsMirrorCount = useMemo(() => ipfsCount(rows, s), [rows, params]); // eslint-disable-line react-hooks/exhaustive-deps
+  const hwTierCounts = useMemo(() => hardwareCounts(rows, s), [rows, params]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const results = useMemo(() => applyFacets(rows, s), [rows, params]); // eslint-disable-line react-hooks/exhaustive-deps
   const { slice, pages, page } = paginate(results, s.per, s.page);
@@ -609,6 +612,14 @@ export default function Search() {
               />
             </div>
           </div>
+
+          {s.type !== "dataset" && (
+            <HardwareFitBar
+              value={s.hw ?? null}
+              counts={hwTierCounts}
+              onChange={(next) => update({ hw: next })}
+            />
+          )}
 
           {error && (
             <Panel className="p-4 border-danger/50 bg-danger-tint font-mono text-xs text-danger break-all">

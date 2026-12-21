@@ -51,6 +51,7 @@ describe("compact catalog-index v2 rehydration", () => {
         1769990000,
         7,
         4210,
+        142.5,
       ],
       [
         "HuggingFaceFW/fineweb-edu",
@@ -166,6 +167,7 @@ describe("compact catalog-index v2 rehydration", () => {
       leechers: 2,
       likes: 7,
       hfLikes: 4210,
+      trendingScore: 142.5,
       completed: 99,
       scrapedAt: 1769999900,
       healthPubkey: sample.pubkeys[1],

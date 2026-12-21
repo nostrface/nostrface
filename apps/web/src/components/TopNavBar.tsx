@@ -10,6 +10,7 @@ import {
   Archive as ArchiveIcon,
   BookOpen,
   ChevronDown,
+  Flame,
   GitBranch,
   Layers,
   Menu,
@@ -67,6 +68,13 @@ const NAV_DROPDOWNS: NavDropdownGroup[] = [
     id: "explore",
     labelKey: "shell.nav.explore",
     items: [
+      {
+        to: "/trending",
+        labelKey: "shell.nav.trending",
+        descKey: "shell.nav.desc.trending",
+        icon: <Flame className="w-3.5 h-3.5 text-warn shrink-0" aria-hidden="true" />,
+        match: (p) => p === "/trending",
+      },
       {
         to: "/families",
         labelKey: "shell.nav.families",

@@ -124,8 +124,17 @@ function loadExisting() {
             typeof v.downloads === "number" && Number.isFinite(v.downloads)
               ? Math.max(0, Math.floor(v.downloads))
               : undefined;
+          const trendingScore =
+            typeof v.trendingScore === "number" && Number.isFinite(v.trendingScore) && v.trendingScore > 0
+              ? Math.round(v.trendingScore * 10) / 10
+              : undefined;
           const checkedAt = typeof v.checkedAt === "number" ? v.checkedAt : 0;
-          existing.set(key, { likes, ...(downloads !== undefined ? { downloads } : {}), checkedAt });
+          existing.set(key, {
+            likes,
+            ...(downloads !== undefined ? { downloads } : {}),
+            ...(trendingScore !== undefined ? { trendingScore } : {}),
+            checkedAt,
+          });
         }
       }
     }
@@ -141,6 +150,7 @@ function saveAtomic(metricsMap) {
     metrics[k] = {
       likes: v.likes,
       ...(v.downloads !== undefined ? { downloads: v.downloads } : {}),
+      ...(v.trendingScore !== undefined && v.trendingScore > 0 ? { trendingScore: v.trendingScore } : {}),
       ...(v.checkedAt ? { checkedAt: v.checkedAt } : {}),
     };
   }
@@ -165,22 +175,34 @@ async function seedFromBulkLists(targets, metricsMap, nowSec) {
   }
 
   const bulkUrls = [
-    ["model", "https://huggingface.co/api/models?sort=likes&direction=-1&limit=1000"],
-    ["model", "https://huggingface.co/api/models?sort=downloads&direction=-1&limit=1000"],
-    ["model", "https://huggingface.co/api/models?sort=trendingScore&direction=-1&limit=500"],
-    ["dataset", "https://huggingface.co/api/datasets?sort=likes&direction=-1&limit=1000"],
-    ["dataset", "https://huggingface.co/api/datasets?sort=downloads&direction=-1&limit=1000"],
-    ["dataset", "https://huggingface.co/api/datasets?sort=trendingScore&direction=-1&limit=500"],
+    ["model", "https://huggingface.co/api/models?sort=likes&direction=-1&limit=1000", false],
+    ["model", "https://huggingface.co/api/models?sort=downloads&direction=-1&limit=1000", false],
+    ["model", "https://huggingface.co/api/models?sort=trendingScore&direction=-1&limit=500", true],
+    ["dataset", "https://huggingface.co/api/datasets?sort=likes&direction=-1&limit=1000", false],
+    ["dataset", "https://huggingface.co/api/datasets?sort=downloads&direction=-1&limit=1000", false],
+    ["dataset", "https://huggingface.co/api/datasets?sort=trendingScore&direction=-1&limit=500", true],
   ];
 
   let hits = 0;
-  for (const [type, url] of bulkUrls) {
+  for (const [type, url, isTrendingList] of bulkUrls) {
     try {
       const res = await fetch(url, { headers: hfHeaders(), signal: AbortSignal.timeout(20_000) });
       if (!res.ok) continue;
       const list = await res.json();
       if (!Array.isArray(list)) continue;
-      for (const item of list) {
+      if (isTrendingList) {
+        // Clear stale trendingScore for this type before applying the fresh live leaderboard
+        const prefix = `${type}:`;
+        for (const [k, v] of metricsMap) {
+          if (k.startsWith(prefix) && v.trendingScore) {
+            const copy = { ...v };
+            delete copy.trendingScore;
+            metricsMap.set(k, copy);
+          }
+        }
+      }
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
         const id = typeof item?.id === "string" ? item.id : "";
         if (!id) continue;
         const matched = byRepoKey.get(`${type}:${id.toLowerCase()}`);
@@ -190,8 +212,21 @@ async function seedFromBulkLists(targets, metricsMap, nowSec) {
           typeof item.downloads === "number" && Number.isFinite(item.downloads)
             ? Math.max(0, Math.floor(item.downloads))
             : undefined;
+        const rawTrending =
+          typeof item.trendingScore === "number" && Number.isFinite(item.trendingScore) && item.trendingScore > 0
+            ? Math.round(item.trendingScore * 10) / 10
+            : isTrendingList
+              ? Math.max(1, list.length - i)
+              : undefined;
         for (const t of matched) {
-          metricsMap.set(t.key, { likes, ...(downloads !== undefined ? { downloads } : {}), checkedAt: nowSec });
+          const prev = metricsMap.get(t.key);
+          const trendingScore = rawTrending ?? prev?.trendingScore;
+          metricsMap.set(t.key, {
+            likes,
+            ...(downloads !== undefined ? { downloads } : {}),
+            ...(trendingScore !== undefined && trendingScore > 0 ? { trendingScore } : {}),
+            checkedAt: nowSec,
+          });
           hits += 1;
         }
       }
@@ -224,7 +259,11 @@ async function fetchOneRepo(type, hfRepoId) {
         typeof data?.downloads === "number" && Number.isFinite(data.downloads)
           ? Math.max(0, Math.floor(data.downloads))
           : undefined;
-      return { status: "ok", likes, downloads };
+      const trendingScore =
+        typeof data?.trendingScore === "number" && Number.isFinite(data.trendingScore) && data.trendingScore > 0
+          ? Math.round(data.trendingScore * 10) / 10
+          : undefined;
+      return { status: "ok", likes, downloads, trendingScore };
     } catch {
       await sleep(1000 * (attempt + 1));
     }
@@ -269,9 +308,12 @@ async function main() {
       if (res.status === "ok") {
         fetched += 1;
         for (const t of job.targets) {
+          const prev = metricsMap.get(t.key);
+          const trendingScore = res.trendingScore ?? prev?.trendingScore;
           metricsMap.set(t.key, {
             likes: res.likes,
             ...(res.downloads !== undefined ? { downloads: res.downloads } : {}),
+            ...(trendingScore !== undefined && trendingScore > 0 ? { trendingScore } : {}),
             checkedAt: nowSec,
           });
         }

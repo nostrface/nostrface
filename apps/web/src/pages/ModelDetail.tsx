@@ -13,6 +13,7 @@ import {
   Check,
   Code2,
   Copy,
+  Cpu,
   Download,
   ExternalLink,
   Flag,
@@ -108,6 +109,7 @@ import { rankSeeders } from "../lib/seeders";
 import { resolveHealth } from "../lib/health";
 import { buildModelLineage } from "../lib/lineage";
 import { buildRevisionHistory, findRevision } from "../lib/revisions";
+import { minHardwareTierFor } from "../lib/hardware";
 import { displayWebSeedsFor } from "../lib/webseed";
 import {
   downloadCommandFor,
@@ -722,6 +724,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   const isMagnetArchive = m.modelId.toLowerCase().startsWith("magnet/");
   const hasUpstreamUrl = Boolean(m.upstream && /^https?:\/\//.test(m.upstream));
   const isBitTorrentNative = isMagnetArchive || !hasUpstreamUrl;
+  const minRig = minHardwareTierFor(m);
   const hasCanonicalSlug = Boolean(orgPart && namePart && !orgPart.includes(" ") && !namePart.includes(" "));
   const hasHfRepoId = Boolean(
     !isBitTorrentNative &&
@@ -1173,6 +1176,19 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
               <>
                 <span className="text-edge-strong">·</span>
                 <span>{m.license}</span>
+              </>
+            )}
+            {minRig && (
+              <>
+                <span className="text-edge-strong">·</span>
+                <Link
+                  to={`/search?type=model&hw=${minRig.id}&sort=liked`}
+                  className="inline-flex items-center gap-1 rounded border border-info/35 bg-info-tint/70 px-1.5 py-0.5 text-[10px] font-semibold text-info hover:border-info transition-colors"
+                  title={t("browse.hw.minRigTitle", { rig: t(minRig.labelKey) })}
+                >
+                  <Cpu className="w-2.5 h-2.5" aria-hidden="true" />
+                  <span>{t("detail.chip.fits", { rig: t(minRig.shortKey) })}</span>
+                </Link>
               </>
             )}
           </div>

@@ -337,6 +337,7 @@ export function createLineageReader(resolvedLineagePath?: string): () => string 
 export interface HfMetricEntry {
   likes: number;
   downloads?: number;
+  trendingScore?: number;
 }
 
 export interface HfMetricsSnapshot {
@@ -369,7 +370,7 @@ export function createHfMetricsReader(resolvedPath?: string): () => HfMetricsSna
       const rawText = readFileSync(resolvedPath, "utf8");
       const parsed = JSON.parse(rawText) as {
         updatedAt?: unknown;
-        metrics?: Record<string, { likes?: unknown; downloads?: unknown } | number>;
+        metrics?: Record<string, { likes?: unknown; downloads?: unknown; trendingScore?: unknown } | number>;
       };
       const byModelId = new Map<string, HfMetricEntry>();
       if (parsed && isPlainObject(parsed.metrics)) {
@@ -387,7 +388,15 @@ export function createHfMetricsReader(resolvedPath?: string): () => HfMetricsSna
               typeof v.downloads === "number" && Number.isFinite(v.downloads) && v.downloads >= 0
                 ? Math.floor(v.downloads)
                 : undefined;
-            byModelId.set(key, downloads !== undefined ? { likes, downloads } : { likes });
+            const trendingScore =
+              typeof v.trendingScore === "number" && Number.isFinite(v.trendingScore) && v.trendingScore > 0
+                ? Math.round(v.trendingScore * 10) / 10
+                : undefined;
+            byModelId.set(key, {
+              likes,
+              ...(downloads !== undefined ? { downloads } : {}),
+              ...(trendingScore !== undefined ? { trendingScore } : {}),
+            });
           }
         }
       }
@@ -710,6 +719,7 @@ function buildHttpViews(
     likesByHash.set(h, set.size);
   }
   const hfLikesByHash = new Map<string, number>();
+  const trendingByHash = new Map<string, number>();
 
   let modelsCount = 0;
   let datasetsCount = 0;
@@ -730,7 +740,9 @@ function buildHttpViews(
       hfMetrics?.get(`${m.type}:${m.modelId.toLowerCase()}`) ??
       hfMetrics?.get(m.modelId.toLowerCase());
     const hfLikes = hfEntry?.likes ?? 0;
+    const trendingScore = hfEntry?.trendingScore ?? 0;
     if (hfLikes > 0) hfLikesByHash.set(h, hfLikes);
+    if (trendingScore > 0) trendingByHash.set(h, trendingScore);
     const hashesPublished = m.files.length > 0 && m.files.every((f) => Boolean(f.sha256));
     if (m.type === "dataset") datasetsCount += 1;
     else modelsCount += 1;
@@ -765,6 +777,7 @@ function buildHttpViews(
       leechers,
       likes,
       hfLikes,
+      trendingScore,
       completed: live?.completed ?? null,
       scrapedAt: live?.scrapedAt ?? null,
       healthPubkey: live?.pubkey ?? null,
@@ -846,6 +859,7 @@ function buildHttpViews(
       a.createdAt,
       a.likes,
       a.hfLikes,
+      a.trendingScore,
     ];
   });
   const catalogIndexObj = {
@@ -882,6 +896,7 @@ function buildHttpViews(
     healthEventByHash,
     likesByHash,
     hfLikesByHash,
+    trendingByHash,
     getSnapshotJson,
     getSnapshotGzip: () => (snapshotGzipCache ??= gzipSync(Buffer.from(getSnapshotJson(), "utf8"), { level: 6 })),
     getStatsJson,
@@ -1200,11 +1215,12 @@ export async function startRelay(
       const healthEv = views.healthEventByHash.get(xTag) ?? null;
       const likes = views.likesByHash.get(xTag) ?? 0;
       const hfLikes = views.hfLikesByHash.get(xTag) ?? 0;
+      const trendingScore = views.trendingByHash.get(xTag) ?? 0;
       res.writeHead(200, {
         "Content-Type": "application/json; charset=utf-8",
         "Cache-Control": "public, max-age=120",
       });
-      res.end(JSON.stringify({ model: modelEv, health: healthEv, likes, hfLikes }));
+      res.end(JSON.stringify({ model: modelEv, health: healthEv, likes, hfLikes, trendingScore }));
       return;
     }
 

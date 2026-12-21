@@ -12,6 +12,7 @@ import {
   Compass,
   CornerDownLeft,
   Database,
+  Flame,
   GitBranch,
   Heart,
   Layers,
@@ -75,6 +76,14 @@ const PAGE_BEFORE_GUIDES: {
     to: "/discover/3d",
     keywords: "3d forest pandora tree lineage botanical webgl models",
     icon: <GitBranch className="w-4 h-4 text-primary" aria-hidden="true" />,
+  },
+  {
+    id: "page:trending",
+    titleKey: "shell.palette.page.trending.title",
+    subtitleKey: "shell.palette.page.trending.subtitle",
+    to: "/trending",
+    keywords: "trending hot popular leaderboard likes swarms hardware fit vram",
+    icon: <Flame className="w-4 h-4 text-warn" aria-hidden="true" />,
   },
   {
     id: "page:families",

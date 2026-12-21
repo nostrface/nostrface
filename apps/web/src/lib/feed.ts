@@ -78,6 +78,7 @@ interface HttpStatsArchive {
   leechers: number;
   likes?: number;
   hfLikes?: number;
+  trendingScore?: number;
   completed?: number | null;
   scrapedAt?: number | null;
   healthPubkey?: string | null;
@@ -135,6 +136,7 @@ export interface CompactCatalogIndex {
     number,
     number?,
     number?,
+    number?,
   ][];
 }
 
@@ -174,6 +176,7 @@ export function rehydrateCompactCatalog(c: CompactCatalogIndex): HttpStats {
       leechers: r[20],
       likes: typeof r[25] === "number" ? r[25] : 0,
       hfLikes: typeof r[26] === "number" ? r[26] : 0,
+      trendingScore: typeof r[27] === "number" ? r[27] : 0,
       completed: r[21],
       scrapedAt: r[22],
       healthPubkey: r[23] >= 0 ? pubkeys[r[23]] ?? null : null,
@@ -201,6 +204,7 @@ interface HttpSingleModel {
   health: Event | null;
   likes?: number;
   hfLikes?: number;
+  trendingScore?: number;
 }
 
 const STATS_CACHE_KEY = "stats:v1";
@@ -411,9 +415,40 @@ export function archiveHfLikes(m: ParsedModelEvent): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
+/** Upstream Hugging Face trending score for an archive (from relay hf-metrics sidecar). */
+export function archiveTrendingScore(m: ParsedModelEvent): number {
+  const raw = m.event.tags.find((t) => t[0] === "ow_trending")?.[1];
+  const n = raw ? Number(raw) : 0;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 /** Combined popularity score used by "Most liked" sort (native NostrFace + upstream HF). */
 export function archiveTotalLikes(m: ParsedModelEvent): number {
   return archiveLikes(m) + archiveHfLikes(m);
+}
+
+/** Composite live trending score combining HF trendingScore, NostrFace native likes,
+ *  active P2P swarm demand (seeders + leechers), and a gentle recency/HF-likes tie-breaker. */
+export function trendingRankScore(
+  m: ParsedModelEvent,
+  seeders = 0,
+  leechers = 0,
+  nowSec = Math.floor(Date.now() / 1000),
+): number {
+  const hfTrend = archiveTrendingScore(m);
+  const nfLikes = archiveLikes(m);
+  const hfLikes = archiveHfLikes(m);
+  const ageDays = Math.max(0, (nowSec - (m.event.created_at || 0)) / 86_400);
+  const recencyBoost = Math.max(0, 14 - ageDays) * 0.4;
+  // HF trendingScore dominates when present (typically 5–600); NostrFace likes & active P2P demand boost cleanly
+  return (
+    hfTrend * 10 +
+    nfLikes * 15 +
+    Math.min(seeders, 100) * 1.2 +
+    Math.min(leechers, 100) * 2.0 +
+    Math.log10(hfLikes + 1) * 3.5 +
+    recencyBoost
+  );
 }
 
 /** Real file count for both full kind:2003 events and compact /stats.json summaries. */
@@ -431,6 +466,7 @@ function summaryToParsedModel(a: HttpStatsArchive): ParsedModelEvent {
   const id = a.eventId ?? `summary:${a.infoHashHex.toLowerCase()}`;
   const likes = typeof a.likes === "number" && a.likes > 0 ? Math.floor(a.likes) : 0;
   const hfLikes = typeof a.hfLikes === "number" && a.hfLikes > 0 ? Math.floor(a.hfLikes) : 0;
+  const trendingScore = typeof a.trendingScore === "number" && a.trendingScore > 0 ? a.trendingScore : 0;
   rememberArchiveLikes(a.infoHashHex, likes, hfLikes);
   const tags: string[][] = [
     ["x", a.infoHashHex.toLowerCase()],
@@ -446,6 +482,7 @@ function summaryToParsedModel(a: HttpStatsArchive): ParsedModelEvent {
   if (a.leechers > 0) tags.push(["leechers", String(a.leechers)]);
   if (likes > 0) tags.push(["ow_likes", String(likes)]);
   if (hfLikes > 0) tags.push(["ow_hf_likes", String(hfLikes)]);
+  if (trendingScore > 0) tags.push(["ow_trending", String(trendingScore)]);
   return {
     event: {
       id,
