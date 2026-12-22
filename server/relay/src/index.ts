@@ -101,7 +101,7 @@ const MAX_EVENT_BYTES = 512 * 1024;
 const MAX_FUTURE_SKEW_SEC = 600;
 const MAX_FILTERS_PER_REQ = 10;
 const MAX_SUBS_PER_CONN = 20;
-const MAX_REQ_LIMIT = 5000;
+const MAX_REQ_LIMIT = 10_000;
 const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
 const DELETION_KIND = 5;
 
@@ -681,7 +681,7 @@ function buildHttpViews(
     if (p.oapContentId && !modelEventByHash.has(p.oapContentId.toLowerCase())) {
       modelEventByHash.set(p.oapContentId.toLowerCase(), ev);
     }
-    if (modelsRaw.length >= 5000) break;
+    if (modelsRaw.length >= 20_000) break;
   }
 
   const healthByPair = new Map<string, Event>();
@@ -962,7 +962,30 @@ export async function startRelay(
 ): Promise<RelayHandle> {
   const limits = { ...retentionLimits, chat: options.chatLimit ?? retentionLimits.chat };
   if (!Number.isSafeInteger(limits.chat) || limits.chat < 1) throw new Error("Invalid chat limit");
-  let stored: Event[] = [];
+  const storedById = new Map<string, Event>();
+  const storedByRepKey = new Map<string, Event>();
+  const groupCounts: Record<keyof typeof retentionLimits, number> = {
+    archive: 0,
+    catalog: 0,
+    location: 0,
+    reactions: 0,
+    patches: 0,
+    chat: 0,
+    other: 0,
+  };
+  const rebuildIndexes = (events: Event[]): void => {
+    storedById.clear();
+    storedByRepKey.clear();
+    for (const k of Object.keys(groupCounts) as (keyof typeof retentionLimits)[]) {
+      groupCounts[k] = 0;
+    }
+    for (const ev of events) {
+      storedById.set(ev.id, ev);
+      const rk = replacementKey(ev);
+      if (rk) storedByRepKey.set(rk, ev);
+      groupCounts[retentionGroup(ev.kind)] += 1;
+    }
+  };
   let loadedCompacted = false;
   // load persisted events at startup (base snapshot JSON + optional append-only .wal NDJSON;
   // deduplicate by id, replay NIP-09 deletions, and compact tracker-scrape history)
@@ -1047,12 +1070,13 @@ export async function startRelay(
         for (const del of deletions) {
           reconciled = applyDeletion(reconciled, del);
         }
-        stored = trimHistory(compactStoredEvents(reconciled), limits);
-        if (stored.length < raw.length || loadedFromWal) loadedCompacted = true;
+        const loaded = trimHistory(compactStoredEvents(reconciled), limits);
+        rebuildIndexes(loaded);
+        if (storedById.size < raw.length || loadedFromWal) loadedCompacted = true;
       }
     } catch {
       // corrupt file: start empty rather than crash
-      stored = [];
+      rebuildIndexes([]);
     }
   }
 
@@ -1064,8 +1088,8 @@ export async function startRelay(
   let walPendingLines: string[] = [];
   let walAppendedEvents = 0;
   let walAppendedBytes = 0;
-  const WAL_COMPACT_EVENTS = 1_000;
-  const WAL_COMPACT_BYTES = 8 * 1024 * 1024;
+  const WAL_COMPACT_EVENTS = 5_000;
+  const WAL_COMPACT_BYTES = 16 * 1024 * 1024;
 
   const flushWalSync = (): void => {
     if (walFlushTimer) {
@@ -1129,7 +1153,7 @@ export async function startRelay(
     try {
       mkdirSync(path.dirname(options.dataPath), { recursive: true });
       const tmp = options.dataPath + ".tmp";
-      writeFileSync(tmp, JSON.stringify(stored));
+      writeFileSync(tmp, JSON.stringify(Array.from(storedById.values())));
       renameSync(tmp, options.dataPath); // atomic replace
       if (walPath && existsSync(walPath)) {
         try {
@@ -1150,7 +1174,7 @@ export async function startRelay(
     try {
       if (persistDirty) {
         persistDirty = false;
-        const snapshot = stored.slice();
+        const snapshot = Array.from(storedById.values());
         const walBeforeCompact = walAppendedEvents;
         const dataPath = options.dataPath;
         mkdirSync(path.dirname(dataPath), { recursive: true });
@@ -1211,7 +1235,7 @@ export async function startRelay(
     if (!options.dataPath) return;
     persistDirty = true;
     if (persistTimer || persistInFlight) return;
-    const delayMs = stored.length > 500 ? 15_000 : 500;
+    const delayMs = storedById.size > 500 ? 15_000 : 500;
     persistTimer = setTimeout(() => {
       persistTimer = null;
       if (persistDirty) void persistAsync();
@@ -1258,7 +1282,7 @@ export async function startRelay(
   let cachedOrdered: Event[] | null = null;
   const getOrdered = (): Event[] => {
     if (!cachedOrdered) {
-      cachedOrdered = [...stored].sort((a, b) => {
+      cachedOrdered = Array.from(storedById.values()).sort((a, b) => {
         if (trustedHealthPubkeys.size > 0) {
           const aTrusted = a.kind === 2005 && trustedHealthPubkeys.has(a.pubkey) ? 1 : 0;
           const bTrusted = b.kind === 2005 && trustedHealthPubkeys.has(b.pubkey) ? 1 : 0;
@@ -1273,7 +1297,7 @@ export async function startRelay(
     const hf = getHfMetrics();
     if (!cachedViews || cachedViewsHfMtime !== hf.mtimeMs) {
       cachedViews = buildHttpViews(
-        stored,
+        Array.from(storedById.values()),
         trustedHealthPubkeys.size > 0 ? trustedHealthPubkeys : undefined,
         hf.byModelId,
       );
@@ -1604,32 +1628,39 @@ export async function startRelay(
     if (event.kind === WEIGHT_PATCH_EVENT_KIND && !parseWeightPatchEvent(event)) {
       return { ok: false, reason: "invalid: malformed kind-2006 weight patch event" };
     }
-    // Deduplicate by event.id so replaying the same event cannot evict stored models.
-    if (stored.some((e) => e.id === event.id)) {
+    // O(1) duplicate check so replaying the same event cannot evict stored models.
+    if (storedById.has(event.id)) {
       return { ok: true, reason: "duplicate: already stored" };
     }
     if (event.kind === DELETION_KIND) {
-      stored = applyDeletion(stored, event);
+      rebuildIndexes(applyDeletion(Array.from(storedById.values()), event));
     }
-    // Replace older event sharing the same replacementKey (kind:2003 per pubkey+x,
+    // O(1) replacement for events sharing the same replacementKey (kind:2003 per pubkey+x,
     // tracker-scrape kind:2005 per pubkey+x, NIP-01 replaceable & addressable kinds).
     const repKey = replacementKey(event);
     if (repKey) {
-      const idx = stored.findIndex((e) => replacementKey(e) === repKey);
-      if (idx !== -1) {
-        if (stored[idx].created_at > event.created_at) return { ok: true, reason: "" };
-        stored.splice(idx, 1);
+      const prev = storedByRepKey.get(repKey);
+      if (prev) {
+        if (prev.created_at > event.created_at) return { ok: true, reason: "" };
+        storedById.delete(prev.id);
+        groupCounts[retentionGroup(prev.kind)] = Math.max(0, groupCounts[retentionGroup(prev.kind)] - 1);
       }
     }
     // deletion events are kept too so other relays can learn about them
     // (NIP-09), bounded like everything else
-    stored.push(event);
+    storedById.set(event.id, event);
+    if (repKey) storedByRepKey.set(repKey, event);
     const group = retentionGroup(event.kind);
-    if (stored.length > limits[group]) {
-      let remaining = limits[group];
-      for (let i = stored.length - 1; i >= 0; i--) {
-        if (retentionGroup(stored[i].kind) === group && --remaining < 0) {
-          stored.splice(i, 1);
+    groupCounts[group] += 1;
+    if (groupCounts[group] > limits[group]) {
+      for (const [oldId, oldEv] of storedById) {
+        if (retentionGroup(oldEv.kind) === group) {
+          storedById.delete(oldId);
+          groupCounts[group] -= 1;
+          const oldKey = replacementKey(oldEv);
+          if (oldKey && storedByRepKey.get(oldKey)?.id === oldId) {
+            storedByRepKey.delete(oldKey);
+          }
           break;
         }
       }
@@ -1647,7 +1678,7 @@ export async function startRelay(
     const sc = options.scrape;
     if (!sc) throw new Error("relay: scraping not configured");
     const models = latestPerModel(
-      stored
+      Array.from(storedById.values())
         .filter((e) => e.kind === 2003)
         .map((e) => parseModelEvent(e, { skipSignatureVerification: true }))
         .filter((p): p is ParsedModelEvent => p !== null),
@@ -1784,7 +1815,7 @@ export async function startRelay(
   return {
     port: actualPort,
     url: `ws://${host}:${actualPort}`,
-    eventCount: () => stored.length,
+    eventCount: () => storedById.size,
     scrapeNow,
     close: () =>
       new Promise<void>((resolve) => {

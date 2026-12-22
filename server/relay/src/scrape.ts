@@ -289,12 +289,16 @@ async function scrapeUdp(
   const address = await resolveSafeHost(u.hostname, opts);
   const family = isIP(address) === 6 ? "udp6" : "udp4";
   const sock = dgram.createSocket(family);
-  const deadline = Date.now() + (opts.timeoutMs ?? 8000);
+  const perReqTimeoutMs = opts.timeoutMs ?? 8000;
+  const batches = chunk(hashes, UDP_SCRAPE_BATCH);
+  // Generous overall cap so a single tracker cannot hang forever while allowing
+  // large multi-thousand-hash catalogs (50+ batches of 70) to finish cleanly.
+  const overallDeadline = Date.now() + Math.max(perReqTimeoutMs * 4, batches.length * 2000, 60_000);
 
   const request = (packet: Buffer, tid: Buffer, action: number): Promise<Buffer> =>
     new Promise<Buffer>((resolve, reject) => {
       let resend: NodeJS.Timeout | undefined;
-      const remaining = deadline - Date.now();
+      const remaining = Math.min(perReqTimeoutMs, overallDeadline - Date.now());
       if (remaining <= 0) return reject(new Error("timeout"));
       const timer = setTimeout(() => {
         cleanup();
@@ -330,34 +334,67 @@ async function scrapeUdp(
     });
 
   try {
-    const tid = randomBytes(4);
-    const connect = Buffer.alloc(16);
-    connect.writeBigUInt64BE(UDP_PROTOCOL_ID, 0);
-    connect.writeUInt32BE(ACTION_CONNECT, 8);
-    tid.copy(connect, 12);
-    const cres = await request(connect, tid, ACTION_CONNECT);
-    if (cres.length < 16) throw new Error("short udp connect response");
-    const connectionId = cres.subarray(8, 16);
+    const connectUdp = async (): Promise<Buffer> => {
+      const tid = randomBytes(4);
+      const connect = Buffer.alloc(16);
+      connect.writeBigUInt64BE(UDP_PROTOCOL_ID, 0);
+      connect.writeUInt32BE(ACTION_CONNECT, 8);
+      tid.copy(connect, 12);
+      const cres = await request(connect, tid, ACTION_CONNECT);
+      if (cres.length < 16) throw new Error("short udp connect response");
+      return cres.subarray(8, 16);
+    };
+
+    let connectionId = await connectUdp();
+    let connectedAt = Date.now();
 
     const out = new Map<string, ScrapeCounts>();
-    for (const batch of chunk(hashes, UDP_SCRAPE_BATCH)) {
+    let lastBatchErr: unknown = null;
+    let consecutiveFailures = 0;
+
+    for (let bi = 0; bi < batches.length; bi++) {
+      if (Date.now() >= overallDeadline) break;
+      const batch = batches[bi];
+      // BEP-15 connection IDs expire after ~60s; refresh proactively at 45s.
+      if (Date.now() - connectedAt > 45_000) {
+        try {
+          connectionId = await connectUdp();
+          connectedAt = Date.now();
+        } catch (err) {
+          lastBatchErr = err;
+          break;
+        }
+      }
       const stid = randomBytes(4);
       const pkt = Buffer.alloc(16 + 20 * batch.length);
       connectionId.copy(pkt, 0);
       pkt.writeUInt32BE(ACTION_SCRAPE, 8);
       stid.copy(pkt, 12);
       batch.forEach((h, j) => Buffer.from(h, "hex").copy(pkt, 16 + 20 * j));
-      const sres = await request(pkt, stid, ACTION_SCRAPE);
-      batch.forEach((h, j) => {
-        const o = 8 + 12 * j;
-        if (sres.length < o + 12) return;
-        out.set(h, {
-          seeders: sres.readUInt32BE(o),
-          completed: sres.readUInt32BE(o + 4),
-          leechers: sres.readUInt32BE(o + 8),
+      try {
+        const sres = await request(pkt, stid, ACTION_SCRAPE);
+        consecutiveFailures = 0;
+        batch.forEach((h, j) => {
+          const o = 8 + 12 * j;
+          if (sres.length < o + 12) return;
+          out.set(h, {
+            seeders: sres.readUInt32BE(o),
+            completed: sres.readUInt32BE(o + 4),
+            leechers: sres.readUInt32BE(o + 8),
+          });
         });
-      });
+      } catch (err) {
+        lastBatchErr = err;
+        consecutiveFailures++;
+        // Abort early if tracker stops responding completely across 3 consecutive batches
+        if (consecutiveFailures >= 3) break;
+      }
+      // Gentle 25ms pacing between batches to avoid tripping tracker UDP rate limits
+      if (bi + 1 < batches.length) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
     }
+    if (out.size === 0 && lastBatchErr) throw lastBatchErr;
     return out;
   } finally {
     sock.close();

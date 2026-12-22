@@ -1401,7 +1401,7 @@ export function useModelFeed(
 // ---------------------------------------------------------------------------
 
 const HEALTH_CACHE_KEY = "health:v1";
-const HEALTH_LIMIT = 2500;
+const HEALTH_LIMIT = 10_000;
 
 export interface UseSwarmHealthResult {
   index: HealthIndex;
@@ -1515,7 +1515,7 @@ export function useSwarmHealth(): UseSwarmHealthResult {
       }
 
       const filter = deltaOnly
-        ? { kinds: [SWARM_HEALTH_KIND], since: Math.max(0, edgeGeneratedAt! - 300), limit: 200 }
+        ? { kinds: [SWARM_HEALTH_KIND], since: Math.max(0, edgeGeneratedAt! - 300), limit: 1000 }
         : { kinds: [SWARM_HEALTH_KIND], limit: HEALTH_LIMIT };
       const raw = await pool.query(filter);
       pool.close();
