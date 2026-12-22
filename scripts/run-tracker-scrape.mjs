@@ -74,8 +74,9 @@ async function main() {
   const idx = await res.json();
   const rows = Array.isArray(idx?.rows) ? idx.rows : [];
 
-  // Deduplicate by v1 infohash (row[3]) and construct minimal scrape descriptors
+  // Deduplicate by v1 infohash (row[3]) and track previous scrape state for delta-only publishing
   const byHash = new Map();
+  const prevByHash = new Map();
   for (const r of rows) {
     if (!Array.isArray(r)) continue;
     const modelId = typeof r[0] === "string" ? r[0] : "";
@@ -89,6 +90,11 @@ async function main() {
         infoHashV2,
         trackers: [...DEFAULT_TRACKERS, ...EXTRA_PUBLIC_TRACKERS],
       });
+      prevByHash.set(infoHashHex, {
+        seeders: typeof r[19] === "number" ? r[19] : -1,
+        leechers: typeof r[20] === "number" ? r[20] : -1,
+        scrapedAt: typeof r[22] === "number" ? r[22] : 0,
+      });
     }
   }
   const models = [...byHash.values()];
@@ -100,18 +106,28 @@ async function main() {
     allowLoopback: false,
   });
 
+  // Only publish kind:2005 when counts changed or last scrape is > 6 hours old
+  const nowSec = Math.floor(Date.now() / 1000);
+  const REFRESH_TTL_SEC = 6 * 3600;
+  const changedReports = reports.filter((rep) => {
+    const prev = prevByHash.get(rep.infoHashHex.toLowerCase());
+    if (!prev || prev.scrapedAt === 0) return true;
+    if (nowSec - prev.scrapedAt >= REFRESH_TTL_SEC) return true;
+    return rep.seeders !== prev.seeders || rep.leechers !== prev.leechers;
+  });
+
   if (DRY_RUN) {
     const responded = reports.filter((r) => r.respondedTrackers.length > 0).length;
     console.log(
-      `[tracker-scrape] dry-run: models=${models.length} reports=${reports.length} responded=${responded} elapsed=${Math.round((Date.now() - startedAt) / 1000)}s`,
+      `[tracker-scrape] dry-run: models=${models.length} reports=${reports.length} changed=${changedReports.length} responded=${responded} elapsed=${Math.round((Date.now() - startedAt) / 1000)}s`,
     );
     return;
   }
 
   const secretKey = decodeSecretKey(nsec);
-  const healthEvents = healthEventsFromReports(reports, secretKey);
+  const healthEvents = healthEventsFromReports(changedReports, secretKey);
   if (healthEvents.length === 0) {
-    console.log(`[tracker-scrape] done: models=${models.length} published=0`);
+    console.log(`[tracker-scrape] done: models=${models.length} changed=0 published=0 elapsed=${Math.round((Date.now() - startedAt) / 1000)}s`);
     return;
   }
 
