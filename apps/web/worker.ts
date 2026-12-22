@@ -365,12 +365,13 @@ async function serveCachedRelayJson(
   }
 
   let sawNotFound = false;
+  const upstreamTimeoutMs = upstreamPath === "/snapshot.json" ? 12_000 : 4_500;
   for (const origin of RELAY_ORIGINS) {
     try {
       const upstream = await fetch(`${origin.url}${upstreamPath}`, {
         cf: { cacheTtl: ttlSeconds, cacheEverything: true },
         headers: { Accept: "application/json" },
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(upstreamTimeoutMs),
       } as RequestInit);
       if (upstream.status === 404) {
         sawNotFound = true;
@@ -2010,8 +2011,8 @@ export default {
       return serveCachedRelayJson(
         `${url.origin}${pathname}`,
         upstreamPath,
-        pathname === "/api/patches.json" ? 30 : 120,
-        pathname === "/api/patches.json" ? 120 : 600,
+        pathname === "/api/patches.json" ? 60 : 120,
+        pathname === "/api/patches.json" ? 600 : 600,
         ctx,
       );
     }

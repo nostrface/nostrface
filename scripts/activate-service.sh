@@ -159,11 +159,11 @@ for file in "${files[@]}"; do
 done
 systemctl restart "$unit"
 healthy=0
-for attempt in {1..30}; do
+for attempt in {1..75}; do
   sleep 1
   systemctl is-active --quiet "$unit" || continue
   if [[ "$role" == relay ]]; then
-    if curl -fs --max-time 5 http://127.0.0.1:7777/stats.json |
+    if curl -fs --max-time 15 http://127.0.0.1:7777/stats.json |
       node -e 'const j=JSON.parse(require("fs").readFileSync(0)); process.exit(j.archives.length >= Number(process.argv[1]) ? 0 : 1)' "$before" 2>/dev/null; then
       healthy=1
       break

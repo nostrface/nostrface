@@ -31,8 +31,19 @@ import http from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { getPublicKey, nip19, verifyEvent, type Event } from "nostr-tools";
 import { fileURLToPath } from "node:url";
-import { createWriteStream, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync, existsSync } from "node:fs";
-import { rename as renameAsync } from "node:fs/promises";
+import {
+  appendFileSync,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { appendFile as appendFileAsync, rename as renameAsync, unlink as unlinkAsync } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import path from "node:path";
 
@@ -953,17 +964,38 @@ export async function startRelay(
   if (!Number.isSafeInteger(limits.chat) || limits.chat < 1) throw new Error("Invalid chat limit");
   let stored: Event[] = [];
   let loadedCompacted = false;
-  // load persisted events at startup (events were already signature-verified at ingest;
-  // deduplicate by id + compact tracker-scrape history so restarts stay sub-second)
-  if (options.dataPath && existsSync(options.dataPath)) {
+  // load persisted events at startup (base snapshot JSON + optional append-only .wal NDJSON;
+  // deduplicate by id, replay NIP-09 deletions, and compact tracker-scrape history)
+  const walPath = options.dataPath ? `${options.dataPath}.wal` : undefined;
+  let loadedFromWal = false;
+  if (options.dataPath && (existsSync(options.dataPath) || (walPath && existsSync(walPath)))) {
     try {
-      const raw = JSON.parse(readFileSync(options.dataPath, "utf8"));
-      if (Array.isArray(raw)) {
+      const raw: unknown[] = [];
+      if (existsSync(options.dataPath)) {
+        const parsedBase = JSON.parse(readFileSync(options.dataPath, "utf8"));
+        if (Array.isArray(parsedBase)) raw.push(...parsedBase);
+      }
+      if (walPath && existsSync(walPath)) {
+        const walText = readFileSync(walPath, "utf8");
+        for (const line of walText.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            raw.push(JSON.parse(trimmed));
+            loadedFromWal = true;
+          } catch {
+            /* ignore partial trailing WAL line from ungraceful crash */
+          }
+        }
+      }
+      if (raw.length > 0) {
         const verifyOnLoad = process.env.NF_VERIFY_ON_LOAD === "1";
         const nowSec = Math.floor(Date.now() / 1000);
         const seenIds = new Set<string>();
         const cleaned: Event[] = [];
-        for (const e of raw) {
+        const deletions: Event[] = [];
+        for (const item of raw) {
+          const e = item as Event;
           if (
             !e ||
             typeof e.id !== "string" ||
@@ -1009,9 +1041,14 @@ export async function startRelay(
           if (verifyOnLoad && !verifyEvent(e)) continue;
           seenIds.add(e.id);
           cleaned.push(e);
+          if (e.kind === DELETION_KIND) deletions.push(e);
         }
-        stored = trimHistory(compactStoredEvents(cleaned), limits);
-        if (stored.length < raw.length) loadedCompacted = true;
+        let reconciled = cleaned;
+        for (const del of deletions) {
+          reconciled = applyDeletion(reconciled, del);
+        }
+        stored = trimHistory(compactStoredEvents(reconciled), limits);
+        if (stored.length < raw.length || loadedFromWal) loadedCompacted = true;
       }
     } catch {
       // corrupt file: start empty rather than crash
@@ -1022,18 +1059,85 @@ export async function startRelay(
   let persistTimer: NodeJS.Timeout | null = null;
   let persistDirty = false;
   let persistInFlight = false;
+  let walFlushTimer: NodeJS.Timeout | null = null;
+  let walFlushInFlight = false;
+  let walPendingLines: string[] = [];
+  let walAppendedEvents = 0;
+  let walAppendedBytes = 0;
+  const WAL_COMPACT_EVENTS = 1_000;
+  const WAL_COMPACT_BYTES = 8 * 1024 * 1024;
+
+  const flushWalSync = (): void => {
+    if (walFlushTimer) {
+      clearTimeout(walFlushTimer);
+      walFlushTimer = null;
+    }
+    if (!walPath || walPendingLines.length === 0) return;
+    const chunk = walPendingLines.join("");
+    walPendingLines = [];
+    try {
+      mkdirSync(path.dirname(walPath), { recursive: true });
+      appendFileSync(walPath, chunk, "utf8");
+    } catch {
+      /* best-effort durability */
+    }
+  };
+
+  const flushWalAsync = async (): Promise<void> => {
+    if (!walPath || walFlushInFlight || walPendingLines.length === 0) return;
+    walFlushInFlight = true;
+    try {
+      const batch = walPendingLines.join("");
+      walPendingLines = [];
+      mkdirSync(path.dirname(walPath), { recursive: true });
+      await appendFileAsync(walPath, batch, "utf8");
+      walAppendedBytes += Buffer.byteLength(batch, "utf8");
+    } catch {
+      /* best-effort durability */
+    } finally {
+      walFlushInFlight = false;
+      if (walPendingLines.length > 0) scheduleWalFlush();
+      else if (walAppendedEvents >= WAL_COMPACT_EVENTS || walAppendedBytes >= WAL_COMPACT_BYTES) {
+        scheduleCompaction();
+      }
+    }
+  };
+
+  const scheduleWalFlush = (): void => {
+    if (!walPath || walFlushTimer || walFlushInFlight) return;
+    walFlushTimer = setTimeout(() => {
+      walFlushTimer = null;
+      void flushWalAsync();
+    }, 100);
+    walFlushTimer.unref();
+  };
+
   const persistNowSync = (): void => {
     if (persistTimer) {
       clearTimeout(persistTimer);
       persistTimer = null;
     }
+    if (walFlushTimer) {
+      clearTimeout(walFlushTimer);
+      walFlushTimer = null;
+    }
     if (!options.dataPath) return;
     persistDirty = false;
+    walPendingLines = [];
+    walAppendedEvents = 0;
+    walAppendedBytes = 0;
     try {
       mkdirSync(path.dirname(options.dataPath), { recursive: true });
       const tmp = options.dataPath + ".tmp";
       writeFileSync(tmp, JSON.stringify(stored));
       renameSync(tmp, options.dataPath); // atomic replace
+      if (walPath && existsSync(walPath)) {
+        try {
+          unlinkSync(walPath);
+        } catch {
+          /* ignore */
+        }
+      }
     } catch {
       // persistence is best-effort; never kill the relay on IO errors
     }
@@ -1047,6 +1151,7 @@ export async function startRelay(
       if (persistDirty) {
         persistDirty = false;
         const snapshot = stored.slice();
+        const walBeforeCompact = walAppendedEvents;
         const dataPath = options.dataPath;
         mkdirSync(path.dirname(dataPath), { recursive: true });
         const tmp = dataPath + ".tmp";
@@ -1080,24 +1185,52 @@ export async function startRelay(
           writeNext();
         });
         await renameAsync(tmp, dataPath);
+        // Only clear WAL if no newer events arrived during snapshot compaction
+        if (walPath && walAppendedEvents === walBeforeCompact && walPendingLines.length === 0) {
+          walAppendedEvents = 0;
+          walAppendedBytes = 0;
+          try {
+            await unlinkAsync(walPath);
+          } catch {
+            /* ignore missing wal */
+          }
+        } else {
+          persistDirty = true;
+        }
       }
     } catch {
       // persistence is best-effort; never kill the relay on IO errors
     } finally {
       persistInFlight = false;
-      if (persistDirty) schedulePersist();
+      if (persistDirty && (walAppendedEvents >= WAL_COMPACT_EVENTS || walAppendedBytes >= WAL_COMPACT_BYTES)) {
+        scheduleCompaction();
+      }
     }
   };
-  const schedulePersist = (): void => {
+  const scheduleCompaction = (): void => {
     if (!options.dataPath) return;
     persistDirty = true;
     if (persistTimer || persistInFlight) return;
-    const delayMs = stored.length > 500 ? 10_000 : 500;
+    const delayMs = stored.length > 500 ? 15_000 : 500;
     persistTimer = setTimeout(() => {
       persistTimer = null;
       if (persistDirty) void persistAsync();
     }, delayMs);
     persistTimer.unref();
+  };
+  const recordEventDurably = (ev: Event): void => {
+    if (!options.dataPath) return;
+    persistDirty = true;
+    if (walPath) {
+      walPendingLines.push(JSON.stringify(ev) + "\n");
+      walAppendedEvents += 1;
+      scheduleWalFlush();
+      if (walAppendedEvents >= WAL_COMPACT_EVENTS || walAppendedBytes >= WAL_COMPACT_BYTES) {
+        scheduleCompaction();
+      }
+    } else {
+      scheduleCompaction();
+    }
   };
   if (loadedCompacted || (options.dataPath && !existsSync(options.dataPath))) {
     persistNowSync(); // compact persisted file on startup only when changed
@@ -1297,7 +1430,7 @@ export async function startRelay(
             "Uncensorable open-weight AI model & dataset relay (NIP-35 kind 2003 + swarm telemetry)",
           supported_nips: [1, 9, 11, 25, 28, 35, 56],
           software: "https://github.com/nostrface/nostrface",
-          version: "0.5.0",
+          version: "0.6.0",
         }),
       );
       return;
@@ -1503,7 +1636,7 @@ export async function startRelay(
     }
     cachedViews = null;
     cachedOrdered = null;
-    schedulePersist();
+    recordEventDurably(event);
     sendToSubscribers(event);
     return { ok: true, reason: "" };
   };
@@ -1656,8 +1789,10 @@ export async function startRelay(
     close: () =>
       new Promise<void>((resolve) => {
         for (const t of scrapeTimers) clearTimeout(t);
-        if (persistDirty) persistNowSync();
-        else if (persistTimer) {
+        if (persistDirty || walPendingLines.length > 0) {
+          flushWalSync();
+          persistNowSync();
+        } else if (persistTimer) {
           clearTimeout(persistTimer);
           persistTimer = null;
         }
@@ -1762,6 +1897,14 @@ if (resolvedArgv1 && fileURLToPath(import.meta.url) === resolvedArgv1) {
         (dataPath ? ` (persisting to ${dataPath})` : "") +
         (scrape ? ` (scraping every ${get("scrape-interval")})` : ""),
     );
+    let shuttingDown = false;
+    const shutdown = () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      void h.close().finally(() => process.exit(0));
+    };
+    process.once("SIGTERM", shutdown);
+    process.once("SIGINT", shutdown);
   });
 }
 
