@@ -100,6 +100,7 @@ async function main() {
   const models = [...byHash.values()];
 
   const reports = await scrapeModels(models, {
+    extraTrackers: EXTRA_PUBLIC_TRACKERS,
     fallbackTrackers: DEFAULT_TRACKERS,
     timeoutMs: TIMEOUT_MS,
     allowlistOnly: true,
@@ -110,7 +111,8 @@ async function main() {
   const nowSec = Math.floor(Date.now() / 1000);
   const REFRESH_TTL_SEC = 6 * 3600;
   const changedReports = reports.filter((rep) => {
-    const prev = prevByHash.get(rep.infoHashHex.toLowerCase());
+    const hash = String(rep.infoHash || "").toLowerCase();
+    const prev = prevByHash.get(hash);
     if (!prev || prev.scrapedAt === 0) return true;
     if (nowSec - prev.scrapedAt >= REFRESH_TTL_SEC) return true;
     return rep.seeders !== prev.seeders || rep.leechers !== prev.leechers;
