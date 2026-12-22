@@ -5,27 +5,34 @@
  * Runs on Contabo (3 vCPU / 7.8 GB RAM) via systemd timer every 15 minutes so
  * Relay 1 (1 vCPU) stays dedicated to sub-10ms WebSocket & HTTP catalog traffic.
  *
+ * Reads the compact gzipped `/catalog-index.json` (~500 KB, <300ms, <30 MB RAM)
+ * instead of the monolithic `/snapshot.json`, scrapes allowlisted trackers for
+ * every indexed infohash, and publishes signed kind:2005 health events to Relay 1.
+ *
  * Usage:
  *   NF_SCRAPE_NSEC=nsec1... node scripts/run-tracker-scrape.mjs \
  *     --relay=wss://relay.nostrface.co \
- *     [--snapshot=https://relay.nostrface.co/snapshot.json] \
+ *     [--index=https://relay.nostrface.co/catalog-index.json] \
  *     [--timeout=8s]
  */
 import { createRequire } from "node:module";
 import {
   DEFAULT_TRACKERS,
   RelayPool,
-  parseModelEvent,
 } from "../packages/core/dist/node.js";
 import {
   healthEventsFromReports,
-  latestPerModel,
   parseDuration,
   scrapeModels,
 } from "../server/relay/dist/scrape.js";
 
 const coreRequire = createRequire(new URL("../packages/core/package.json", import.meta.url));
 const { nip19 } = coreRequire("nostr-tools");
+
+const EXTRA_PUBLIC_TRACKERS = [
+  "udp://tracker.openface.co:6969/announce",
+  "udp://tracker.pirateface.co:6969/announce",
+];
 
 function argValue(name, fallback = "") {
   const prefix = `--${name}=`;
@@ -44,10 +51,10 @@ function decodeSecretKey(raw) {
 }
 
 const RELAY_URL = argValue("relay", "wss://relay.nostrface.co");
-const SNAPSHOT_URL = argValue(
-  "snapshot",
+const INDEX_URL = argValue(
+  "index",
   RELAY_URL.replace(/^wss:\/\//, "https://").replace(/^ws:\/\//, "http://").replace(/\/+$/, "") +
-    "/snapshot.json",
+    "/catalog-index.json",
 );
 const TIMEOUT_MS = parseDuration(argValue("timeout", "8s"));
 const DRY_RUN = process.argv.includes("--dry-run");
@@ -59,18 +66,32 @@ async function main() {
   }
 
   const startedAt = Date.now();
-  const res = await fetch(SNAPSHOT_URL, {
-    headers: { accept: "application/json" },
-    signal: AbortSignal.timeout(30_000),
+  const res = await fetch(INDEX_URL, {
+    headers: { accept: "application/json", "accept-encoding": "gzip" },
+    signal: AbortSignal.timeout(20_000),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${SNAPSHOT_URL}`);
-  const snap = await res.json();
-  const rawModels = Array.isArray(snap?.models) ? snap.models : [];
+  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${INDEX_URL}`);
+  const idx = await res.json();
+  const rows = Array.isArray(idx?.rows) ? idx.rows : [];
 
-  const parsed = rawModels
-    .map((ev) => parseModelEvent(ev, { skipSignatureVerification: true }))
-    .filter(Boolean);
-  const models = latestPerModel(parsed);
+  // Deduplicate by v1 infohash (row[3]) and construct minimal scrape descriptors
+  const byHash = new Map();
+  for (const r of rows) {
+    if (!Array.isArray(r)) continue;
+    const modelId = typeof r[0] === "string" ? r[0] : "";
+    const infoHashHex = typeof r[3] === "string" ? r[3].toLowerCase() : "";
+    const infoHashV2 = typeof r[4] === "string" ? r[4].toLowerCase() : undefined;
+    if (!modelId || !/^[0-9a-f]{40}$/.test(infoHashHex)) continue;
+    if (!byHash.has(infoHashHex)) {
+      byHash.set(infoHashHex, {
+        modelId,
+        infoHashHex,
+        infoHashV2,
+        trackers: [...DEFAULT_TRACKERS, ...EXTRA_PUBLIC_TRACKERS],
+      });
+    }
+  }
+  const models = [...byHash.values()];
 
   const reports = await scrapeModels(models, {
     fallbackTrackers: DEFAULT_TRACKERS,
@@ -99,7 +120,7 @@ async function main() {
   let published = 0;
   let failed = 0;
   try {
-    // Publish in small concurrent batches so 2,900+ health events land in ~2-3s without overloading socket buffers
+    // Publish in small concurrent batches (WAL on Relay 1 ingests ~200-500/sec smoothly)
     const CONCURRENCY = 20;
     for (let i = 0; i < healthEvents.length; i += CONCURRENCY) {
       const slice = healthEvents.slice(i, i + CONCURRENCY);
