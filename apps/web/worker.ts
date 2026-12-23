@@ -2823,7 +2823,7 @@ export default {
     } else if (matchedProfile) {
       pageTitle = `${matchedProfile.displayName}${matchedProfile.nip05 ? ` (${matchedProfile.nip05})` : ""} — NostrFace Publisher`;
       pageDesc = `${matchedProfile.archivesCount} open-weight archives (${humanSize(matchedProfile.totalBytes)}, ${matchedProfile.totalSeeders} live seeders) published on NostrFace via signed Nostr kind:2003 events.`;
-      pageOgImage = `https://nostrface.co/og/p/${encodeURIComponent(profileMatch![1])}.png?v=2`;
+      pageOgImage = `https://nostrface.co/og/p/${encodeURIComponent(profileMatch![1])}.png?v=3`;
       pageOgAlt = `${matchedProfile.displayName} — ${matchedProfile.archivesCount} open-weight AI archives on NostrFace`;
       fallbackHtml = renderHomeSsr(stats, ssrOpts);
     } else if (cleanPath === "/discover/3d") {
