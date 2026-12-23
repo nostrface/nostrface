@@ -16,6 +16,7 @@ import {
   GitBranch,
   Globe,
   Heart,
+  HeartHandshake,
   Layers,
   Orbit,
   QrCode,
@@ -94,6 +95,14 @@ const PAGE_BEFORE_GUIDES: {
     to: "/spaces",
     keywords: "spaces nsite nip5a 35128 static leaderboard openevals local llm evals blossom",
     icon: <Globe className="w-4 h-4 text-primary" aria-hidden="true" />,
+  },
+  {
+    id: "page:seed",
+    titleKey: "shell.palette.page.seed.title",
+    subtitleKey: "shell.palette.page.seed.subtitle",
+    to: "/seed",
+    keywords: "seed rescue pledge disk dial swarm heartbeat cross-seed endangered bittorrent",
+    icon: <HeartHandshake className="w-4 h-4 text-ok" aria-hidden="true" />,
   },
   {
     id: "page:patches",

@@ -67,35 +67,7 @@ import { writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { parseArgs, flag, flagAll, hasFlag, relayList, type ParsedArgs } from "./args.js";
-
-const USAGE = [
-  "usage (NostrFace CLI — https://nostrface.co):",
-  "  nf pull|download <org/name> [--dir ./org/name] [--slice s00] [--revision sha] [--author npub]... [--relay ws://a | --relays a,b]",
-  "       [--engine webtorrent|spill|none] [--spill-socket PATH] [--no-p2p] [--no-dht] [--tracker url]... [--peer-timeout 15s] [--upload-limit 10M] [--download-limit 50M] [--bt-port 51413] [--max-conns 55] [--seed [--seed-ratio N] [--seed-time 1h]]",
-  "  nf run <org/name|infohash> [--dir ./models] [--runtime auto|llama-server|llama-cli|mlx-lm|vllm|ollama] [--file quant.gguf] [--port 8080] [--chat] [--dry-run] [-- <runtime args>]",
-  "  nf seed <dir> --id <org/name> [--torrent f.torrent] [--name N] [--piece-length N] [--engine webtorrent|spill] [--spill-socket PATH] [--upload-limit 10M] [--bt-port 51413] [--max-conns 55] [--seed-ratio N] [--seed-time 1h]",
-  "  nf seed-hf-cache [cacheDir] [--publish --nsec nsec1...] [--dry-run] [--filter substr] [--type model|dataset] [--limit N] [--engine webtorrent|spill] [--spill-socket PATH] [--upload-limit 10M] [--bt-port 51413] [--seed-ratio N] [--seed-time 1h]",
-  "  nf pledge [--disk 50G] [--upload-limit 5M] [--dir <path>] [--bt-port 51413] [--max-conns 40] [--yes] [--dry-run] [--reconfigure] [--startup | --no-startup] [--no-cross-seed] [--uninstall]",
-  "  nf cross-seed [--auto] [--dir <path>]... [--staging-dir <path>] [--dry-run] [--watch 30m | --daemon] [--filter substr] [--type model|dataset] [--limit N] [--engine webtorrent|spill] [--spill-socket PATH] [--upload-limit 10M] [--bt-port 51413] [--max-conns 55] [--seed-ratio N] [--seed-time 1h]",
-  "  nf publish <dir> --id org/name [--type model|dataset] [meta flags] [--tracker url]... [--no-default-trackers] [--relays ws://...] [--nsec nsec1...]",
-  "  nf search <query> [--relay ws://a | --relays a,b]",
-  "  nf info <org/model> [--relay ws://a | --relays a,b]",
-  "  nf verify --event-file ev.json --dir ./downloads",
-  "  nf scrape <org/name> | --all [--tracker url]... [--no-default-trackers] [--timeout 8s] [--publish --nsec nsec1...]",
-  "  nf hf-import <org/name> [--dataset] [--revision rev] [--out dir]",
-  "  nf import <openface|pirateface|6529> [org/name ...] [--limit N] [--type model|dataset] [--min-seeders N] [--with-health] [--scrape] [--dry-run] [--relays ws://...] [--nsec nsec1...]",
-  "  nf patch <inspect|list|publish|export|apply> [file|eventId] [--base org/model] [--title T] [--model path] [--out path] [--zlib] [--dry-run] [--relays ws://...] [--nsec nsec1...]",
-  "  nf publish <dir> --from-hf <org/name> [--dataset] [meta flags]   (HF prefill + revision pin + flat webseed)",
-  "  nf comment <modelId> --content ... [--relay ws://a | --relays a,b]",
-  "  nf seed-status <modelId> [--slice s00]... [--seeding | --no-seeding] [--relay ws://a | --relays a,b]",
-  "  nf report <modelId> --type spam|mislabeled|malware|scam|other [--relay ws://a | --relays a,b]",
-  "  nf wot <status|sync|check|follow|unfollow|mute|unmute|root> [npub|hex] [--root npub] [--publish --nsec nsec1...] [--relay ws://a]",
-  "  nf torznab --port 9117 --relay ws://a [--json]   (Torznab indexer at /api)",
-  "  nf serve|hf-proxy [--port 8765] [--cache-dir <path>] [--no-p2p] [--no-upstream] [--relay ws://...]   (local HF_ENDPOINT proxy)",
-  "",
-  "global WoT flags (pull/run/info/search/seed/cross-seed/pledge/scrape/torznab):",
-  "  --root <npub|hex>  --max-distance <N>  --no-wot  --include-overmuted  --sync-graph  --no-public-relays",
-].join("\n");
+import { USAGE, commandHelp, hasHelpFlag } from "./usage.js";
 
 function wotOptions(args: ParsedArgs): CliSocialGraphOptions {
   const maxDistRaw = flag(args, "max-distance");
@@ -250,17 +222,19 @@ export function defaultPullDir(modelId: string): string {
 
 export async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
-  const args = parseArgs(rest);
-
-  if (
-    !cmd ||
-    cmd === "--help" ||
-    cmd === "-h" ||
-    cmd === "help" ||
-    hasFlag(args, "help") ||
-    args.positional.includes("-h")
-  ) {
+  if (!cmd || cmd === "--help" || cmd === "-h") {
     process.stdout.write(USAGE + "\n");
+    return 0;
+  }
+  const args = parseArgs(rest);
+  if (cmd === "help") {
+    const sub = args.positional[0];
+    const detail = sub ? commandHelp(sub) : undefined;
+    process.stdout.write((detail ?? USAGE) + "\n");
+    return 0;
+  }
+  if (hasHelpFlag(rest)) {
+    process.stdout.write((commandHelp(cmd) ?? USAGE) + "\n");
     return 0;
   }
 

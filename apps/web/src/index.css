@@ -740,3 +740,216 @@ dialog.ow-modal::backdrop {
     transform: none;
   }
 }
+
+/* ==========================================================================
+   /seed Rescue & Seed Motion Primitives (OpenUI refs + Modern Web Guidance)
+   1. Linear Logo Blur-Scale Glow (appsites/047)
+   2. Baristro Grind Clicks Dial + Vertical Digit Ticker (shots/2198)
+   3. Apple ECG Pulse Graph Waveform (shots/0633)
+   4. Duolingo Spring-Bounce Copy Toast (shots/1864)
+   ========================================================================== */
+
+:root {
+  --nf-spring-bounce: linear(
+    0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017,
+    1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%,
+    1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%,
+    0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1
+  );
+  --nf-spring-detent: linear(
+    0, 0.012, 0.048 2.4%, 0.19 5.5%, 0.68 14%, 0.96 22%, 1.045 28%,
+    1.055 32%, 1.028 40%, 0.994 52%, 0.998 66%, 1
+  );
+}
+
+/* 1. Linear Logo Blur-Scale Ambient Hero Emblem (appsites/047) */
+.nf-hero-emblem-wrap {
+  position: absolute;
+  inset-block-start: -2.25rem;
+  inset-inline-end: -1.5rem;
+  width: 15rem;
+  height: 15rem;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.16;
+  filter: blur(0.6px) drop-shadow(0 0 28px rgba(57, 255, 136, 0.32));
+  transform: scale(1);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nf-hero-emblem-wrap[data-motion="on"] {
+    animation: nf-linear-emblem-breathe 6.4s ease-in-out infinite;
+  }
+}
+
+@keyframes nf-linear-emblem-breathe {
+  0%, 100% {
+    transform: scale(0.97) translate3d(0, 0, 0);
+    opacity: 0.14;
+    filter: blur(1.4px) drop-shadow(0 0 22px rgba(57, 255, 136, 0.24));
+  }
+  50% {
+    transform: scale(1.04) translate3d(-4px, 3px, 0);
+    opacity: 0.23;
+    filter: blur(0.25px) drop-shadow(0 0 38px rgba(57, 255, 136, 0.44));
+  }
+}
+
+/* 2. Baristro Grind Clicks Rotary Detent Dial (shots/2198) */
+.nf-dial-shell {
+  position: relative;
+  overflow: hidden;
+  border-radius: 0.5rem;
+  border: 1px solid var(--ow-edge-strong);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.03) 0%,
+    rgba(0, 0, 0, 0.22) 50%,
+    rgba(255, 255, 255, 0.02) 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    black 12%,
+    black 88%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    black 12%,
+    black 88%,
+    transparent 100%
+  );
+}
+
+.nf-dial-drum {
+  display: flex;
+  align-items: flex-end;
+  will-change: transform;
+  transition: transform 360ms ease-out;
+  transition-timing-function: var(--nf-spring-detent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nf-dial-drum {
+    transition: none;
+  }
+}
+
+/* Accessible native range overlay over the visual rotary dial */
+.nf-dial-range {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: ew-resize;
+  z-index: 10;
+}
+
+.nf-dial-frame:has(.nf-dial-range:focus-visible) {
+  outline: 2px solid var(--ow-primary);
+  outline-offset: 3px;
+  border-radius: 0.5rem;
+}
+
+.nf-digit-roll {
+  display: inline-block;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nf-digit-roll {
+    animation: nf-digit-snap 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@keyframes nf-digit-snap {
+  0% {
+    opacity: 0.35;
+    transform: translateY(7px);
+    filter: blur(1.8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+/* 3. Apple ECG Pulse Graph Waveform (shots/0633) */
+.nf-ecg-trace {
+  stroke-dasharray: 420;
+  stroke-dashoffset: 0;
+}
+
+.nf-ecg-dot {
+  opacity: 0.95;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  svg[data-motion="on"] .nf-ecg-trace {
+    animation: nf-ecg-sweep 2.8s linear infinite;
+  }
+  svg[data-motion="on"] .nf-ecg-glow-line {
+    animation: nf-ecg-sweep 2.8s linear infinite;
+  }
+  svg[data-motion="on"] .nf-ecg-dot {
+    offset-path: path("M 0 36 L 56 36 L 68 36 L 76 28 L 84 42 L 94 10 L 106 58 L 116 32 L 126 36 L 198 36 L 210 36 L 218 29 L 226 42 L 236 12 L 248 56 L 258 32 L 268 36 L 340 36 L 352 36 L 360 28 L 368 42 L 378 14 L 390 54 L 400 32 L 420 36");
+    animation: nf-ecg-dot-travel 2.8s linear infinite;
+  }
+}
+
+@keyframes nf-ecg-sweep {
+  0% {
+    stroke-dashoffset: 420;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes nf-ecg-dot-travel {
+  0% {
+    offset-distance: 0%;
+    opacity: 0.4;
+  }
+  10% {
+    opacity: 1;
+  }
+  92% {
+    opacity: 1;
+  }
+  100% {
+    offset-distance: 100%;
+    opacity: 0.2;
+  }
+}
+
+/* 4. Duolingo Spring-Bounce Copy Toast (shots/1864) */
+.nf-copy-toast {
+  position: fixed;
+  inset-block-end: 1.5rem;
+  inset-inline-start: 50%;
+  z-index: 60;
+  transform: translate3d(-50%, 16px, 0) scale(0.92);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 180ms ease-out,
+    transform 460ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition-timing-function: ease-out, var(--nf-spring-bounce);
+}
+
+.nf-copy-toast[data-open="true"] {
+  transform: translate3d(-50%, 0, 0) scale(1);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nf-copy-toast {
+    transform: translate3d(-50%, 0, 0) scale(1);
+    transition: opacity 160ms ease-out;
+  }
+}

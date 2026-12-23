@@ -10,6 +10,7 @@ import Discover from "./pages/Discover";
 import Trending from "./pages/Trending";
 import Patches from "./pages/Patches";
 import Spaces from "./pages/Spaces";
+import Seed from "./pages/Seed";
 import Families from "./pages/Families";
 import FamilyDetail from "./pages/FamilyDetail";
 import Search from "./pages/Search";
@@ -60,6 +61,7 @@ export default function App() {
             <Route path="/trending" element={<Trending />} />
             <Route path="/spaces" element={<Spaces />} />
             <Route path="/explorer/spaces" element={<Spaces />} />
+            <Route path="/seed" element={<Seed />} />
             <Route path="/patches" element={<Patches />} />
             <Route path="/families" element={<Families />} />
             <Route path="/families/:familyId" element={<FamilyDetail />} />

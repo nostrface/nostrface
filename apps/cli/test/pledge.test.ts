@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { rm, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -156,11 +156,38 @@ describe("nf pledge", () => {
     expect(parsed.plannedDownloads[0].modelId).toBe("BAAI/bge-m3");
   });
 
-  it("exits 0 immediately on `nf pledge --help` without starting a pledge", async () => {
-    const code = await main(["pledge", "--help"]);
-    expect(code).toBe(0);
-    const codeShort = await main(["pledge", "-h"]);
-    expect(codeShort).toBe(0);
+  it("exits 0 immediately on `nf pledge --help` and `nf help pledge` with focused help", async () => {
+    const chunks: string[] = [];
+    const origWrite = process.stdout.write.bind(process.stdout);
+    const spy = vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string | Uint8Array) => {
+      chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    }) as typeof process.stdout.write);
+    try {
+      expect(await main(["--help"])).toBe(0);
+      const topOut = chunks.join("");
+      expect(topOut).toContain("NostrFace CLI (nf)");
+      expect(topOut).toContain("Seed & Rescue:");
+      for (const line of topOut.trimEnd().split("\n")) {
+        expect(line.length).toBeLessThanOrEqual(80);
+      }
+
+      chunks.length = 0;
+      expect(await main(["pledge", "--help"])).toBe(0);
+      expect(chunks.join("")).toContain("nf pledge —");
+      expect(chunks.join("")).toContain("--disk <size>");
+
+      chunks.length = 0;
+      expect(await main(["pledge", "-h"])).toBe(0);
+      expect(chunks.join("")).toContain("nf pledge —");
+
+      chunks.length = 0;
+      expect(await main(["help", "pledge"])).toBe(0);
+      expect(chunks.join("")).toContain("nf pledge —");
+    } finally {
+      spy.mockRestore();
+      void origWrite;
+    }
   });
 
   it("ignores orphaned .part files in disk usage quota and defaults `nf pull` dir to ./org/repo", async () => {

@@ -13,6 +13,7 @@ import {
   Flame,
   GitBranch,
   Globe,
+  HeartHandshake,
   Layers,
   Menu,
   MessageSquare,
@@ -126,6 +127,13 @@ const NAV_DROPDOWNS: NavDropdownGroup[] = [
     id: "contribute",
     labelKey: "shell.nav.contribute",
     items: [
+      {
+        to: "/seed",
+        labelKey: "shell.nav.seed",
+        descKey: "shell.nav.desc.seed",
+        icon: <HeartHandshake className="w-3.5 h-3.5 text-ok shrink-0" aria-hidden="true" />,
+        match: (p) => p === "/seed",
+      },
       {
         to: "/archive",
         labelKey: "shell.nav.archive",

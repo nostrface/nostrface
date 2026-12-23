@@ -1130,6 +1130,21 @@ function buildPageOgSpec(slug: string, stats: RelayStats | null): PageOgSpec | n
   const endangeredVal = stats ? stats.endangered.toLocaleString("en-US") : "Tracked";
 
   switch (slug) {
+    case "seed":
+      return {
+        kicker: "RESCUE & SEED · ZERO-COORDINATOR P2P",
+        accent: "#39FF88",
+        title: "Rescue Endangered Open Weights",
+        subtitle:
+          "Dial your spare disk budget, auto-rescue 1–2 seeder AI swarms over BitTorrent v1+v2, and zero-copy cross-seed your local Hugging Face cache.",
+        cards: [
+          { label: "LIVE SEEDERS", value: seedersVal, sub: `${leechersVal} active leechers` },
+          { label: "ENDANGERED", value: endangeredVal, sub: "Priority auto-rescue pool", accent: "#FFB000" },
+          { label: "ZERO-DISK BUILD", value: "UP TO 4 TiB", sub: "BEP-52 hybrid streaming pack" },
+        ],
+        command: "nf pledge --disk 500G --upload-limit 5M",
+        routePath: "/seed",
+      };
     case "spaces":
       return {
         kicker: "NIP-5A · KIND:35128 STATIC SPACES",
@@ -2382,7 +2397,7 @@ export default {
       const cached = await cache.match(cacheKey);
       if (cached) return cached;
 
-      const needsStats = new Set(["models", "datasets", "discover", "discover-3d", "search", "swarm", "swarm-3d", "persistence", "donate"]).has(slug);
+      const needsStats = new Set(["models", "datasets", "discover", "discover-3d", "search", "swarm", "swarm-3d", "seed", "persistence", "donate"]).has(slug);
       const stats = needsStats ? await fetchRelayJson<RelayStats>("/stats.json", 120, ctx) : null;
       const spec = buildPageOgSpec(slug, stats);
       if (!spec) {
@@ -2475,6 +2490,7 @@ export default {
       "trending",
       "spaces",
       "explorer",
+      "seed",
       "patches",
       "families",
       "search",
@@ -2572,6 +2588,7 @@ export default {
       "/trending",
       "/spaces",
       "/explorer/spaces",
+      "/seed",
       "/patches",
       "/families",
       "/discover",
@@ -2669,6 +2686,14 @@ export default {
       pageOgImage = "https://nostrface.co/og/page/models.png";
       pageOgAlt = "Trending Open-Weight AI Models & Datasets on NostrFace";
       fallbackHtml = renderDiscoverSsr(stats, ssrOpts, query);
+    } else if (cleanPath === "/seed") {
+      pageTitle = "Rescue & Seed Endangered Open Weights — NostrFace";
+      pageDesc = stats
+        ? `Pledge spare disk space to auto-rescue endangered AI swarms across ${stats.totalArchives} SHA-256 verified archives (${stats.seeders} live seeders) with one nf command.`
+        : "Pledge spare disk space to auto-rescue endangered open-weight AI BitTorrent swarms with one command.";
+      pageOgImage = "https://nostrface.co/og/page/seed.png";
+      pageOgAlt = "Rescue & Seed Endangered Open Weights on NostrFace";
+      fallbackHtml = renderSwarmSsr(stats, ssrOpts);
     } else if (cleanPath === "/spaces" || cleanPath === "/explorer/spaces") {
       pageTitle = "Decentralized Static Spaces (NIP-5A kind:35128) — NostrFace";
       pageDesc =
