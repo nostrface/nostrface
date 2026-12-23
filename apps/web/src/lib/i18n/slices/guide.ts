@@ -1,4 +1,6 @@
 import type { MessageSlice } from "../../i18n-locales";
+import { guidePtBr } from "./guide.pt-br";
+import { guideJa } from "./guide.ja";
 
 /** Field manual chrome and dossier copy. Key prefix: guide. */
 const en: Record<string, string> = {
@@ -3989,4 +3991,4 @@ const zh: Record<string, string> = {
   "guide.ui.backToManual": "返回现场手册",
 };
 
-export const guide: MessageSlice = { en, fr, de, zh };
+export const guide: MessageSlice = { en, fr, de, zh, "pt-br": guidePtBr, ja: guideJa };

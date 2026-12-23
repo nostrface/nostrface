@@ -67,6 +67,8 @@ const DICTS: Record<Locale, Record<string, string>> = {
   fr: buildDict("fr"),
   de: buildDict("de"),
   zh: buildDict("zh"),
+  "pt-br": buildDict("pt-br"),
+  ja: buildDict("ja"),
 };
 
 export function isLocale(value: unknown): value is Locale {
@@ -78,13 +80,17 @@ function applyDocumentLang(locale: Locale): void {
   document.documentElement.lang = LOCALE_META[locale].htmlLang;
 }
 
-/** First supported language in `tags`, or null. `zh-Hant` and `fr_FR` count. */
+/** First supported language in `tags`, or null. `zh-Hant`, `fr_FR`, `pt-BR`, `pt`, and `ja-JP` count. */
 export function localeFromLanguageTags(tags: readonly string[]): Locale | null {
   for (const tag of tags) {
-    const base = String(tag ?? "")
+    const norm = String(tag ?? "")
+      .trim()
       .toLowerCase()
-      .split("-")[0]
-      ?.split("_")[0];
+      .replace(/_/g, "-");
+    if (!norm) continue;
+    if (isLocale(norm)) return norm;
+    const base = norm.split("-")[0];
+    if (base === "pt") return "pt-br";
     if (base && isLocale(base)) return base;
   }
   return null;
@@ -165,7 +171,7 @@ export function setLocale(locale: Locale): void {
   setLocalePreference(locale);
 }
 
-/** Advance en → fr → de → zh → en. */
+/** Advance en → fr → de → zh → pt-br → ja → en. */
 export function cycleLocale(): Locale {
   const i = LOCALE_IDS.indexOf(getLocale());
   const next = LOCALE_IDS[(i + 1) % LOCALE_IDS.length] ?? "en";
@@ -194,7 +200,7 @@ export function t(key: string, vars?: Record<string, string | number>): string {
 
 /**
  * Plural form. Looks up `key.one` when count is 1, otherwise `key.other`.
- * Chinese always uses `key.other`. `{count}` is interpolated along with `vars`.
+ * Chinese and Japanese always use `key.other`. `{count}` is interpolated along with `vars`.
  */
 export function tCount(
   key: string,
@@ -202,7 +208,7 @@ export function tCount(
   vars?: Record<string, string | number>,
 ): string {
   const locale = getLocale();
-  const form = locale === "zh" ? "other" : count === 1 ? "one" : "other";
+  const form = locale === "zh" || locale === "ja" ? "other" : count === 1 ? "one" : "other";
   const dict = DICTS[locale];
   const template =
     dict[`${key}.${form}`] ??

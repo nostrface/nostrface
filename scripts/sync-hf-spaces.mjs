@@ -54,6 +54,46 @@ export const STATIC_SPACE_ALLOWLIST = [
       "OpenEvals local coding & agentic LLM benchmark (DeepSWE + Terminal-Bench 2.1) filtered by GPU/Unified Memory.",
     allowFiles: null, // mirror all non-excluded static files (index.html, index.json, results.json, tb21.json, tb41.json, ple.json, etc.)
   },
+  {
+    repoId: "AxiomicLabs/Open_SLM_Leaderboard",
+    dTag: "open-slm-lb",
+    title: "Open SLM Leaderboard",
+    description:
+      "Open Small Language Model Leaderboard tracking compact local-first models across reasoning, coding, and efficiency.",
+    allowFiles: null,
+  },
+  {
+    repoId: "agent-memory-leaderboard/leaderboard",
+    dTag: "agent-mem-lb",
+    title: "Agent Memory Leaderboard",
+    description:
+      "Benchmark leaderboard evaluating long-horizon AI agent memory across three memory tracks.",
+    allowFiles: null,
+  },
+  {
+    repoId: "webgpu-kernels/diffusers.js",
+    dTag: "diffusers-js",
+    title: "Diffusers.js (WebGPU)",
+    description:
+      "Pure in-browser image, video, and music generation running locally on WebGPU with zero backend.",
+    allowFiles: null,
+  },
+  {
+    repoId: "multimodalart/jev-decision-index",
+    dTag: "jev-index",
+    title: "Jev Decision Index",
+    description:
+      "Interactive benchmark tracker and news index comparing open reproductions of Jev.",
+    allowFiles: null,
+  },
+  {
+    repoId: "Heronetic/ObviousQA-leaderboard",
+    dTag: "obviousqa-lb",
+    title: "ObviousQA Leaderboard",
+    description:
+      "Leaderboard, interactive quiz, and explorer for the ObviousQA commonsense benchmark.",
+    allowFiles: null,
+  },
 ];
 
 const EXCLUDE_RE = /(^|\/)(\.|__pycache__\/|id_rsa)|\.(pem|key|tmp|lock|part)$/;

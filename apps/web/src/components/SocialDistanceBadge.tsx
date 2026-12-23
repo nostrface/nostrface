@@ -20,7 +20,8 @@ function degreeOrdinal(n: number): string {
   const locale = getLocale();
   if (locale === "fr") return `${n}e`;
   if (locale === "de") return `${n}.`;
-  if (locale === "zh") return String(n);
+  if (locale === "pt-br") return `${n}º`;
+  if (locale === "zh" || locale === "ja") return String(n);
   const mod100 = n % 100;
   if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
   switch (n % 10) {

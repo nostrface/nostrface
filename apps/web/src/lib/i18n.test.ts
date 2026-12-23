@@ -60,7 +60,11 @@ describe("i18n locale store", () => {
     expect(localeFromLanguageTags(["fr-FR", "en"])).toBe("fr");
     expect(localeFromLanguageTags(["fr_FR"])).toBe("fr");
     expect(localeFromLanguageTags(["zh-Hant"])).toBe("zh");
-    expect(localeFromLanguageTags(["es-ES", "pt"])).toBeNull();
+    expect(localeFromLanguageTags(["pt-BR", "en"])).toBe("pt-br");
+    expect(localeFromLanguageTags(["pt_BR"])).toBe("pt-br");
+    expect(localeFromLanguageTags(["pt"])).toBe("pt-br");
+    expect(localeFromLanguageTags(["ja-JP", "en"])).toBe("ja");
+    expect(localeFromLanguageTags(["es-ES", "ko"])).toBeNull();
     expect(localeFromLanguageTags([])).toBeNull();
   });
 
@@ -80,11 +84,13 @@ describe("i18n locale store", () => {
     expect(getLocale()).toBe(localeFromLanguageTags(browserTags()) ?? "en");
   });
 
-  it("isLocale accepts en, fr, de, and zh", () => {
+  it("isLocale accepts en, fr, de, zh, pt-br, and ja", () => {
     expect(isLocale("en")).toBe(true);
     expect(isLocale("fr")).toBe(true);
     expect(isLocale("de")).toBe(true);
     expect(isLocale("zh")).toBe(true);
+    expect(isLocale("pt-br")).toBe(true);
+    expect(isLocale("ja")).toBe(true);
     expect(isLocale("es")).toBe(false);
     expect(isLocale(null)).toBe(false);
   });
@@ -127,13 +133,15 @@ describe("i18n locale store", () => {
     expect(getLocale()).toBe("en");
   });
 
-  it("cycleLocale walks en → fr → de → zh → en", () => {
+  it("cycleLocale walks en → fr → de → zh → pt-br → ja → en", () => {
     setLocale("en");
     expect(getLocale()).toBe("en");
     expect(cycleLocale()).toBe("fr");
     expect(cycleLocale()).toBe("de");
     expect(t("sound.on")).toBe("Ton an");
     expect(cycleLocale()).toBe("zh");
+    expect(cycleLocale()).toBe("pt-br");
+    expect(cycleLocale()).toBe("ja");
     expect(cycleLocale()).toBe("en");
   });
 });
@@ -175,7 +183,7 @@ describe("t() translation", () => {
         expect(previous, `duplicate key ${key} in ${previous} and ${name}`).toBeUndefined();
         seen.set(key, name);
       }
-      for (const locale of ["fr", "de", "zh"] as const) {
+      for (const locale of ["fr", "de", "zh", "pt-br", "ja"] as const) {
         expect(Object.keys(slice[locale]).sort(), `${name}.${locale}`).toEqual(enKeys);
         for (const key of enKeys) {
           const enHoles = slice.en[key].match(placeholder) ?? [];

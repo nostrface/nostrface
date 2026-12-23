@@ -62,6 +62,61 @@ export const PILOT_SPACES: PilotSpaceSeed[] = [
     category: "leaderboard",
     hfUrl: `${HF_ORIGIN}/spaces/OpenEvals/local-llm-leaderboard`,
   },
+  {
+    repoId: "AxiomicLabs/Open_SLM_Leaderboard",
+    org: "AxiomicLabs",
+    dTag: "open-slm-lb",
+    title: "Open SLM Leaderboard",
+    description:
+      "Open Small Language Model Leaderboard tracking compact local-first models across reasoning, coding, and edge efficiency.",
+    highlightFiles: ["index.html", "data.json"],
+    category: "leaderboard",
+    hfUrl: `${HF_ORIGIN}/spaces/AxiomicLabs/Open_SLM_Leaderboard`,
+  },
+  {
+    repoId: "agent-memory-leaderboard/leaderboard",
+    org: "agent-memory-leaderboard",
+    dTag: "agent-mem-lb",
+    title: "Agent Memory Leaderboard",
+    description:
+      "Benchmark leaderboard evaluating long-horizon AI agent memory across three memory tracks.",
+    highlightFiles: ["index.html", "data"],
+    category: "leaderboard",
+    hfUrl: `${HF_ORIGIN}/spaces/agent-memory-leaderboard/leaderboard`,
+  },
+  {
+    repoId: "webgpu-kernels/diffusers.js",
+    org: "webgpu-kernels",
+    dTag: "diffusers-js",
+    title: "Diffusers.js (WebGPU)",
+    description:
+      "Pure in-browser image, video, and music generation running locally on WebGPU with zero backend.",
+    highlightFiles: ["index.html", "assets"],
+    category: "tool",
+    hfUrl: `${HF_ORIGIN}/spaces/webgpu-kernels/diffusers.js`,
+  },
+  {
+    repoId: "multimodalart/jev-decision-index",
+    org: "multimodalart",
+    dTag: "jev-index",
+    title: "Jev Decision Index",
+    description:
+      "Interactive benchmark tracker and news index comparing open reproductions of Jev.",
+    highlightFiles: ["index.html", "data"],
+    category: "eval",
+    hfUrl: `${HF_ORIGIN}/spaces/multimodalart/jev-decision-index`,
+  },
+  {
+    repoId: "Heronetic/ObviousQA-leaderboard",
+    org: "Heronetic",
+    dTag: "obviousqa-lb",
+    title: "ObviousQA Leaderboard",
+    description:
+      "Leaderboard, interactive quiz, and explorer for the ObviousQA commonsense benchmark.",
+    highlightFiles: ["index.html", "data"],
+    category: "leaderboard",
+    hfUrl: `${HF_ORIGIN}/spaces/Heronetic/ObviousQA-leaderboard`,
+  },
 ];
 
 export interface ResolvedSpace {
