@@ -1227,7 +1227,12 @@ export function FamilyCanopyMini({
   const gradHex = sunlit ? spec.daylightHex : spec.pigmentHex;
 
   return (
-    <svg viewBox="0 0 240 76" className="w-full h-[74px] block select-none" aria-hidden="true">
+    <svg
+      viewBox="0 0 240 76"
+      preserveAspectRatio="xMidYMid meet"
+      className="w-full h-[76px] block select-none overflow-visible"
+      aria-hidden="true"
+    >
       <defs>
         <linearGradient id={`${miniPrefix}-sky`} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor={sunlit ? "#6a9ec2" : "#040814"} />
@@ -1245,8 +1250,8 @@ export function FamilyCanopyMini({
         </radialGradient>
       </defs>
 
-      <rect width="240" height="76" fill={`url(#${miniPrefix}-sky)`} />
-      {sunlit && <rect x="0" y="59" width="240" height="17" fill="#4f703f" />}
+      <rect x="-120" y="0" width="480" height="76" fill={`url(#${miniPrefix}-sky)`} />
+      {sunlit && <rect x="-120" y="59" width="480" height="17" fill="#4f703f" />}
 
       {/* Sunlit tiny sun + cloud vs night stars */}
       {sunlit ? (
@@ -1268,9 +1273,9 @@ export function FamilyCanopyMini({
       )}
 
       <line
-        x1="0"
+        x1="-120"
         y1="60"
-        x2="240"
+        x2="360"
         y2="60"
         stroke={sunlit ? "rgba(255,255,255,0.22)" : `${spec.pigmentHex}22`}
         strokeWidth="0.8"
