@@ -2507,7 +2507,11 @@ const xrayQueue = [];
 let xrayRunning = false;
 const xrayStats = { enabled: XRAY_ENABLED, queued: 0, completed: 0, failed: 0, active: null };
 
-export function xrayExitStatus(code) {
+export function xrayExitStatus(code, summary = null) {
+  const overall = String(summary?.overall_status || "").trim().toUpperCase();
+  if (overall === "PASS" || overall === "OK" || overall === "HEALTHY") return "healthy";
+  if (overall === "WARN" || overall === "WARNING") return "warning";
+  if (overall === "FAIL" || overall === "CRITICAL") return "critical";
   if (code === 0) return "healthy";
   if (code === 1) return "warning";
   if (code === 2) return "critical";
@@ -2534,12 +2538,22 @@ async function runWeightXraySidecar(item) {
   const tmpOut = path.join(os.tmpdir(), `nf-xray-${item.infoHash.slice(0, 12)}-${randomBytes(4).toString("hex")}`);
   mkdirSync(tmpOut, { recursive: true });
   try {
+    const args = [
+      "health",
+      item.hfRepoId,
+      "--out",
+      tmpOut,
+      "--mode",
+      "quick",
+      "--max-gb",
+      XRAY_MAX_GB,
+      "--quiet",
+    ];
+    if (item.commitSha && /^[0-9a-f]{7,40}$/i.test(item.commitSha)) {
+      args.push("--revision", item.commitSha);
+    }
     const exitCode = await new Promise((resolve, reject) => {
-      const child = spawn(
-        XRAY_BIN,
-        ["health", item.hfRepoId, "--out", tmpOut, "--mode", "quick", "--max-gb", XRAY_MAX_GB, "--quiet"],
-        { stdio: ["ignore", "ignore", "pipe"], env: process.env },
-      );
+      const child = spawn(XRAY_BIN, args, { stdio: ["ignore", "ignore", "pipe"], env: process.env });
       let stderr = "";
       child.stderr?.on("data", (d) => {
         if (stderr.length < 2048) stderr += String(d);
@@ -2568,7 +2582,7 @@ async function runWeightXraySidecar(item) {
       commitSha: item.commitSha,
       infoHash: item.infoHash,
       exitCode,
-      status: xrayExitStatus(exitCode),
+      status: xrayExitStatus(exitCode, summary),
       checkedAt: new Date().toISOString(),
       summary,
     };
