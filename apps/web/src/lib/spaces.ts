@@ -48,6 +48,7 @@ export interface PilotSpaceSeed {
   highlightFiles: string[];
   category: "leaderboard" | "eval" | "tool";
   hfUrl: string;
+  snapshotMode?: "docker-readonly";
 }
 
 export const PILOT_SPACES: PilotSpaceSeed[] = [
@@ -116,6 +117,18 @@ export const PILOT_SPACES: PilotSpaceSeed[] = [
     highlightFiles: ["index.html", "data"],
     category: "leaderboard",
     hfUrl: `${HF_ORIGIN}/spaces/Heronetic/ObviousQA-leaderboard`,
+  },
+  {
+    repoId: "harness-hub/harness-leaderboard",
+    org: "harness-hub",
+    dTag: "harness-lb",
+    title: "Harness Leaderboard",
+    description:
+      "Read-only static snapshot of the Harness Hub coding-agent leaderboard (board.html + logos + latest JSON snapshot; OAuth voting/community disabled).",
+    highlightFiles: ["index.html", "api/latest", "page-data", "logos"],
+    category: "leaderboard",
+    hfUrl: `${HF_ORIGIN}/spaces/harness-hub/harness-leaderboard`,
+    snapshotMode: "docker-readonly",
   },
 ];
 

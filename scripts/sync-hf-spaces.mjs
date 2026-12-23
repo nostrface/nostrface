@@ -2,9 +2,10 @@
 /**
  * NostrFace Decentralized Static Spaces Mirror (NIP-5A kind:35128 + Blossom).
  *
- * Mirrors curated `sdk === "static"` Hugging Face Spaces (leaderboards, eval viewers,
- * pure-JS tools) onto NIP-5A Named Nsites (`kind:35128`) with mirror-first / claim-later
- * handoff. Strictly skips Gradio, Streamlit, Docker, and GPU Spaces.
+ * Mirrors curated `sdk === "static"` Hugging Face Spaces AND explicitly allowlisted
+ * `docker-snapshot` Spaces (Docker shell + static HTML frontend + read-only JSON APIs)
+ * onto NIP-5A Named Nsites (`kind:35128`) with mirror-first / claim-later handoff.
+ * Strictly skips unconfigured Gradio, Streamlit, Docker, and GPU Spaces.
  *
  * Usage:
  *   node scripts/sync-hf-spaces.mjs [--dry-run] [--force] [--space OpenEvals/local-llm-leaderboard]
@@ -39,24 +40,33 @@ export const DEFAULT_RELAYS = (
   .map((s) => s.trim())
   .filter(Boolean);
 
-const USER_AGENT = "nostrface-spaces-mirror/1.0";
+export const PUBLIC_SPACE_MAX_FILES = 200;
+export const PUBLIC_SPACE_MAX_BYTES = 100 * 1024 * 1024; // 100 MiB
+
+const USER_AGENT = "nostrface-spaces-mirror/1.1";
+const HF_SPACE_HOST_RE = /^https:\/\/[a-z0-9][a-z0-9-]{0,120}\.hf\.space$/i;
 
 /**
- * Curated allowlist of `sdk: "static"` Hugging Face Spaces.
+ * Curated allowlist of Hugging Face Spaces.
+ * - `mode: "static"` (default): requires `sdk === "static"`.
+ * - `mode: "docker-snapshot"`: declarative recipe for Docker-wrapped static frontends
+ *   backed by read-only JSON APIs (`repoAssets`, `apiSnapshots`, `readonlyShim`).
  * Every `d` tag MUST match `^[a-z0-9-]{1,13}$` and NOT end with `-` (NIP-5A DNS label limit).
  */
 export const STATIC_SPACE_ALLOWLIST = [
   {
     repoId: "OpenEvals/local-llm-leaderboard",
     dTag: "local-llm-lb",
+    mode: "static",
     title: "Local LLM Leaderboard",
     description:
       "OpenEvals local coding & agentic LLM benchmark (DeepSWE + Terminal-Bench 2.1) filtered by GPU/Unified Memory.",
-    allowFiles: null, // mirror all non-excluded static files (index.html, index.json, results.json, tb21.json, tb41.json, ple.json, etc.)
+    allowFiles: null,
   },
   {
     repoId: "AxiomicLabs/Open_SLM_Leaderboard",
     dTag: "open-slm-lb",
+    mode: "static",
     title: "Open SLM Leaderboard",
     description:
       "Open Small Language Model Leaderboard tracking compact local-first models across reasoning, coding, and efficiency.",
@@ -65,6 +75,7 @@ export const STATIC_SPACE_ALLOWLIST = [
   {
     repoId: "agent-memory-leaderboard/leaderboard",
     dTag: "agent-mem-lb",
+    mode: "static",
     title: "Agent Memory Leaderboard",
     description:
       "Benchmark leaderboard evaluating long-horizon AI agent memory across three memory tracks.",
@@ -73,6 +84,7 @@ export const STATIC_SPACE_ALLOWLIST = [
   {
     repoId: "webgpu-kernels/diffusers.js",
     dTag: "diffusers-js",
+    mode: "static",
     title: "Diffusers.js (WebGPU)",
     description:
       "Pure in-browser image, video, and music generation running locally on WebGPU with zero backend.",
@@ -81,6 +93,7 @@ export const STATIC_SPACE_ALLOWLIST = [
   {
     repoId: "multimodalart/jev-decision-index",
     dTag: "jev-index",
+    mode: "static",
     title: "Jev Decision Index",
     description:
       "Interactive benchmark tracker and news index comparing open reproductions of Jev.",
@@ -89,12 +102,49 @@ export const STATIC_SPACE_ALLOWLIST = [
   {
     repoId: "Heronetic/ObviousQA-leaderboard",
     dTag: "obviousqa-lb",
+    mode: "static",
     title: "ObviousQA Leaderboard",
     description:
       "Leaderboard, interactive quiz, and explorer for the ObviousQA commonsense benchmark.",
     allowFiles: null,
   },
+  {
+    repoId: "harness-hub/harness-leaderboard",
+    dTag: "harness-lb",
+    mode: "docker-snapshot",
+    title: "Harness Leaderboard",
+    description:
+      "Read-only static snapshot of the Harness Hub coding-agent leaderboard (board.html + logos + latest JSON snapshot; OAuth voting/community disabled).",
+    spaceHost: "https://" + "harness-hub-harness-leaderboard.hf.space",
+    repoAssets: [
+      { from: "space/static/board.html", to: "/index.html" },
+      { from: "space/static/logos", to: "/logos" },
+    ],
+    apiSnapshots: [
+      { path: "/api/latest", followPointers: ["rest"], freshnessField: "generated_at" },
+      { path: "/api/index", optional: true },
+    ],
+    readonlyShim: {
+      stubEndpoints: ["/api/visit"],
+      disableSelectors: [
+        "a[href*='/community']",
+        "[data-route='/community']",
+        "button[data-action='arena-vote']",
+        "#arena-vote",
+        ".arena-vote",
+      ],
+      upstreamCta: "Vote or submit on Hugging Face",
+    },
+  },
 ];
+
+export const SPACE_RECIPES = STATIC_SPACE_ALLOWLIST;
+
+export function findSpaceRecipe(repoId) {
+  const clean = String(repoId || "").trim().toLowerCase();
+  if (!clean) return null;
+  return SPACE_RECIPES.find((s) => s.repoId.toLowerCase() === clean) || null;
+}
 
 const EXCLUDE_RE = /(^|\/)(\.|__pycache__\/|id_rsa)|\.(pem|key|tmp|lock|part)$/;
 const D_TAG_RE = /^[a-z0-9-]{1,13}$/;
@@ -109,15 +159,61 @@ function escapeHtmlAttr(str) {
 }
 
 /**
+ * Derive a deterministic, valid NIP-5A `d` tag (`^[a-z0-9-]{1,13}$`, no trailing `-`)
+ * from an arbitrary `<org>/<space>` identifier.
+ */
+export function suggestSpaceDTag(repoId) {
+  const recipe = findSpaceRecipe(repoId);
+  if (recipe && isValidNsiteDTag(recipe.dTag)) return recipe.dTag;
+  const raw = String(repoId || "").trim();
+  const spacePart = raw.includes("/") ? raw.split("/").slice(1).join("-") : raw;
+  const slug = spacePart
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (slug && slug.length <= 13 && isValidNsiteDTag(slug)) return slug;
+  const hash4 = createHash("sha256").update(raw.toLowerCase()).digest("hex").slice(0, 4);
+  const prefix = (slug || "space").slice(0, 8).replace(/-+$/g, "") || "sp";
+  const candidate = `${prefix}-${hash4}`.slice(0, 13).replace(/-+$/g, "");
+  return isValidNsiteDTag(candidate) ? candidate : `sp-${hash4}`;
+}
+
+/**
+ * Compute and validate the default Hugging Face Space runtime host (`https://<org>-<space>.hf.space`).
+ */
+export function resolveSpaceHost(entry) {
+  const explicit = String(entry?.spaceHost || "").trim().replace(/\/+$/, "");
+  let host = explicit;
+  if (!host) {
+    const slug = String(entry?.repoId || "")
+      .trim()
+      .toLowerCase()
+      .replace(/\//g, "-")
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    host = `https://${slug}.hf.space`;
+  }
+  if (!HF_SPACE_HOST_RE.test(host)) {
+    throw new Error(`Disallowed Space runtime host "${host}" (must be https://<slug>.hf.space)`);
+  }
+  return host;
+}
+
+/**
  * Inject a compact, self-contained NostrFace mirror ribbon (inline SVG logo +
  * backlinks to nostrface.co) into mirrored static Space HTML pages.
  * Idempotent: skips if already injected. Never applied to non-HTML files.
  */
-export function injectNostrFaceMirrorBar(html, { repoId = "" } = {}) {
+export function injectNostrFaceMirrorBar(html, { repoId = "", generatedAt = "", snapshotMode = "" } = {}) {
   if (typeof html !== "string" || !html || html.includes('id="nf-mirror-bar"')) {
     return html;
   }
   const safeRepo = escapeHtmlAttr(repoId);
+  const safeSnap =
+    snapshotMode === "docker-readonly"
+      ? `<span style="color:#fbbf24;font-size:10px;border:1px solid rgba(251,191,36,0.35);background:rgba(251,191,36,0.1);padding:1px 6px;border-radius:3px;">Read-Only Snapshot${generatedAt ? ` · ${escapeHtmlAttr(generatedAt.slice(0, 10))}` : ""}</span>`
+      : "";
   const ribbon =
     `<div id="nf-mirror-bar" style="position:relative;z-index:2147483647;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:7px 14px;background:#07090b;color:#e5e7eb;border-bottom:1px solid rgba(57,255,136,0.32);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;line-height:1.3;">` +
     `<div style="display:flex;align-items:center;gap:9px;min-width:0;flex-wrap:wrap;">` +
@@ -132,6 +228,7 @@ export function injectNostrFaceMirrorBar(html, { repoId = "" } = {}) {
     `<span>Published by NostrFace</span>` +
     `</a>` +
     `<span style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:3px;border:1px solid rgba(57,255,136,0.4);background:rgba(57,255,136,0.1);color:#39ff88;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;">NIP-5A</span>` +
+    safeSnap +
     (safeRepo ? `<span style="color:#9ca3af;font-size:11px;">hf:${safeRepo}</span>` : "") +
     `</div>` +
     `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">` +
@@ -147,6 +244,42 @@ export function injectNostrFaceMirrorBar(html, { repoId = "" } = {}) {
     return html.slice(0, insertAt) + "\n" + ribbon + "\n" + html.slice(insertAt);
   }
   return ribbon + "\n" + html;
+}
+
+/**
+ * Inject a lightweight read-only shim for `docker-snapshot` Spaces:
+ * - Stubs configured telemetry/write endpoints (`stubEndpoints`) so `fetch` returns 200 `{}` cleanly
+ * - Disables OAuth/voting controls via CSS selectors (`disableSelectors`)
+ */
+export function injectReadonlySnapshotShim(html, shim = null) {
+  if (typeof html !== "string" || !html || !shim || html.includes('id="nf-readonly-shim"')) {
+    return html;
+  }
+  const stubs = Array.isArray(shim.stubEndpoints)
+    ? shim.stubEndpoints.map((s) => String(s || "").trim()).filter(Boolean)
+    : [];
+  const selectors = Array.isArray(shim.disableSelectors)
+    ? shim.disableSelectors.map((s) => String(s || "").trim()).filter(Boolean)
+    : [];
+  if (stubs.length === 0 && selectors.length === 0) return html;
+
+  const parts = [];
+  if (selectors.length > 0) {
+    const safeCss = selectors.join(", ") + " { opacity: 0.42 !important; pointer-events: none !important; cursor: not-allowed !important; }";
+    parts.push(`<style id="nf-readonly-style">${safeCss}</style>`);
+  }
+  if (stubs.length > 0) {
+    const stubsJson = JSON.stringify(stubs).replace(/</g, "\\u003c");
+    parts.push(
+      `<script id="nf-readonly-shim">(function(){var stubs=${stubsJson};var orig=window.fetch;if(typeof orig!=="function")return;window.fetch=function(input,init){try{var raw=typeof input==="string"?input:(input&&input.url)||"";var u=new URL(raw,location.href);if(u.origin===location.origin&&stubs.some(function(p){return u.pathname===p||u.pathname.indexOf(p+"/")===0;})){return Promise.resolve(new Response("{}",{status:200,headers:{"Content-Type":"application/json"}}));}}catch(e){}return orig.apply(this,arguments);};})();</script>`,
+    );
+  }
+  const snippet = parts.join("\n");
+  const headClose = html.match(/<\/head>/i);
+  if (headClose && headClose.index !== undefined) {
+    return html.slice(0, headClose.index) + "\n" + snippet + "\n" + html.slice(headClose.index);
+  }
+  return snippet + "\n" + html;
 }
 
 export function isValidNsiteDTag(dTag) {
@@ -213,9 +346,11 @@ function hfHeaders() {
 }
 
 /**
- * Validate Hugging Face Space metadata — strictly allow only `sdk === "static"`.
+ * Validate Hugging Face Space metadata against the entry's expected mode:
+ * - `"static"`: strictly requires `sdk === "static"`
+ * - `"docker-snapshot"`: requires `sdk === "docker"` (or `"static"`) and public access
  */
-export function assertStaticSpaceMeta(meta, repoId) {
+export function assertSpaceMeta(meta, repoId, mode = "static") {
   if (!meta || typeof meta !== "object") {
     throw new Error(`Empty Space metadata for ${repoId}`);
   }
@@ -223,12 +358,16 @@ export function assertStaticSpaceMeta(meta, repoId) {
     throw new Error(`Space ${repoId} is private or gated`);
   }
   const sdk = String(meta.sdk || "").trim().toLowerCase();
-  if (sdk !== "static") {
+  if (mode === "docker-snapshot") {
+    if (sdk !== "docker" && sdk !== "static") {
+      throw new Error(`Space ${repoId} uses sdk="${sdk || "unknown"}" (docker-snapshot requires sdk="docker" or "static")`);
+    }
+  } else if (sdk !== "static") {
     throw new Error(`Space ${repoId} uses sdk="${sdk || "unknown"}" (only sdk="static" is allowed; skipping Gradio/Docker/GPU)`);
   }
   return {
     repoId,
-    sdk: "static",
+    sdk: sdk || "static",
     sha: String(meta.sha || "").trim(),
     lastModified: String(meta.lastModified || "").trim(),
     title: String(meta.cardData?.title || "").trim(),
@@ -236,12 +375,20 @@ export function assertStaticSpaceMeta(meta, repoId) {
   };
 }
 
-export async function fetchHfSpaceMeta(repoId, fetchImpl = fetch, hfOrigin = DEFAULT_HF_ORIGIN) {
+/**
+ * Validate Hugging Face Space metadata — strictly allow only `sdk === "static"`.
+ */
+export function assertStaticSpaceMeta(meta, repoId) {
+  return assertSpaceMeta(meta, repoId, "static");
+}
+
+export async function fetchHfSpaceMeta(repoId, fetchImpl = fetch, hfOrigin = DEFAULT_HF_ORIGIN, mode = "static") {
   const url = `${hfOrigin}/api/spaces/${repoId}`;
   const res = await fetchImpl(url, { headers: hfHeaders(), signal: AbortSignal.timeout(20_000) });
+  if (res.status === 404) throw new Error(`Space not found on Hugging Face: ${repoId}`);
   if (!res.ok) throw new Error(`HF Spaces API HTTP ${res.status} for ${repoId}`);
   const meta = await res.json();
-  return assertStaticSpaceMeta(meta, repoId);
+  return assertSpaceMeta(meta, repoId, mode);
 }
 
 export async function fetchHfSpaceTree(repoId, sha = "main", fetchImpl = fetch, hfOrigin = DEFAULT_HF_ORIGIN) {
@@ -288,7 +435,12 @@ export function guessContentType(filePath) {
     ".txt": "text/plain; charset=utf-8",
     ".csv": "text/csv; charset=utf-8",
   };
-  return map[ext] || "application/octet-stream";
+  if (map[ext]) return map[ext];
+  // Extensionless API snapshot paths like `/api/latest` or `/api/index` are JSON
+  if (filePath.startsWith("/api/") || filePath.startsWith("api/")) {
+    return "application/json; charset=utf-8";
+  }
+  return "application/octet-stream";
 }
 
 /**
@@ -375,6 +527,7 @@ export function buildNamedNsiteEvent(
     description,
     lastModified,
     commitSha,
+    snapshotMode = "",
     blossomServers = [DEFAULT_BLOSSOM_SERVER],
     files,
     mirror = true,
@@ -393,6 +546,7 @@ export function buildNamedNsiteEvent(
     ["source", `hf:${repoId}`],
   ];
   if (mirror) tags.push(["mirror", "true"]);
+  if (snapshotMode) tags.push(["snapshot_mode", snapshotMode]);
   if (title) tags.push(["title", title]);
   if (description) tags.push(["description", description]);
   if (lastModified) tags.push(["last_modified", lastModified]);
@@ -416,6 +570,99 @@ export function buildNamedNsiteEvent(
   );
 }
 
+/**
+ * Expand declarative `repoAssets` rules (`{ from, to }`) against the HF repo tree.
+ */
+export function mapRepoAssets(allFiles, repoAssets) {
+  const mapped = [];
+  const seenDest = new Set();
+  for (const rule of repoAssets || []) {
+    const fromClean = String(rule.from || "").replace(/^\/+|\/+$/g, "");
+    const toClean = String(rule.to || "").replace(/^\/+|\/+$/g, "");
+    if (!fromClean || !toClean) continue;
+
+    // Exact file match
+    const exact = allFiles.find((f) => f.path === fromClean);
+    if (exact) {
+      if (!seenDest.has(toClean)) {
+        seenDest.add(toClean);
+        mapped.push({ srcPath: exact.path, destPath: toClean, size: exact.size });
+      }
+      continue;
+    }
+
+    // Directory prefix match
+    const prefix = `${fromClean}/`;
+    for (const f of allFiles) {
+      if (!f.path.startsWith(prefix)) continue;
+      if (!shouldIncludeSpaceFile(f.path, null)) continue;
+      const rel = f.path.slice(prefix.length);
+      const destPath = `${toClean}/${rel}`;
+      if (!seenDest.has(destPath)) {
+        seenDest.add(destPath);
+        mapped.push({ srcPath: f.path, destPath, size: f.size });
+      }
+    }
+  }
+  return mapped;
+}
+
+/**
+ * Fetch live read-only JSON snapshots from a `docker-snapshot` Space runtime host,
+ * following any configured JSON pointer fields (e.g. `rest: "/page-data/<hash>.json"`).
+ */
+async function fetchApiSnapshots(entry, fetchImpl) {
+  const spaceHost = resolveSpaceHost(entry);
+  const snapshots = [];
+  const seenPaths = new Set();
+  let generatedAt = "";
+
+  const fetchOnePath = async (relPath, optional = false) => {
+    const norm = relPath.startsWith("/") ? relPath : `/${relPath}`;
+    if (norm.includes("..")) throw new Error(`Invalid snapshot path: ${relPath}`);
+    if (seenPaths.has(norm)) return null;
+    seenPaths.add(norm);
+    const url = `${spaceHost}${norm}`;
+    const res = await fetchImpl(url, {
+      headers: { "User-Agent": USER_AGENT, Accept: "application/json,*/*" },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) {
+      if (optional) return null;
+      throw new Error(`Space snapshot endpoint ${url} returned HTTP ${res.status}`);
+    }
+    const bytes = Buffer.from(await res.arrayBuffer());
+    snapshots.push({ destPath: norm.replace(/^\/+/, ""), bytes });
+    return bytes;
+  };
+
+  for (const spec of entry.apiSnapshots || []) {
+    const bytes = await fetchOnePath(spec.path, Boolean(spec.optional));
+    if (!bytes) continue;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(bytes.toString("utf8"));
+    } catch {
+      parsed = null;
+    }
+    if (parsed && typeof parsed === "object") {
+      if (spec.freshnessField && typeof parsed[spec.freshnessField] === "string" && !generatedAt) {
+        generatedAt = parsed[spec.freshnessField].trim();
+      }
+      if (Array.isArray(spec.followPointers)) {
+        for (const field of spec.followPointers) {
+          const ptr = parsed[field];
+          if (typeof ptr === "string" && ptr.startsWith("/") && !ptr.startsWith("//")) {
+            await fetchOnePath(ptr, false);
+          }
+        }
+      }
+    }
+  }
+
+  return { snapshots, generatedAt, spaceHost };
+}
+
 export async function syncOneSpace(entry, opts = {}) {
   const {
     blossomServer = DEFAULT_BLOSSOM_SERVER,
@@ -424,6 +671,9 @@ export async function syncOneSpace(entry, opts = {}) {
     dryRun = false,
     force = false,
     prevState = null,
+    enforcePublicCaps = false,
+    maxFiles = PUBLIC_SPACE_MAX_FILES,
+    maxBytes = PUBLIC_SPACE_MAX_BYTES,
     fetchImpl = fetch,
     publishEvent = null,
   } = opts;
@@ -432,47 +682,81 @@ export async function syncOneSpace(entry, opts = {}) {
     throw new Error(`Invalid dTag "${entry.dTag}" for ${entry.repoId}`);
   }
 
-  const meta = await fetchHfSpaceMeta(entry.repoId, fetchImpl, hfOrigin);
+  const mode = entry.mode === "docker-snapshot" ? "docker-snapshot" : "static";
+  const meta = await fetchHfSpaceMeta(entry.repoId, fetchImpl, hfOrigin, mode);
+
+  let apiSnapshots = [];
+  let generatedAt = "";
+  if (mode === "docker-snapshot") {
+    const snap = await fetchApiSnapshots(entry, fetchImpl);
+    apiSnapshots = snap.snapshots;
+    generatedAt = snap.generatedAt;
+  }
+
+  const effectiveLastModified = generatedAt || meta.lastModified;
+
   if (
     !force &&
     prevState &&
     prevState.lastModified &&
-    meta.lastModified &&
-    prevState.lastModified === meta.lastModified &&
+    effectiveLastModified &&
+    prevState.lastModified === effectiveLastModified &&
     (!meta.sha || prevState.sha === meta.sha)
   ) {
     return {
       repoId: entry.repoId,
       dTag: entry.dTag,
+      mode,
       status: "unchanged",
-      lastModified: meta.lastModified,
+      lastModified: effectiveLastModified,
       sha: meta.sha,
     };
   }
 
   const allFiles = await fetchHfSpaceTree(entry.repoId, meta.sha || "main", fetchImpl, hfOrigin);
-  const selected = allFiles.filter((f) => shouldIncludeSpaceFile(f.path, entry.allowFiles));
-  if (selected.length === 0) {
+  const filesToFetch =
+    mode === "docker-snapshot"
+      ? mapRepoAssets(allFiles, entry.repoAssets)
+      : allFiles
+          .filter((f) => shouldIncludeSpaceFile(f.path, entry.allowFiles))
+          .map((f) => ({ srcPath: f.path, destPath: f.path, size: f.size }));
+
+  const totalCount = filesToFetch.length + apiSnapshots.length;
+  if (totalCount === 0) {
     throw new Error(`No static files found for ${entry.repoId}`);
+  }
+  if (enforcePublicCaps && totalCount > maxFiles) {
+    throw new Error(`Space ${entry.repoId} has ${totalCount} files (exceeds ${maxFiles}-file static Space cap)`);
   }
 
   const uploadedFiles = [];
   let dedupedCount = 0;
   let uploadedCount = 0;
+  let totalBytes = 0;
 
-  for (const f of selected) {
-    const encPath = f.path.split("/").map(encodeURIComponent).join("/");
-    const rawUrl = `${hfOrigin}/spaces/${entry.repoId}/resolve/${encodeURIComponent(meta.sha || "main")}/${encPath}`;
-    const res = await fetchImpl(rawUrl, { headers: hfHeaders(), signal: AbortSignal.timeout(60_000) });
-    if (!res.ok) throw new Error(`Failed to fetch ${f.path} (HTTP ${res.status})`);
-    let bytes = Buffer.from(await res.arrayBuffer());
-    if (HTML_FILE_RE.test(f.path)) {
-      const injected = injectNostrFaceMirrorBar(bytes.toString("utf8"), { repoId: entry.repoId });
-      bytes = Buffer.from(injected, "utf8");
+  const pushAndUpload = async (destPath, rawBytes) => {
+    let bytes = rawBytes;
+    if (HTML_FILE_RE.test(destPath)) {
+      let html = bytes.toString("utf8");
+      if (mode === "docker-snapshot" && entry.readonlyShim) {
+        html = injectReadonlySnapshotShim(html, entry.readonlyShim);
+      }
+      html = injectNostrFaceMirrorBar(html, {
+        repoId: entry.repoId,
+        generatedAt,
+        snapshotMode: mode === "docker-snapshot" ? "docker-readonly" : "",
+      });
+      bytes = Buffer.from(html, "utf8");
+    }
+    totalBytes += bytes.byteLength;
+    if (enforcePublicCaps && totalBytes > maxBytes) {
+      throw new Error(
+        `Space ${entry.repoId} exceeds ${(maxBytes / (1024 * 1024)).toFixed(0)} MiB static Space size cap`,
+      );
     }
     const up = await uploadBlobDeduped({
       bytes,
-      filePath: f.path,
+      filePath: destPath,
       blossomServer,
       sk,
       dryRun,
@@ -480,7 +764,19 @@ export async function syncOneSpace(entry, opts = {}) {
     });
     if (up.deduped) dedupedCount++;
     if (up.uploaded) uploadedCount++;
-    uploadedFiles.push({ path: f.path, sha256: up.sha256, size: bytes.byteLength });
+    uploadedFiles.push({ path: destPath, sha256: up.sha256, size: bytes.byteLength });
+  };
+
+  for (const f of filesToFetch) {
+    const encPath = f.srcPath.split("/").map(encodeURIComponent).join("/");
+    const rawUrl = `${hfOrigin}/spaces/${entry.repoId}/resolve/${encodeURIComponent(meta.sha || "main")}/${encPath}`;
+    const res = await fetchImpl(rawUrl, { headers: hfHeaders(), signal: AbortSignal.timeout(60_000) });
+    if (!res.ok) throw new Error(`Failed to fetch ${f.srcPath} (HTTP ${res.status})`);
+    await pushAndUpload(f.destPath, Buffer.from(await res.arrayBuffer()));
+  }
+
+  for (const snap of apiSnapshots) {
+    await pushAndUpload(snap.destPath, snap.bytes);
   }
 
   let event = null;
@@ -492,8 +788,9 @@ export async function syncOneSpace(entry, opts = {}) {
         repoId: entry.repoId,
         title: entry.title || meta.title || entry.repoId,
         description: entry.description || meta.shortDescription || "",
-        lastModified: meta.lastModified,
+        lastModified: effectiveLastModified,
         commitSha: meta.sha,
+        snapshotMode: mode === "docker-snapshot" ? "docker-readonly" : "",
         blossomServers: [blossomServer],
         files: uploadedFiles,
         mirror: true,
@@ -509,10 +806,12 @@ export async function syncOneSpace(entry, opts = {}) {
   return {
     repoId: entry.repoId,
     dTag: entry.dTag,
+    mode,
     status: dryRun ? "dry_run" : "synced",
-    lastModified: meta.lastModified,
+    lastModified: effectiveLastModified,
     sha: meta.sha,
     filesCount: uploadedFiles.length,
+    totalBytes,
     uploadedCount,
     dedupedCount,
     eventId: event?.id || null,

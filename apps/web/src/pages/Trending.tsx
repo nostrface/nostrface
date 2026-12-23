@@ -49,6 +49,12 @@ import {
 
 type TrendingMode = "now" | "evals" | "liked" | "swarms";
 const PER_PAGE = 30;
+const UNCENSORED_RE = /\b(uncensored|abliterated|obliterated|obliteratus|heretic|lorablated)\b/i;
+
+function isUncensoredModel(m: { modelId: string; title: string; tags?: string[] }): boolean {
+  const hay = `${m.modelId} ${m.title} ${(m.tags ?? []).join(" ")}`;
+  return UNCENSORED_RE.test(hay);
+}
 
 export default function Trending() {
   const t = useT();
@@ -64,21 +70,30 @@ export default function Trending() {
   const hwRaw = params.get("hw")?.trim().toLowerCase() ?? null;
   const hw: HardwareTierId | null =
     type === "dataset" ? null : isHardwareTierId(hwRaw) ? hwRaw : null;
+  const uncensored = type === "dataset" ? false : params.get("uncensored") === "1";
   const pageParam = Math.max(1, Number(params.get("page")) || 1);
 
-  const update = (patch: { mode?: TrendingMode; type?: FacetType; hw?: HardwareTierId | null; page?: number }) => {
+  const update = (patch: {
+    mode?: TrendingMode;
+    type?: FacetType;
+    hw?: HardwareTierId | null;
+    uncensored?: boolean;
+    page?: number;
+  }) => {
     const nextMode = patch.mode ?? mode;
     const nextType = patch.type ?? type;
     let nextHw = patch.hw !== undefined ? patch.hw : hw;
-    if (nextType === "dataset") nextHw = null;
-    if (patch.hw && nextType === "dataset") {
-      // selecting a hardware tier implicitly switches to models
+    let nextUncensored = patch.uncensored !== undefined ? patch.uncensored : uncensored;
+    if (nextType === "dataset") {
+      nextHw = null;
+      nextUncensored = false;
     }
     const nextPage = patch.page ?? 1;
     const p = new URLSearchParams();
     if (nextMode !== "now") p.set("mode", nextMode);
     if (nextType !== "all") p.set("type", nextType);
     if (nextHw) p.set("hw", nextHw);
+    if (nextUncensored) p.set("uncensored", "1");
     if (nextPage > 1) p.set("page", String(nextPage));
     setParams(p, { replace: true });
   };
@@ -168,6 +183,16 @@ export default function Trending() {
     return counts;
   }, [dedupedRows, evalByHash, mode]);
 
+  const uncensoredCount = useMemo(() => {
+    let n = 0;
+    for (const r of dedupedRows) {
+      if (r.m.type !== "model") continue;
+      if (mode === "evals" && !evalByHash.has(r.m.infoHashHex.toLowerCase())) continue;
+      if (isUncensoredModel(r.m)) n += 1;
+    }
+    return n;
+  }, [dedupedRows, evalByHash, mode]);
+
   const ranked = useMemo(() => {
     const nowSec = Math.floor(Date.now() / 1000);
     const maxRamGb = hw ? HARDWARE_TIER_BY_ID[hw].ramGb : null;
@@ -176,6 +201,7 @@ export default function Trending() {
       if (type !== "all" && r.m.type !== type) return false;
       const evalEntry = evalByHash.get(r.m.infoHashHex.toLowerCase()) ?? null;
       if (mode === "evals" && !evalEntry) return false;
+      if (uncensored && (r.m.type !== "model" || !isUncensoredModel(r.m))) return false;
       if (hw && !fitsHardwareTier(r.m, hw, evalEntry)) return false;
       return true;
     });
@@ -219,7 +245,7 @@ export default function Trending() {
       );
     }
     return out;
-  }, [dedupedRows, evalByHash, type, hw, mode]);
+  }, [dedupedRows, evalByHash, type, hw, uncensored, mode]);
 
   const paged = paginate(ranked, PER_PAGE, pageParam);
   const rankOffset = (paged.page - 1) * PER_PAGE;
@@ -283,16 +309,34 @@ export default function Trending() {
             ]}
           />
 
-          <Segmented<FacetType>
-            ariaLabel={t("browse.search.typeAria")}
-            value={type}
-            onChange={(v) => update({ type: v })}
-            options={[
-              { value: "all", label: t("browse.count.all", { count: typeCounts.all, more: "" }) },
-              { value: "model", label: t("browse.count.models", { count: typeCounts.model, more: "" }) },
-              { value: "dataset", label: t("browse.count.datasets", { count: typeCounts.dataset, more: "" }) },
-            ]}
-          />
+          <div className="flex items-center gap-2 flex-wrap">
+            {type !== "dataset" && (uncensoredCount > 0 || uncensored) && (
+              <button
+                type="button"
+                aria-pressed={uncensored}
+                onClick={() => update({ uncensored: !uncensored })}
+                className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
+                  uncensored
+                    ? "border-warn/60 bg-warn-tint text-warn"
+                    : "border-edge bg-panel text-ink-dim hover:border-edge-strong hover:text-ink"
+                }`}
+                title="Filter uncensored / abliterated / heretic / obliteratus models"
+              >
+                <span>Uncensored / Abliterated</span>
+                <span className="tabular-nums opacity-80">({uncensoredCount})</span>
+              </button>
+            )}
+            <Segmented<FacetType>
+              ariaLabel={t("browse.search.typeAria")}
+              value={type}
+              onChange={(v) => update({ type: v })}
+              options={[
+                { value: "all", label: t("browse.count.all", { count: typeCounts.all, more: "" }) },
+                { value: "model", label: t("browse.count.models", { count: typeCounts.model, more: "" }) },
+                { value: "dataset", label: t("browse.count.datasets", { count: typeCounts.dataset, more: "" }) },
+              ]}
+            />
+          </div>
         </div>
 
         {type !== "dataset" && (
@@ -309,14 +353,27 @@ export default function Trending() {
       ) : ranked.length === 0 ? (
         <Panel className="p-8 text-center font-mono text-xs text-ink-dim space-y-2">
           <div>{t("browse.trending.empty")}</div>
-          {hw && (
-            <button
-              type="button"
-              onClick={() => update({ hw: null })}
-              className="inline-flex items-center rounded border border-edge-strong px-3 py-1 text-[11px] text-primary hover:border-primary cursor-pointer"
-            >
-              {t("browse.hw.clear")}
-            </button>
+          {(hw || uncensored) && (
+            <div className="flex items-center justify-center gap-2 flex-wrap">
+              {hw && (
+                <button
+                  type="button"
+                  onClick={() => update({ hw: null })}
+                  className="inline-flex items-center rounded border border-edge-strong px-3 py-1 text-[11px] text-primary hover:border-primary cursor-pointer"
+                >
+                  {t("browse.hw.clear")}
+                </button>
+              )}
+              {uncensored && (
+                <button
+                  type="button"
+                  onClick={() => update({ uncensored: false })}
+                  className="inline-flex items-center rounded border border-edge-strong px-3 py-1 text-[11px] text-primary hover:border-primary cursor-pointer"
+                >
+                  Clear Uncensored Filter
+                </button>
+              )}
+            </div>
           )}
         </Panel>
       ) : (

@@ -66,6 +66,13 @@ const {
   scrapeSwarmCounts,
   validateAiTorrentFiles,
 } = await import(pathToFileURL(path.join(__dirname, "magnet-metadata.mjs")).href);
+const {
+  PUBLIC_SPACE_MAX_BYTES,
+  PUBLIC_SPACE_MAX_FILES,
+  findSpaceRecipe,
+  suggestSpaceDTag,
+  syncOneSpace,
+} = await import(pathToFileURL(path.join(__dirname, "sync-hf-spaces.mjs")).href);
 
 // Resolve nostr-tools from packages/core (works cleanly under pnpm strict node_modules)
 const coreRequire = createRequire(path.join(REPO_ROOT, "packages/core/package.json"));
@@ -960,6 +967,42 @@ async function runSelfTest() {
     throw new Error("SELF-TEST FAIL (in-memory BEP-9 ut_metadata resolution mismatch)");
   }
 
+  // 7. Space URL parsing & oversized-repo subfolder picker summary
+  const spaceParsed = parseHfInput("https://huggingface.co/spaces/harness-hub/harness-leaderboard");
+  const spaceShort = parseHfInput("spaces/OpenEvals/local-llm-leaderboard");
+  if (
+    spaceParsed.type !== "space" ||
+    spaceParsed.repoId !== "harness-hub/harness-leaderboard" ||
+    spaceShort.type !== "space" ||
+    spaceShort.repoId !== "OpenEvals/local-llm-leaderboard"
+  ) {
+    throw new Error("SELF-TEST FAIL (Space URL parsing mismatch)");
+  }
+  const sfSummary = summarizeLeafSubfolders(
+    [
+      { path: "README.md", size: 4096 },
+      { path: "unsloth/UD-IQ1_M/part-00001.gguf", size: 150 * 1024 ** 3 },
+      { path: "unsloth/UD-IQ1_M/part-00002.gguf", size: 100 * 1024 ** 3 },
+      { path: "unsloth/UD-IQ1_S/part-00001.gguf", size: 233 * 1024 ** 3 },
+      { path: "unsloth/BF16/huge.gguf", size: 1400 * 1024 ** 3 },
+    ],
+    1024 * 1024 ** 3,
+    "huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF",
+    "model",
+    "main",
+  );
+  if (
+    sfSummary.length !== 3 ||
+    sfSummary[0].subpath !== "unsloth/UD-IQ1_S" ||
+    !sfSummary[0].fits ||
+    sfSummary[1].subpath !== "unsloth/UD-IQ1_M" ||
+    sfSummary[1].files !== 2 ||
+    sfSummary[2].subpath !== "unsloth/BF16" ||
+    sfSummary[2].fits
+  ) {
+    throw new Error("SELF-TEST FAIL (summarizeLeafSubfolders mismatch)");
+  }
+
   console.log(
     JSON.stringify({
       selfTest: "PASS",
@@ -974,6 +1017,8 @@ async function runSelfTest() {
       hashCache: "PASS",
       subset: "PASS",
       magnetBep9: "PASS",
+      spaceParse: "PASS",
+      subfolders: "PASS",
       eventId: signed.id,
     }),
   );
@@ -1002,7 +1047,7 @@ export function parseHfInput(rawInput, explicitType, explicitRevision, explicitS
   const s = String(rawInput || "").trim();
   if (!s) throw new Error("Repository URL or org/repo is required");
 
-  let type = explicitType === "dataset" ? "dataset" : "model";
+  let type = explicitType === "dataset" ? "dataset" : explicitType === "space" ? "space" : "model";
   let repoId = "";
   let revision = String(explicitRevision || "").trim() || "main";
   let subpath = normalizeSubpath(explicitSubpath);
@@ -1030,7 +1075,8 @@ export function parseHfInput(rawInput, explicitType, explicitRevision, explicitS
       type = "model";
       idx = 1;
     } else if (segs[0] === "spaces") {
-      throw new Error("Hugging Face Spaces are not supported; submit a model or dataset");
+      type = "space";
+      idx = 1;
     }
     if (segs.length < idx + 2) {
       throw new Error("Expected https://huggingface.co/<org>/<repo>");
@@ -1050,6 +1096,9 @@ export function parseHfInput(rawInput, explicitType, explicitRevision, explicitS
     } else if (clean.startsWith("models/")) {
       type = "model";
       clean = clean.slice("models/".length);
+    } else if (clean.startsWith("spaces/")) {
+      type = "space";
+      clean = clean.slice("spaces/".length);
     }
     const parts = clean.split("/").filter(Boolean);
     if (parts.length < 2) {
@@ -1598,7 +1647,31 @@ function checkRateLimit(ip) {
 // ---------------------------------------------------------------------------
 // Enqueue & 2-Lane Worker Loop (fast lane <= 20 GiB + heavy lane > 20 GiB)
 // ---------------------------------------------------------------------------
-const activeLanes = { fast: false, heavy: false, magnet: false };
+const activeLanes = { fast: false, heavy: false, magnet: false, space: false };
+
+export function summarizeLeafSubfolders(files, maxBytes, repoId, type = "model", revision = "main", limit = 24) {
+  const byDir = new Map();
+  for (const f of files || []) {
+    const p = String(f?.path || "").replace(/^\/+/, "");
+    const idx = p.lastIndexOf("/");
+    if (idx <= 0) continue;
+    const dir = p.slice(0, idx);
+    const cur = byDir.get(dir) || { subpath: dir, bytes: 0, files: 0 };
+    cur.bytes += Number(f?.size || 0);
+    cur.files += 1;
+    byDir.set(dir, cur);
+  }
+  const prefix = type === "dataset" ? `datasets/${repoId}` : repoId;
+  const revEnc = encodeURIComponent(revision || "main");
+  return Array.from(byDir.values())
+    .map((entry) => ({
+      ...entry,
+      fits: entry.bytes <= maxBytes,
+      url: `https://huggingface.co/${prefix}/tree/${revEnc}/${entry.subpath.split("/").map(encodeURIComponent).join("/")}`,
+    }))
+    .sort((a, b) => Number(b.fits) - Number(a.fits) || a.bytes - b.bytes || a.subpath.localeCompare(b.subpath))
+    .slice(0, limit);
+}
 
 async function enqueueRepo({
   repoId,
@@ -1646,9 +1719,19 @@ async function enqueueRepo({
     const gib = (totalBytes / 1024 ** 3).toFixed(1);
     const capGib = (maxBytes / 1024 ** 3).toFixed(0);
     const hint = !cleanSubpath
-      ? " — tip: paste a specific subfolder URL (/tree/main/<folder>) to archive just one quant"
+      ? " — pick a specific subfolder below (or paste /tree/main/<folder>) to archive just one quant"
       : "";
-    throw new Error(`Repository is ${gib} GiB (exceeds ${capGib} GiB limit${hint})`);
+    const err = new Error(`Repository is ${gib} GiB (exceeds ${capGib} GiB limit${hint})`);
+    if (!cleanSubpath) {
+      const subfolders = summarizeLeafSubfolders(files, maxBytes, repoId, type, revision || "main");
+      if (subfolders.length > 0) {
+        err.subfolders = subfolders;
+        err.repoId = repoId;
+        err.revision = revision || "main";
+        err.type = type;
+      }
+    }
+    throw err;
   }
 
   const job = {
@@ -1763,14 +1846,75 @@ async function enqueueMagnet({ magnetUri, type = "model", source = "user" }) {
   return { status: "queued", job };
 }
 
+async function enqueueSpace({ spaceId, dTag = "", revision = "main", source = "user" }) {
+  const recipe = findSpaceRecipe(spaceId);
+  const resolvedDTag = String(dTag || "").trim().toLowerCase() || recipe?.dTag || suggestSpaceDTag(spaceId);
+
+  const dup = state.jobs.find(
+    (j) =>
+      (j.status === "queued" || j.status === "running") &&
+      j.kind === "space" &&
+      j.repoId.toLowerCase() === spaceId.toLowerCase(),
+  );
+  if (dup) {
+    return { status: dup.status, job: dup };
+  }
+
+  const queuedCount = state.jobs.filter((j) => j.status === "queued").length;
+  if (queuedCount >= MAX_QUEUED_JOBS) {
+    throw new Error(`Archiver queue is full (${MAX_QUEUED_JOBS} pending jobs); try again shortly`);
+  }
+
+  const job = {
+    id: randomBytes(6).toString("hex"),
+    kind: "space",
+    repoId: spaceId,
+    hfRepoId: spaceId,
+    subpath: null,
+    type: "space",
+    dTag: resolvedDTag,
+    revision: revision || "main",
+    commitSha: (revision || "main").slice(0, 12),
+    source,
+    priority: 10,
+    status: "queued",
+    filesTotal: 0,
+    filesDone: 0,
+    bytesTotal: 0,
+    bytesDone: 0,
+    currentFile: "Inspecting Hugging Face Space…",
+    mbPerSec: 0,
+    createdAt: Math.floor(Date.now() / 1000),
+    startedAt: null,
+    completedAt: null,
+    infoHash: null,
+    infoHashV2: null,
+    oapContentId: null,
+    eventId: null,
+    url: "/spaces",
+    error: null,
+  };
+
+  state.jobs = state.jobs.filter(
+    (j) => !(j.status === "failed" && j.kind === "space" && j.repoId.toLowerCase() === spaceId.toLowerCase()),
+  );
+  state.jobs.unshift(job);
+  saveState();
+  void kickWorker();
+  return { status: "queued", job };
+}
+
 function pickNextQueuedJob(lane) {
   const queued = state.jobs.filter((j) => j.status === "queued");
   if (queued.length === 0) return null;
   const sortFn = (a, b) => b.priority - a.priority || a.createdAt - b.createdAt;
+  if (lane === "space") {
+    return queued.filter((j) => j.kind === "space").sort(sortFn)[0] || null;
+  }
   if (lane === "magnet") {
     return queued.filter((j) => j.kind === "magnet").sort(sortFn)[0] || null;
   }
-  const hfQueued = queued.filter((j) => j.kind !== "magnet");
+  const hfQueued = queued.filter((j) => j.kind !== "magnet" && j.kind !== "space");
   if (hfQueued.length === 0) return null;
   if (lane === "fast") {
     const small = hfQueued.filter((j) => j.bytesTotal <= FAST_LANE_MAX_BYTES).sort(sortFn);
@@ -2257,6 +2401,55 @@ async function processMagnetJob(job, sk) {
   );
 }
 
+async function processSpaceJob(job, sk) {
+  job.status = "running";
+  job.lane = "space";
+  job.startedAt = Math.floor(Date.now() / 1000);
+  job.currentFile = "Mirroring Space to Blossom & NIP-5A…";
+  job.error = null;
+  saveState();
+
+  const t0 = Date.now();
+  console.error(`[archiver:space] START ${job.id} ${job.repoId} (d=${job.dTag})`);
+
+  const baseRecipe = findSpaceRecipe(job.repoId);
+  const entry = baseRecipe
+    ? { ...baseRecipe, dTag: job.dTag || baseRecipe.dTag }
+    : {
+        repoId: job.repoId,
+        dTag: job.dTag || suggestSpaceDTag(job.repoId),
+        mode: "static",
+      };
+
+  const res = await syncOneSpace(entry, {
+    sk,
+    force: true,
+    enforcePublicCaps: true,
+    maxFiles: PUBLIC_SPACE_MAX_FILES,
+    maxBytes: PUBLIC_SPACE_MAX_BYTES,
+    publishEvent: async (ev) => {
+      await publishSignedEventToRelays(ev, Buffer.byteLength(JSON.stringify(ev), "utf8"));
+    },
+  });
+
+  job.status = "completed";
+  job.completedAt = Math.floor(Date.now() / 1000);
+  job.currentFile = null;
+  job.filesTotal = res.filesCount || 0;
+  job.filesDone = res.filesCount || 0;
+  job.bytesTotal = res.totalBytes || 0;
+  job.bytesDone = res.totalBytes || 0;
+  job.commitSha = res.sha || job.commitSha;
+  job.eventId = res.eventId || null;
+  job.url = res.nsiteUrl || "/spaces";
+  saveState();
+
+  const dt = Math.max(0.1, (Date.now() - t0) / 1000);
+  console.error(
+    `[archiver:space] DONE ${job.id} ${job.repoId} (${job.filesTotal} files, ${(job.bytesTotal / 1024 ** 2).toFixed(2)} MiB in ${dt.toFixed(1)}s) -> ${job.url}`,
+  );
+}
+
 async function runLane(lane, sk) {
   if (activeLanes[lane]) return;
   activeLanes[lane] = true;
@@ -2265,7 +2458,9 @@ async function runLane(lane, sk) {
       const next = pickNextQueuedJob(lane);
       if (!next) break;
       try {
-        if (next.kind === "magnet") {
+        if (next.kind === "space") {
+          await processSpaceJob(next, sk);
+        } else if (next.kind === "magnet") {
           await processMagnetJob(next, sk);
         } else {
           await processJob(next, sk, lane);
@@ -2410,6 +2605,7 @@ async function kickWorker() {
   void runLane("fast", sk);
   void runLane("heavy", sk);
   void runLane("magnet", sk);
+  void runLane("space", sk);
 }
 
 // ---------------------------------------------------------------------------
@@ -2652,7 +2848,7 @@ function checkSharedSecret(req) {
 }
 
 function buildQueueResponse() {
-  const laneOrder = { magnet: 0, fast: 1, heavy: 2 };
+  const laneOrder = { space: 0, magnet: 1, fast: 2, heavy: 3 };
   const running = state.jobs
     .filter((j) => j.status === "running")
     .sort((a, b) => (laneOrder[a.lane] ?? 9) - (laneOrder[b.lane] ?? 9));
@@ -2672,7 +2868,7 @@ function buildQueueResponse() {
     history,
     stats: {
       running: running.length,
-      lanes: 3,
+      lanes: 4,
       fastLaneMaxBytes: FAST_LANE_MAX_BYTES,
       queued: queued.length,
       completed: state.jobs.filter((j) => j.status === "completed").length,
@@ -2847,18 +3043,38 @@ function startServer() {
           });
         } else {
           const parsed = parseHfInput(raw, body.type, body.revision, body.subpath || body.subset);
-          result = await enqueueRepo({
-            repoId: parsed.repoId,
-            type: parsed.type,
-            revision: parsed.revision,
-            subpath: parsed.subpath,
-            source: "user",
-            maxBytes: MAX_USER_REPO_BYTES,
-          });
+          if (parsed.type === "space") {
+            result = await enqueueSpace({
+              spaceId: parsed.repoId,
+              dTag: body.dTag,
+              revision: parsed.revision,
+              source: "user",
+            });
+          } else {
+            result = await enqueueRepo({
+              repoId: parsed.repoId,
+              type: parsed.type,
+              revision: parsed.revision,
+              subpath: parsed.subpath,
+              source: "user",
+              maxBytes: MAX_USER_REPO_BYTES,
+            });
+          }
         }
         sendJson(res, 200, { ok: true, ...result });
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+        sendJson(res, 400, {
+          ok: false,
+          error: err?.message || String(err),
+          ...(Array.isArray(err?.subfolders) && err.subfolders.length > 0
+            ? {
+                subfolders: err.subfolders,
+                repoId: err.repoId,
+                revision: err.revision,
+                type: err.type,
+              }
+            : {}),
+        });
       }
       return;
     }

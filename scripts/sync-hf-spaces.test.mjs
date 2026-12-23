@@ -10,11 +10,15 @@ import {
   NAMED_NSITE_KIND,
   STATIC_SPACE_ALLOWLIST,
   assertStaticSpaceMeta,
+  findSpaceRecipe,
   injectNostrFaceMirrorBar,
+  injectReadonlySnapshotShim,
   isValidNsiteDTag,
   namedNsiteUrl,
   pubkeyHexToBase36,
+  resolveSpaceHost,
   sha256Hex,
+  suggestSpaceDTag,
   syncOneSpace,
   uploadBlobDeduped,
 } from "./sync-hf-spaces.mjs";
@@ -22,6 +26,8 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const coreRequire = createRequire(path.join(__dirname, "../packages/core/package.json"));
 const { generateSecretKey, getPublicKey, verifyEvent } = coreRequire("nostr-tools");
+
+const HARNESS_HOST = "https://" + "harness-hub-harness-leaderboard.hf.space";
 
 test("NIP-5A d-tag validation enforces ^[a-z0-9-]{1,13}$ and no trailing hyphen", () => {
   assert.equal(isValidNsiteDTag("local-llm-lb"), true);
@@ -35,6 +41,29 @@ test("NIP-5A d-tag validation enforces ^[a-z0-9-]{1,13}$ and no trailing hyphen"
   for (const entry of STATIC_SPACE_ALLOWLIST) {
     assert.equal(isValidNsiteDTag(entry.dTag), true, `allowlist dTag ${entry.dTag} must be valid`);
   }
+});
+
+test("suggestSpaceDTag produces valid NIP-5A d-tags and honors curated recipes", () => {
+  assert.equal(suggestSpaceDTag("OpenEvals/local-llm-leaderboard"), "local-llm-lb");
+  assert.equal(suggestSpaceDTag("harness-hub/harness-leaderboard"), "harness-lb");
+  const auto = suggestSpaceDTag("SomeOrg/Very-Long-Space-Name-For-Testing-2026");
+  assert.equal(isValidNsiteDTag(auto), true);
+  assert.ok(auto.length <= 13);
+});
+
+test("resolveSpaceHost enforces strict *.hf.space allowlist (SSRF guard)", () => {
+  assert.equal(
+    resolveSpaceHost({ repoId: "harness-hub/harness-leaderboard" }),
+    HARNESS_HOST,
+  );
+  assert.throws(
+    () => resolveSpaceHost({ repoId: "evil/test", spaceHost: "http://" + "127.0.0.1:8080" }),
+    /Disallowed Space runtime host/,
+  );
+  assert.throws(
+    () => resolveSpaceHost({ repoId: "evil/test", spaceHost: "https://" + "evil.test" }),
+    /Disallowed Space runtime host/,
+  );
 });
 
 test("assertStaticSpaceMeta accepts sdk=static and rejects gradio/docker/private", () => {
@@ -189,14 +218,151 @@ test("syncOneSpace mirrors static Space, dedups Blossom, signs kind:35128, and s
   assert.equal(skipped.status, "unchanged");
 });
 
-test("injectNostrFaceMirrorBar injects NostrFace logo & backlinks once after <body>", () => {
-  const raw = "<!doctype html><html><body><h1>Leaderboard</h1></body></html>";
-  const once = injectNostrFaceMirrorBar(raw, { repoId: "OpenEvals/local-llm-leaderboard" });
+test("syncOneSpace docker-snapshot maps repoAssets, follows JSON pointers, injects readonly shim, and signs kind:35128", async () => {
+  const sk = generateSecretKey();
+  const entry = findSpaceRecipe("harness-hub/harness-leaderboard");
+  assert.ok(entry);
+  assert.equal(entry.mode, "docker-snapshot");
+
+  const uploadedBodies = new Map();
+  let publishedEvent = null;
+
+  const fakeFetch = async (url, init = {}) => {
+    if (url === `${DEFAULT_HF_ORIGIN}/api/spaces/harness-hub/harness-leaderboard`) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          sdk: "docker",
+          sha: "feedface9999",
+          lastModified: "2026-12-23T11:10:00Z",
+          cardData: { title: "Harness Leaderboard" },
+        }),
+      };
+    }
+    if (url === `${HARNESS_HOST}/api/latest`) {
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () =>
+          Buffer.from(
+            JSON.stringify({
+              generated_at: "2026-12-23T12:36:01Z",
+              rest: "/page-data/598f83ae6cda8b957671.json",
+            }),
+          ),
+      };
+    }
+    if (url === `${HARNESS_HOST}/page-data/598f83ae6cda8b957671.json`) {
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => Buffer.from(JSON.stringify({ entries: [{ model: "demo", score: 91.2 }] })),
+      };
+    }
+    if (url === `${HARNESS_HOST}/api/index`) {
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => Buffer.from(JSON.stringify({ count: 1 })),
+      };
+    }
+    if (url.startsWith(`${DEFAULT_HF_ORIGIN}/api/spaces/harness-hub/harness-leaderboard/tree/`)) {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => [
+          { type: "file", path: "Dockerfile", size: 400 },
+          { type: "file", path: "space/static/board.html", size: 200 },
+          { type: "file", path: "space/static/logos/openai.svg", size: 60 },
+        ],
+      };
+    }
+    if (url.endsWith("/space/static/board.html")) {
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => Buffer.from("<!doctype html><html><head></head><body><h1>Harness</h1></body></html>"),
+      };
+    }
+    if (url.endsWith("/space/static/logos/openai.svg")) {
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => Buffer.from("<svg></svg>"),
+      };
+    }
+    if (init.method === "HEAD" && url.startsWith(`${DEFAULT_BLOSSOM_SERVER}/`)) {
+      return { ok: false, status: 404 };
+    }
+    if (init.method === "PUT" && url === `${DEFAULT_BLOSSOM_SERVER}/upload`) {
+      const h = sha256Hex(init.body);
+      uploadedBodies.set(h, init.body.toString("utf8"));
+      return { ok: true, status: 200, text: async () => "{}" };
+    }
+    throw new Error(`Unexpected fetch: ${init.method || "GET"} ${url}`);
+  };
+
+  const res = await syncOneSpace(entry, {
+    hfOrigin: DEFAULT_HF_ORIGIN,
+    blossomServer: DEFAULT_BLOSSOM_SERVER,
+    sk,
+    fetchImpl: fakeFetch,
+    publishEvent: async (ev) => {
+      publishedEvent = ev;
+    },
+  });
+
+  assert.equal(res.status, "synced");
+  assert.equal(res.mode, "docker-snapshot");
+  assert.equal(res.filesCount, 5);
+  assert.equal(res.lastModified, "2026-12-23T12:36:01Z");
+  assert.ok(publishedEvent);
+  assert.equal(verifyEvent(publishedEvent), true);
+
+  const paths = publishedEvent.tags.filter((t) => t[0] === "path").map((t) => t[1]);
+  assert.ok(paths.includes("/index.html"));
+  assert.ok(paths.includes("/logos/openai.svg"));
+  assert.ok(paths.includes("/api/latest"));
+  assert.ok(paths.includes("/page-data/598f83ae6cda8b957671.json"));
+  assert.ok(paths.includes("/api/index"));
+  assert.equal(
+    publishedEvent.tags.find((t) => t[0] === "snapshot_mode")?.[1],
+    "docker-readonly",
+  );
+
+  const indexTag = publishedEvent.tags.find((t) => t[0] === "path" && t[1] === "/index.html");
+  const indexHtml = uploadedBodies.get(indexTag[2]);
+  assert.ok(indexHtml.includes('id="nf-readonly-shim"'));
+  assert.ok(indexHtml.includes('id="nf-mirror-bar"'));
+  assert.ok(indexHtml.includes("Read-Only Snapshot"));
+
+  const skipped = await syncOneSpace(entry, {
+    hfOrigin: DEFAULT_HF_ORIGIN,
+    blossomServer: DEFAULT_BLOSSOM_SERVER,
+    sk,
+    prevState: { lastModified: "2026-12-23T12:36:01Z", sha: "feedface9999" },
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(skipped.status, "unchanged");
+});
+
+test("injectNostrFaceMirrorBar and injectReadonlySnapshotShim are idempotent", () => {
+  const raw = "<!doctype html><html><head></head><body><h1>Leaderboard</h1></body></html>";
+  const shimmed = injectReadonlySnapshotShim(raw, {
+    stubEndpoints: ["/api/visit"],
+    disableSelectors: [".arena-vote"],
+  });
+  assert.ok(shimmed.includes('id="nf-readonly-shim"'));
+  assert.ok(shimmed.includes('id="nf-readonly-style"'));
+  assert.equal(injectReadonlySnapshotShim(shimmed, { stubEndpoints: ["/api/visit"] }), shimmed);
+
+  const once = injectNostrFaceMirrorBar(shimmed, { repoId: "OpenEvals/local-llm-leaderboard" });
   assert.ok(once.includes('id="nf-mirror-bar"'));
-  assert.ok(once.includes("https://nostrface.co/spaces"));
-  assert.ok(once.includes("https://nostrface.co/trending"));
+  assert.ok(once.includes("nostrface.co/spaces"));
+  assert.ok(once.includes("nostrface.co/trending"));
   assert.ok(once.includes("#39ff88"));
   assert.ok(once.includes("hf:OpenEvals/local-llm-leaderboard"));
-  // Idempotent on second pass
   assert.equal(injectNostrFaceMirrorBar(once, { repoId: "OpenEvals/local-llm-leaderboard" }), once);
 });

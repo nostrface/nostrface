@@ -19,6 +19,7 @@ import {
   Flame,
   Globe,
   KeyRound,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -150,6 +151,13 @@ export default function Spaces() {
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
               Refresh Relays
             </button>
+            <Link
+              to="/archive?type=space"
+              className="ow-btn-primary inline-flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-on-primary hover:bg-primary-hover ow-glow"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Mirror a Space</span>
+            </Link>
             <Link
               to="/trending"
               className="ow-btn-secondary inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel-subtle px-3 py-1.5 font-mono text-[11px] font-semibold text-ink hover:border-primary hover:text-primary transition-colors"

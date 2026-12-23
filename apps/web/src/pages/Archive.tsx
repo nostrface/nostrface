@@ -28,19 +28,28 @@ import { humanSize, relativeTime } from "../lib/format";
 import { usePageTitle, useT } from "../lib/i18n";
 import { type TabActivityTier, useTabActivityTier } from "../lib/tabActivity";
 
+interface SubfolderCandidate {
+  subpath: string;
+  bytes: number;
+  files: number;
+  fits: boolean;
+  url: string;
+}
+
 interface ArchiveJob {
   id: string;
-  kind?: "hf" | "magnet";
+  kind?: "hf" | "magnet" | "space";
   magnetUri?: string;
   displayName?: string;
+  dTag?: string | null;
   repoId: string;
   hfRepoId?: string | null;
   subpath?: string | null;
-  type: "model" | "dataset";
+  type: "model" | "dataset" | "space";
   revision: string;
   commitSha: string;
   source: "user" | "trending";
-  lane?: "fast" | "heavy" | "magnet";
+  lane?: "fast" | "heavy" | "magnet" | "space";
   status: "queued" | "running" | "completed" | "failed";
   filesTotal: number;
   filesDone: number;
@@ -90,9 +99,10 @@ export default function Archive() {
   const [urlInput, setUrlInput] = useState(
     () => (searchParams.get("repo") ?? searchParams.get("url") ?? "").trim(),
   );
-  const [repoType, setRepoType] = useState<"model" | "dataset">(() =>
-    searchParams.get("type") === "dataset" ? "dataset" : "model",
-  );
+  const [repoType, setRepoType] = useState<"model" | "dataset" | "space">(() => {
+    const raw = searchParams.get("type");
+    return raw === "dataset" ? "dataset" : raw === "space" ? "space" : "model";
+  });
   const [revision, setRevision] = useState(
     () => (searchParams.get("rev") ?? "main").trim() || "main",
   );
@@ -101,6 +111,10 @@ export default function Archive() {
     tone: "ok" | "info" | "danger";
     message: string;
     link?: string;
+    subfolders?: SubfolderCandidate[];
+    repoId?: string;
+    revision?: string;
+    type?: "model" | "dataset";
   } | null>(null);
 
   const [queue, setQueue] = useState<QueueResponse | null>(null);
@@ -176,9 +190,13 @@ export default function Archive() {
   }, [fetchQueue, onion, tabTier]);
 
   const isMagnetInput = urlInput.trim().toLowerCase().startsWith("magnet:?");
+  const isSpaceInput =
+    repoType === "space" ||
+    /(?:huggingface\.co|hf\.co)\/spaces\//i.test(urlInput.trim()) ||
+    urlInput.trim().toLowerCase().startsWith("spaces/");
 
   const enqueueArchive = async (
-    payload: { url: string; type: "model" | "dataset"; revision: string },
+    payload: { url: string; type: "model" | "dataset" | "space"; revision: string },
     opts?: { clearInput?: boolean; retryJobId?: string },
   ) => {
     const submittingMagnet = payload.url.trim().toLowerCase().startsWith("magnet:?");
@@ -204,6 +222,10 @@ export default function Archive() {
         setFeedback({
           tone: "danger",
           message: data?.error || t("browse.job.submitFailed", { status: res.status }),
+          subfolders: Array.isArray(data?.subfolders) ? data.subfolders : undefined,
+          repoId: typeof data?.repoId === "string" ? data.repoId : undefined,
+          revision: typeof data?.revision === "string" ? data.revision : undefined,
+          type: data?.type === "dataset" ? "dataset" : "model",
         });
         return;
       }
@@ -224,16 +246,18 @@ export default function Archive() {
         setFeedback({
           tone: "ok",
           message:
-            data.job?.kind === "magnet"
-              ? t("browse.archive.enqueuedMagnet", {
-                  name: data.job?.displayName || data.job?.repoId || "",
-                  btih: String(data.job?.infoHash || "").slice(0, 12),
-                })
-              : t("browse.job.enqueued", {
-                  name: data.job?.repoId ?? "",
-                  size: humanSize(data.job?.bytesTotal || 0),
-                  files: data.job?.filesTotal || 0,
-                }),
+            data.job?.kind === "space"
+              ? `Queued Space ${data.job?.repoId ?? ""} (d=${data.job?.dTag ?? "space"}) for NIP-5A Nsite mirroring.`
+              : data.job?.kind === "magnet"
+                ? t("browse.archive.enqueuedMagnet", {
+                    name: data.job?.displayName || data.job?.repoId || "",
+                    btih: String(data.job?.infoHash || "").slice(0, 12),
+                  })
+                : t("browse.job.enqueued", {
+                    name: data.job?.repoId ?? "",
+                    size: humanSize(data.job?.bytesTotal || 0),
+                    files: data.job?.filesTotal || 0,
+                  }),
         });
         if (opts?.clearInput) setUrlInput("");
       }
@@ -269,6 +293,12 @@ export default function Archive() {
   const retryJob = async (job: ArchiveJob) => {
     if (job.kind === "magnet" && job.magnetUri) {
       await enqueueArchive({ url: job.magnetUri, type: job.type, revision: "" }, { retryJobId: job.id });
+    } else if (job.kind === "space" || job.type === "space") {
+      const baseRepo = job.hfRepoId || job.repoId;
+      await enqueueArchive(
+        { url: `https://huggingface.co/spaces/${baseRepo}`, type: "space", revision: job.revision || "main" },
+        { retryJobId: job.id },
+      );
     } else {
       const rev = job.revision || "main";
       const baseRepo = job.hfRepoId || job.repoId;
@@ -338,15 +368,16 @@ export default function Archive() {
               <div className="flex flex-wrap sm:flex-nowrap gap-2 shrink-0">
                 <select
                   value={repoType}
-                  onChange={(e) => setRepoType(e.target.value as "model" | "dataset")}
+                  onChange={(e) => setRepoType(e.target.value as "model" | "dataset" | "space")}
                   aria-label={t("browse.archive.repoType")}
-                  className="ow-select ow-select-lg flex-1 sm:flex-none sm:w-28 bg-panel-subtle"
+                  className="ow-select ow-select-lg flex-1 sm:flex-none sm:w-32 bg-panel-subtle"
                   disabled={submitting}
                 >
                   <option value="model">{t("browse.type.model")}</option>
                   <option value="dataset">{t("browse.type.dataset")}</option>
+                  <option value="space">Space (Nsite)</option>
                 </select>
-                {!isMagnetInput && (
+                {!isMagnetInput && !isSpaceInput && (
                   <input
                     type="text"
                     value={revision}
@@ -384,9 +415,15 @@ export default function Archive() {
               </div>
             )}
 
+            {isSpaceInput && !isMagnetInput && !feedback && (
+              <div className="rounded border border-primary/40 bg-primary-tint px-3 py-1.5 font-mono text-[11px] text-primary">
+                Static Hugging Face Spaces (and configured docker-snapshot Spaces like harness-hub/harness-leaderboard) are mirrored to Blossom + NIP-5A Nsite (≤ 200 files, ≤ 100 MiB).
+              </div>
+            )}
+
             {feedback && (
               <div
-                className={`flex items-center justify-between gap-3 flex-wrap rounded border px-3 py-2 font-mono text-xs ${
+                className={`rounded border px-3 py-2 font-mono text-xs space-y-2.5 ${
                   feedback.tone === "ok"
                     ? "border-ok/40 bg-ok-tint text-ok"
                     : feedback.tone === "info"
@@ -394,15 +431,66 @@ export default function Archive() {
                       : "border-danger/40 bg-danger-tint text-danger"
                 }`}
               >
-                <span className="break-words">{feedback.message}</span>
-                {feedback.link && (
-                  <Link
-                    to={feedback.link}
-                    className="inline-flex items-center gap-1 font-semibold underline shrink-0"
-                  >
-                    {t("browse.archive.open")}
-                    <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
-                  </Link>
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <span className="break-words">{feedback.message}</span>
+                  {feedback.link && (
+                    feedback.link.startsWith("http") ? (
+                      <a
+                        href={feedback.link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold underline shrink-0"
+                      >
+                        {t("browse.archive.open")}
+                        <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                      </a>
+                    ) : (
+                      <Link
+                        to={feedback.link}
+                        className="inline-flex items-center gap-1 font-semibold underline shrink-0"
+                      >
+                        {t("browse.archive.open")}
+                        <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                      </Link>
+                    )
+                  )}
+                </div>
+                {feedback.subfolders && feedback.subfolders.length > 0 && (
+                  <div className="space-y-1.5 pt-2 border-t border-danger/25">
+                    <div className="text-[11px] text-ink-dim">
+                      One-click archive a single subfolder ({feedback.subfolders.filter((s) => s.fits).length}/{feedback.subfolders.length} fit under limit):
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {feedback.subfolders.map((sf) => (
+                        <button
+                          key={sf.subpath}
+                          type="button"
+                          disabled={!sf.fits || submitting}
+                          onClick={() =>
+                            void enqueueArchive(
+                              {
+                                url: sf.url,
+                                type: feedback.type || "model",
+                                revision: feedback.revision || "main",
+                              },
+                              { clearInput: true },
+                            )
+                          }
+                          className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] transition-colors ${
+                            sf.fits
+                              ? "border-edge-strong bg-panel text-ink hover:border-primary hover:text-primary cursor-pointer"
+                              : "border-edge bg-panel-subtle text-ink-faint opacity-55 cursor-not-allowed"
+                          }`}
+                          title={sf.fits ? `Archive ${sf.subpath}` : `${sf.subpath} exceeds size limit`}
+                        >
+                          <span className="font-semibold">{sf.subpath}</span>
+                          <span className="text-ink-faint tabular-nums">
+                            {humanSize(sf.bytes)} · {sf.files}f
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 )}
               </div>
             )}
@@ -463,12 +551,24 @@ export default function Archive() {
                     <span className="font-mono text-sm font-bold text-ink break-all">{job.repoId}</span>
                     <Badge tone="verified">{t("browse.archive.streaming")}</Badge>
                     {job.lane && (
-                      <Badge tone={job.lane === "magnet" ? "wot" : job.lane === "fast" ? "info" : "claimed"}>
-                        {job.lane === "magnet"
-                          ? t("browse.lane.magnet")
-                          : job.lane === "fast"
-                            ? t("browse.lane.fast")
-                            : t("browse.lane.heavy")}
+                      <Badge
+                        tone={
+                          job.lane === "space"
+                            ? "verified"
+                            : job.lane === "magnet"
+                              ? "wot"
+                              : job.lane === "fast"
+                                ? "info"
+                                : "claimed"
+                        }
+                      >
+                        {job.lane === "space"
+                          ? "Space"
+                          : job.lane === "magnet"
+                            ? t("browse.lane.magnet")
+                            : job.lane === "fast"
+                              ? t("browse.lane.fast")
+                              : t("browse.lane.heavy")}
                       </Badge>
                     )}
                     <Badge tone={job.source === "trending" ? "wot" : "info"}>
@@ -476,19 +576,21 @@ export default function Archive() {
                     </Badge>
                   </div>
                   <span className="font-mono text-xs text-primary tabular-nums">
-                    {job.kind === "magnet" && job.bytesTotal === 0
-                      ? `btih:${String(job.infoHash || "").slice(0, 12)}`
-                      : job.mbPerSec > 0
-                        ? `${job.mbPerSec.toFixed(1)} MiB/s`
-                        : t("browse.job.connecting")}
+                    {job.kind === "space" && job.bytesTotal === 0
+                      ? `d=${job.dTag || "space"}`
+                      : job.kind === "magnet" && job.bytesTotal === 0
+                        ? `btih:${String(job.infoHash || "").slice(0, 12)}`
+                        : job.mbPerSec > 0
+                          ? `${job.mbPerSec.toFixed(1)} MiB/s`
+                          : t("browse.job.connecting")}
                   </span>
                 </div>
 
                 <div className="space-y-1.5">
                   <div className="h-2 w-full rounded bg-panel-subtle border border-edge overflow-hidden">
                     <div
-                      className={`h-full bg-primary transition-all duration-500 ${job.kind === "magnet" && job.bytesTotal === 0 ? "animate-pulse" : ""}`}
-                      style={{ width: `${job.kind === "magnet" && job.bytesTotal === 0 ? 35 : pct.toFixed(1)}%` }}
+                      className={`h-full bg-primary transition-all duration-500 ${(job.kind === "magnet" || job.kind === "space") && job.bytesTotal === 0 ? "animate-pulse" : ""}`}
+                      style={{ width: `${(job.kind === "magnet" || job.kind === "space") && job.bytesTotal === 0 ? 35 : pct.toFixed(1)}%` }}
                     />
                   </div>
                   <div className="flex items-center justify-between gap-2 flex-wrap font-mono text-[11px] text-ink-dim">
@@ -562,6 +664,9 @@ export default function Archive() {
                       <span className="font-mono text-xs font-semibold text-ink break-all">
                         {job.repoId}
                       </span>
+                      {job.kind === "space" && (
+                        <Badge tone="verified">Space</Badge>
+                      )}
                       {job.kind === "magnet" && (
                         <Badge tone="wot">{t("browse.lane.magnet")}</Badge>
                       )}
@@ -570,17 +675,19 @@ export default function Archive() {
                       </Badge>
                     </div>
                     <div className="font-mono text-[11px] text-ink-faint">
-                      {job.kind === "magnet" && job.filesTotal === 0
-                        ? t("browse.archive.magnetMeta", {
-                            type: t(job.type === "dataset" ? "browse.type.datasetLower" : "browse.type.modelLower"),
-                            btih: String(job.infoHash || job.commitSha || "").slice(0, 12),
-                          })
-                        : t("browse.job.meta", {
-                            type: t(job.type === "dataset" ? "browse.type.datasetLower" : "browse.type.modelLower"),
-                            revision: job.commitSha.slice(0, 12),
-                            files: job.filesTotal,
-                            size: humanSize(job.bytesTotal),
-                          })}
+                      {job.kind === "space" && job.filesTotal === 0
+                        ? `space · d=${job.dTag || "space"} · NIP-5A Nsite`
+                        : job.kind === "magnet" && job.filesTotal === 0
+                          ? t("browse.archive.magnetMeta", {
+                              type: t(job.type === "dataset" ? "browse.type.datasetLower" : "browse.type.modelLower"),
+                              btih: String(job.infoHash || job.commitSha || "").slice(0, 12),
+                            })
+                          : t("browse.job.meta", {
+                              type: job.type === "space" ? "space" : t(job.type === "dataset" ? "browse.type.datasetLower" : "browse.type.modelLower"),
+                              revision: job.commitSha.slice(0, 12),
+                              files: job.filesTotal,
+                              size: humanSize(job.bytesTotal),
+                            })}
                     </div>
                   </div>
                   <span className="inline-flex items-center gap-1 rounded border border-edge-strong bg-panel px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink-dim">
@@ -609,6 +716,9 @@ export default function Archive() {
                         <span className="font-mono text-xs font-semibold text-ink break-all">
                           {job.repoId}
                         </span>
+                        {job.kind === "space" && (
+                          <Badge tone="verified">Space</Badge>
+                        )}
                         {job.kind === "magnet" && (
                           <Badge tone="wot">{t("browse.lane.magnet")}</Badge>
                         )}
@@ -621,7 +731,7 @@ export default function Archive() {
                       </div>
                       <div className="font-mono text-[11px] text-ink-faint">
                         {t("browse.job.meta", {
-                          type: t(job.type === "dataset" ? "browse.type.datasetLower" : "browse.type.modelLower"),
+                          type: job.type === "space" ? "space" : t(job.type === "dataset" ? "browse.type.datasetLower" : "browse.type.modelLower"),
                           revision: job.commitSha.slice(0, 12),
                           files: job.filesTotal,
                           size: humanSize(job.bytesTotal),
@@ -636,23 +746,25 @@ export default function Archive() {
                     </div>
                     {ok ? (
                       <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            void copyJobBadge(job);
-                          }}
-                          className="inline-flex items-center gap-1 rounded border border-edge-strong bg-panel px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-dim hover:border-primary hover:text-primary transition-colors cursor-pointer"
-                          title={t("browse.archive.copyBadgeTitle")}
-                        >
-                          {copiedBadgeId === job.id ? (
-                            <Check className="w-3 h-3 text-ok" aria-hidden="true" />
-                          ) : (
-                            <Award className="w-3 h-3 text-primary" aria-hidden="true" />
-                          )}
-                          {copiedBadgeId === job.id ? t("browse.archive.copiedBadge") : t("browse.archive.copyBadge")}
-                        </button>
+                        {job.kind !== "space" && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              void copyJobBadge(job);
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-edge-strong bg-panel px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-dim hover:border-primary hover:text-primary transition-colors cursor-pointer"
+                            title={t("browse.archive.copyBadgeTitle")}
+                          >
+                            {copiedBadgeId === job.id ? (
+                              <Check className="w-3 h-3 text-ok" aria-hidden="true" />
+                            ) : (
+                              <Award className="w-3 h-3 text-primary" aria-hidden="true" />
+                            )}
+                            {copiedBadgeId === job.id ? t("browse.archive.copiedBadge") : t("browse.archive.copyBadge")}
+                          </button>
+                        )}
                         <span className="inline-flex items-center gap-1 rounded border border-ok/40 bg-ok-tint px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-ok">
                           <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
                           {t("browse.archive.completed")}
@@ -685,9 +797,21 @@ export default function Archive() {
                   </div>
                 );
                 return ok ? (
-                  <Link key={job.id} to={job.url} className="block">
-                    {inner}
-                  </Link>
+                  job.url.startsWith("http") ? (
+                    <a
+                      key={job.id}
+                      href={job.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block"
+                    >
+                      {inner}
+                    </a>
+                  ) : (
+                    <Link key={job.id} to={job.url} className="block">
+                      {inner}
+                    </Link>
+                  )
                 ) : (
                   <div key={job.id}>{inner}</div>
                 );
