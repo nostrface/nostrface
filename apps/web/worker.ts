@@ -107,6 +107,7 @@ interface ResolvedProfile {
   shortNpub: string;
   displayName: string;
   nip05: string | null;
+  website: string | null;
   verified: boolean;
   slug: string;
   archivesCount: number;
@@ -115,6 +116,154 @@ interface ResolvedProfile {
   totalBytes: number;
   totalSeeders: number;
   topTitles: string[];
+}
+
+interface Kind0ProfileMeta {
+  name: string | null;
+  nip05: string | null;
+  website: string | null;
+}
+
+const PROFILE_WS_RELAYS = [
+  "https://relay.nostrface.co/",
+  "https://purplepag.es/",
+  "https://relay.primal.net/",
+] as const;
+
+function cleanWebsiteHost(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const u = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+    const host = u.hostname.replace(/^www\./i, "");
+    return host || null;
+  } catch {
+    return null;
+  }
+}
+
+async function queryRelayKind0(
+  relayHttpUrl: string,
+  pubkeyHex: string,
+  timeoutMs = 2200,
+): Promise<{ createdAt: number; meta: Kind0ProfileMeta } | null> {
+  let ws: WebSocket | null = null;
+  try {
+    const resp = await fetch(relayHttpUrl, {
+      headers: { Upgrade: "websocket" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const socket = (resp as unknown as { webSocket?: WebSocket }).webSocket ?? null;
+    if (!socket) return null;
+    ws = socket;
+    (socket as unknown as { accept(): void }).accept();
+
+    return await new Promise<{ createdAt: number; meta: Kind0ProfileMeta } | null>((resolve) => {
+      let settled = false;
+      let best: { createdAt: number; meta: Kind0ProfileMeta } | null = null;
+      const done = (val: { createdAt: number; meta: Kind0ProfileMeta } | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          socket.close(1000, "done");
+        } catch {
+          /* ignore */
+        }
+        resolve(val);
+      };
+      const timer = setTimeout(() => done(best), timeoutMs);
+
+      socket.addEventListener("message", (ev: MessageEvent) => {
+        try {
+          const msg = JSON.parse(typeof ev.data === "string" ? ev.data : "");
+          if (!Array.isArray(msg)) return;
+          if (msg[0] === "EVENT" && msg[1] === "ogp0" && msg[2]) {
+            const e = msg[2] as RawEvent;
+            if (e.kind !== 0 || e.pubkey?.toLowerCase() !== pubkeyHex) return;
+            const c = JSON.parse(e.content || "{}") as Record<string, unknown>;
+            const rawName =
+              (typeof c.display_name === "string" && c.display_name.trim()) ||
+              (typeof c.displayName === "string" && c.displayName.trim()) ||
+              (typeof c.name === "string" && c.name.trim()) ||
+              null;
+            const rawNip05 =
+              typeof c.nip05 === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.nip05.trim())
+                ? c.nip05.trim().toLowerCase()
+                : null;
+            const website = cleanWebsiteHost(c.website);
+            const createdAt = Number(e.created_at) || 0;
+            if ((rawName || rawNip05 || website) && (!best || createdAt >= best.createdAt)) {
+              best = { createdAt, meta: { name: rawName, nip05: rawNip05, website } };
+            }
+          } else if (msg[0] === "EOSE" && msg[1] === "ogp0") {
+            done(best);
+          }
+        } catch {
+          /* ignore malformed frame */
+        }
+      });
+      socket.addEventListener("error", () => done(best));
+      socket.addEventListener("close", () => done(best));
+
+      try {
+        socket.send(JSON.stringify(["REQ", "ogp0", { kinds: [0], authors: [pubkeyHex], limit: 1 }]));
+      } catch {
+        done(null);
+      }
+    });
+  } catch {
+    try {
+      ws?.close();
+    } catch {
+      /* ignore */
+    }
+    return null;
+  }
+}
+
+async function fetchKind0Profile(
+  pubkeyHex: string,
+  ctx?: ExecutionCtx,
+): Promise<Kind0ProfileMeta | null> {
+  const cache = (caches as unknown as { default: Cache }).default;
+  const cacheKey = new Request(`https://nostrface.co/__cache/kind0/${pubkeyHex}`, { method: "GET" });
+  try {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      const parsed = (await cached.json()) as Kind0ProfileMeta | null;
+      return parsed;
+    }
+  } catch {
+    /* ignore cache error */
+  }
+
+  const results = await Promise.all(
+    PROFILE_WS_RELAYS.map((relayUrl) => queryRelayKind0(relayUrl, pubkeyHex, 2200)),
+  );
+  let best: { createdAt: number; meta: Kind0ProfileMeta } | null = null;
+  for (const r of results) {
+    if (!r) continue;
+    if (!best || r.createdAt > best.createdAt) best = r;
+  }
+  const meta = best?.meta ?? null;
+  const ttl = meta?.name ? 3600 : 300;
+  const putPromise = cache
+    .put(
+      cacheKey,
+      new Response(JSON.stringify(meta), {
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": `public, max-age=${ttl}`,
+        },
+      }),
+    )
+    .catch(() => {});
+  if (ctx) ctx.waitUntil(putPromise);
+  else await putPromise;
+  return meta;
 }
 
 const RELAY_ORIGINS = [
@@ -274,9 +423,17 @@ async function resolveProfileForOg(
   const npub = encodeNpub(pubkeyHex);
   const shortNpub = truncNpub(npub);
   const verified = Boolean(matchedNip05Name);
-  const nip05 = matchedNip05Name ? `${matchedNip05Name}@nostrface.co` : null;
+  const registryNip05 = matchedNip05Name ? `${matchedNip05Name}@nostrface.co` : null;
 
-  const stats = await fetchRelayJson<RelayStats>("/stats.json", 120, ctx);
+  const [stats, kind0] = await Promise.all([
+    fetchRelayJson<RelayStats>("/stats.json", 120, ctx),
+    matchedNip05Name === "_" || matchedNip05Name === "nostrface" || matchedNip05Name === "indexer"
+      ? Promise.resolve<Kind0ProfileMeta | null>(null)
+      : fetchKind0Profile(pubkeyHex, ctx),
+  ]);
+
+  const nip05 = registryNip05 ?? kind0?.nip05 ?? null;
+  const website = kind0?.website ?? null;
 
   // Collect unique archives published by this pubkey directly from lightweight /stats.json
   const pubArchives: ArchiveSummary[] = [];
@@ -304,9 +461,7 @@ async function resolveProfileForOg(
   const displayName =
     matchedNip05Name === "_" || matchedNip05Name === "nostrface" || matchedNip05Name === "indexer"
       ? "NostrFace Indexer"
-      : matchedNip05Name
-        ? matchedNip05Name
-        : shortNpub;
+      : kind0?.name || (matchedNip05Name ? matchedNip05Name : shortNpub);
 
   return {
     pubkeyHex,
@@ -314,6 +469,7 @@ async function resolveProfileForOg(
     shortNpub,
     displayName,
     nip05,
+    website,
     verified,
     slug: matchedNip05Name && matchedNip05Name !== "_" ? matchedNip05Name : npub,
     archivesCount: pubArchives.length,
@@ -2667,7 +2823,7 @@ export default {
     } else if (matchedProfile) {
       pageTitle = `${matchedProfile.displayName}${matchedProfile.nip05 ? ` (${matchedProfile.nip05})` : ""} — NostrFace Publisher`;
       pageDesc = `${matchedProfile.archivesCount} open-weight archives (${humanSize(matchedProfile.totalBytes)}, ${matchedProfile.totalSeeders} live seeders) published on NostrFace via signed Nostr kind:2003 events.`;
-      pageOgImage = `https://nostrface.co/og/p/${encodeURIComponent(profileMatch![1])}.png`;
+      pageOgImage = `https://nostrface.co/og/p/${encodeURIComponent(profileMatch![1])}.png?v=2`;
       pageOgAlt = `${matchedProfile.displayName} — ${matchedProfile.archivesCount} open-weight AI archives on NostrFace`;
       fallbackHtml = renderHomeSsr(stats, ssrOpts);
     } else if (cleanPath === "/discover/3d") {

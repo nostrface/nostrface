@@ -243,7 +243,9 @@ export function buildModelOgSvg(a) {
 export function buildProfileOgSvg(p) {
   const displayName = trunc(p.displayName || p.shortNpub || "Nostr Publisher", 30);
   const nameSize = displayName.length <= 20 ? 54 : 44;
-  const handleLine = p.nip05 || p.shortNpub;
+  const hasRealName = Boolean(p.displayName && p.displayName !== p.shortNpub);
+  const handleLine = p.nip05 || p.website || (hasRealName ? p.shortNpub : "Decentralized Nostr Publisher");
+  const showThirdLine = Boolean((p.nip05 || p.website) && p.shortNpub && p.shortNpub !== displayName);
 
   const badge = p.verified
     ? renderPill(0, 0, "VERIFIED NIP-05 PUBLISHER", { color: "#39FF88", bg: "rgba(57,255,136,0.12)", border: "rgba(57,255,136,0.45)", fontSize: 13 })
@@ -270,7 +272,7 @@ export function buildProfileOgSvg(p) {
 
   const topLine = (p.topTitles ?? []).length > 0
     ? `Top swarms: ${trunc(p.topTitles.join("  ·  "), 72)}`
-    : "Decentralized Ed25519-signed open-weight model & dataset publisher";
+    : "Decentralized Schnorr-signed open-weight model & dataset publisher";
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
   ${renderGridDefs()}
@@ -292,8 +294,8 @@ export function buildProfileOgSvg(p) {
   <rect x="98" y="224" width="36" height="8" rx="2" fill="#39FF88"/>
 
   <text x="196" y="206" font-family="Space Grotesk" font-weight="700" font-size="${nameSize}" fill="#F4F9F6">${esc(displayName)}</text>
-  ${p.nip05 ? `<g transform="translate(196, 226)"><circle cx="10" cy="11" r="10" fill="rgba(57,255,136,0.16)" stroke="#39FF88" stroke-width="1.6"/><path d="M5.5 11.2 L8.6 14.3 L14.8 7.8" fill="none" stroke="#39FF88" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></g><text x="226" y="245" font-family="JetBrains Mono" font-weight="700" font-size="22" fill="#39FF88">${esc(handleLine)}</text>` : `<text x="196" y="245" font-family="JetBrains Mono" font-weight="700" font-size="22" fill="#8DA898">${esc(handleLine)}</text>`}
-  ${p.nip05 && p.shortNpub ? `<text x="196" y="276" font-family="JetBrains Mono" font-weight="400" font-size="16" fill="#7D9487">${esc(p.shortNpub)}</text>` : ""}
+  ${p.verified && p.nip05 ? `<g transform="translate(196, 226)"><circle cx="10" cy="11" r="10" fill="rgba(57,255,136,0.16)" stroke="#39FF88" stroke-width="1.6"/><path d="M5.5 11.2 L8.6 14.3 L14.8 7.8" fill="none" stroke="#39FF88" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></g><text x="226" y="245" font-family="JetBrains Mono" font-weight="700" font-size="22" fill="#39FF88">${esc(handleLine)}</text>` : `<text x="196" y="245" font-family="JetBrains Mono" font-weight="${p.website || p.nip05 ? "700" : "400"}" font-size="22" fill="${p.website || p.nip05 ? "#39FF88" : "#8DA898"}">${esc(handleLine)}</text>`}
+  ${showThirdLine ? `<text x="196" y="276" font-family="JetBrains Mono" font-weight="400" font-size="16" fill="#7D9487">${esc(p.shortNpub)}</text>` : ""}
 
   <!-- 3 KPI cards -->
   ${kpiCards}
@@ -303,7 +305,7 @@ export function buildProfileOgSvg(p) {
 
   <!-- Footer -->
   <text x="64" y="568" font-family="JetBrains Mono" font-weight="400" font-size="16" fill="#7D9487">nostrface.co/p/${esc(trunc(p.slug || p.shortNpub || "", 36))}</text>
-  <text x="1136" y="568" text-anchor="end" font-family="JetBrains Mono" font-weight="700" font-size="16" fill="#39FF88">ED25519 SIGNED <tspan fill="#5E7368" font-weight="400">· KIND:2003 · MIT</tspan></text>
+  <text x="1136" y="568" text-anchor="end" font-family="JetBrains Mono" font-weight="700" font-size="16" fill="#39FF88">SCHNORR SIGNED <tspan fill="#5E7368" font-weight="400">· KIND:2003 · MIT</tspan></text>
 </svg>`;
 }
 
