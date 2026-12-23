@@ -31,10 +31,13 @@ import {
 } from "lucide-react";
 import { useModelFeed, useSwarmHealth } from "../lib/feed";
 import { resolveHealth } from "../lib/health";
-import { shouldHideAuthor, useSocialGraph } from "../lib/socialGraph";
+import { getSocialRelation, shouldHideAuthor, useSocialGraph } from "../lib/socialGraph";
 import { GIB } from "../lib/facets";
-import { downloadCommandFor, humanSize, relativeTime, truncHex } from "../lib/format";
+import { downloadCommandFor, humanSize, relativeTime, toNpub, truncHex } from "../lib/format";
 import { coolName } from "../lib/coolName";
+import { useProfile } from "../lib/profiles";
+import UserAvatar from "../components/UserAvatar";
+import SocialDistanceBadge from "../components/SocialDistanceBadge";
 import { Badge, Chip, LoadingLine, Panel, Segmented } from "../components/ui";
 import { TypeBadge } from "../components/HealthBadge";
 import { usePageTitle } from "../lib/i18n";
@@ -80,6 +83,65 @@ const ECG_PATH =
   "M 0 36 L 56 36 L 68 36 L 76 28 L 84 42 L 94 10 L 106 58 L 116 32 L 126 36 L 198 36 L 210 36 L 218 29 L 226 42 L 236 12 L 248 56 L 258 32 L 268 36 L 340 36 L 352 36 L 360 28 L 368 42 L 378 14 L 390 54 L 400 32 L 420 36";
 
 const STEP_PX = 96; // Horizontal spacing per detent on the rotary dial drum
+
+interface GuardianRowProps {
+  rank: number;
+  pubkey: string;
+  liveSwarms: number;
+  archives: number;
+  bytes: number;
+}
+
+function GuardianRow({ rank, pubkey, liveSwarms, archives, bytes }: GuardianRowProps) {
+  const profile = useProfile(pubkey);
+  const relation = getSocialRelation(pubkey);
+  const npub = toNpub(pubkey);
+  const explicitName = profile?.name ?? null;
+  const displayName = explicitName || coolName(pubkey);
+  const subtitle = profile?.nip05 || truncHex(npub, 10, 6);
+
+  return (
+    <Link
+      to={`/p/${npub}`}
+      className="flex items-center justify-between gap-3 rounded border border-edge bg-panel-subtle px-3 py-2.5 hover:border-primary transition-colors"
+    >
+      <div className="flex items-center gap-2.5 min-w-0">
+        <span className="font-mono text-xs font-bold text-primary w-5 tabular-nums shrink-0">
+          #{rank}
+        </span>
+        <UserAvatar
+          pubkey={pubkey}
+          picture={profile?.picture}
+          name={displayName}
+          size={26}
+        />
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              className={`font-display text-sm font-semibold text-ink truncate ${
+                explicitName ? "" : "italic opacity-85 font-medium"
+              }`}
+            >
+              {displayName}
+            </span>
+            {relation && <SocialDistanceBadge relation={relation} size={14} />}
+          </div>
+          <div className="font-mono text-[10px] text-ink-faint truncate">
+            {subtitle}
+          </div>
+        </div>
+      </div>
+      <div className="text-right font-mono text-[11px] tabular-nums shrink-0">
+        <div className="font-semibold text-primary">
+          {liveSwarms.toLocaleString()} live swarms
+        </div>
+        <div className="text-ink-faint">
+          {archives.toLocaleString()} archives · {humanSize(bytes)}
+        </div>
+      </div>
+    </Link>
+  );
+}
 
 export default function Seed() {
   usePageTitle("Rescue & Seed — NostrFace");
@@ -932,33 +994,14 @@ export default function Seed() {
 
           <div className="space-y-2">
             {summary.topContributors.map((c, idx) => (
-              <Link
+              <GuardianRow
                 key={c.pubkey}
-                to={`/p/${c.pubkey}`}
-                className="flex items-center justify-between gap-3 rounded border border-edge bg-panel-subtle px-3 py-2.5 hover:border-primary transition-colors"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="font-mono text-xs font-bold text-primary w-5 tabular-nums">
-                    #{idx + 1}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="font-display text-sm font-semibold text-ink truncate">
-                      {coolName(c.pubkey)}
-                    </div>
-                    <div className="font-mono text-[10px] text-ink-faint">
-                      {truncHex(c.pubkey, 8, 6)}
-                    </div>
-                  </div>
-                </div>
-                <div className="text-right font-mono text-[11px] tabular-nums shrink-0">
-                  <div className="font-semibold text-primary">
-                    {c.liveSwarms.toLocaleString()} live swarms
-                  </div>
-                  <div className="text-ink-faint">
-                    {c.archives.toLocaleString()} archives · {humanSize(c.bytes)}
-                  </div>
-                </div>
-              </Link>
+                rank={idx + 1}
+                pubkey={c.pubkey}
+                liveSwarms={c.liveSwarms}
+                archives={c.archives}
+                bytes={c.bytes}
+              />
             ))}
           </div>
 
