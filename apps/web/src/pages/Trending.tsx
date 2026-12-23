@@ -9,9 +9,9 @@
  * Supports All / Models / Datasets filtering plus cumulative Hardware Fit ("Fits Your Rig")
  * filtering, deduplicated by modelId (preferring the healthiest live swarm).
  */
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ArrowRight, Cpu, Flame, Heart, Magnet, Radio } from "lucide-react";
+import { ArrowRight, Cpu, Flame, Globe, Heart, Magnet, Radio } from "lucide-react";
 import {
   archiveHfLikes,
   archiveLikes,
@@ -38,6 +38,7 @@ import HardwareFitBar from "../components/HardwareFitBar";
 import Pager from "../components/Pager";
 import { AsciiHealthBar, Chip, CopyCommand, LoadingLine, Panel, Segmented } from "../components/ui";
 import { usePageTitle, useT } from "../lib/i18n";
+import { loadLocalLeaderboardIndex, matchLocalIndexScore, type LocalIndexEntry } from "../lib/spaces";
 
 type TrendingMode = "now" | "liked" | "swarms";
 const PER_PAGE = 30;
@@ -79,6 +80,17 @@ export default function Trending() {
   const { models, status } = feed;
   const { index } = useSwarmHealth();
   const sg = useSocialGraph();
+  const [localIndexMap, setLocalIndexMap] = useState<Map<string, LocalIndexEntry>>(() => new Map());
+
+  useEffect(() => {
+    let alive = true;
+    void loadLocalLeaderboardIndex().then((m) => {
+      if (alive && m.size > 0) setLocalIndexMap(m);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Deduplicate by lowercase modelId, preferring the healthiest live swarm for each repo
   const dedupedRows = useMemo<Row[]>(() => {
@@ -199,6 +211,14 @@ export default function Trending() {
               <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
             </Link>
             <Link
+              to="/spaces"
+              className="inline-flex items-center gap-1.5 rounded border border-edge bg-panel px-3 py-1.5 font-mono text-[11px] text-ink-dim hover:border-primary hover:text-primary transition-colors"
+              title="OpenEvals Local LLM Leaderboard & decentralized static Spaces"
+            >
+              <Globe className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+              <span>Spaces</span>
+            </Link>
+            <Link
               to="/search?sort=liked"
               className="inline-flex items-center gap-1.5 rounded border border-edge bg-panel px-3 py-1.5 font-mono text-[11px] text-ink-dim hover:border-primary hover:text-primary transition-colors"
             >
@@ -268,6 +288,7 @@ export default function Trending() {
               const hfLikes = archiveHfLikes(m);
               const hfTrend = archiveTrendingScore(m);
               const minRig = minHardwareTierFor(m);
+              const localEval = m.type === "model" ? matchLocalIndexScore(m.modelId, localIndexMap) : null;
               const magnet = magnetFor(m);
               const cmd = downloadCommandFor(m, true);
 
@@ -348,6 +369,11 @@ export default function Trending() {
                         <Cpu className="w-2.5 h-2.5" aria-hidden="true" />
                         {minRig.ramLabel}
                       </Chip>
+                    )}
+                    {localEval && (
+                      <Link to="/spaces" title={`OpenEvals Local Index: ${localEval.localIndex} (DeepSWE + Terminal-Bench 2.1)`}>
+                        <Chip tone="primary">Local Index {localEval.localIndex}</Chip>
+                      </Link>
                     )}
                     {m.quantization && <Chip tone="primary">{m.quantization}</Chip>}
                     {m.formats.map((f) => (

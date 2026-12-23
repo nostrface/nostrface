@@ -19,6 +19,7 @@
  */
 
 import http from "node:http";
+import { spawn } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -110,7 +111,7 @@ const FAST_LANE_MAX_BYTES = Number(
 ); // 125 GiB (lets 50–110 GB models run in parallel alongside 480 GB heavy jobs)
 const ARCHIVER_SECRET = (process.env.ARCHIVER_SECRET || "").trim();
 
-const MAX_USER_REPO_BYTES = Number(process.env.ARCHIVER_MAX_BYTES || String(1024 ** 4)); // 1 TiB
+const MAX_USER_REPO_BYTES = Number(process.env.ARCHIVER_MAX_BYTES || String(4 * 1024 ** 4)); // 4 TiB
 const MAX_TRENDING_REPO_BYTES = Number(
   process.env.ARCHIVER_TRENDING_MAX_BYTES || String(200 * 1024 ** 3),
 ); // 200 GiB
@@ -120,6 +121,11 @@ const MAX_QUEUED_JOBS = Number(process.env.ARCHIVER_MAX_QUEUE || "60");
 const MAX_HISTORY_JOBS = 100;
 
 const OAP_DUAL_EMIT = process.env.ARCHIVER_OAP_DUAL_EMIT === "1";
+const XRAY_ENABLED = process.env.ARCHIVER_XRAY_ENABLED === "1";
+const XRAY_BIN = (process.env.ARCHIVER_XRAY_BIN || "weight-xray").trim();
+const XRAY_DIR = argVal("--xray-dir", process.env.ARCHIVER_XRAY_DIR || "/var/lib/nostrface/weight-xray");
+const XRAY_MAX_GB = String(process.env.ARCHIVER_XRAY_MAX_GB || "0.5").trim();
+const XRAY_TIMEOUT_MS = Math.max(15_000, Number(process.env.ARCHIVER_XRAY_TIMEOUT_MS || String(180_000)));
 const TRENDING_ENABLED = (process.env.ARCHIVER_TRENDING ?? "1") !== "0";
 const TRENDING_INTERVAL_MS = Number(process.env.ARCHIVER_TRENDING_INTERVAL_MS || String(15 * 60_000));
 const TRENDING_BATCH_LIMIT = Number(process.env.ARCHIVER_TRENDING_BATCH || "8");
@@ -2067,6 +2073,10 @@ async function processJob(job, sk, lane) {
   });
   saveState();
 
+  if (XRAY_ENABLED && type === "model") {
+    enqueueXrayCheck({ repoId: modelId, hfRepoId, commitSha, infoHash: infoHashV1 });
+  }
+
   const dt = Math.max(0.1, (Date.now() - t0) / 1000);
   const cacheNote =
     job.cachedBytes > 0
@@ -2280,6 +2290,114 @@ async function runLane(lane, sk) {
     ) {
       scheduleDrainRefill();
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Async weight-xray sidecar queue (never blocks main archive lanes)
+// Runs: weight-xray health <hfRepoId> --out <tmp> --mode quick --max-gb 0.5 --quiet
+// Writes compact sidecar JSON to <XRAY_DIR>/<infoHash>.json (0=healthy, 1=warn, 2=critical)
+// ---------------------------------------------------------------------------
+const xrayQueue = [];
+let xrayRunning = false;
+const xrayStats = { enabled: XRAY_ENABLED, queued: 0, completed: 0, failed: 0, active: null };
+
+export function xrayExitStatus(code) {
+  if (code === 0) return "healthy";
+  if (code === 1) return "warning";
+  if (code === 2) return "critical";
+  return "error";
+}
+
+export function xraySidecarPath(infoHash, dir = XRAY_DIR) {
+  return path.join(dir, `${String(infoHash || "").toLowerCase()}.json`);
+}
+
+export function enqueueXrayCheck(item) {
+  if (!item?.hfRepoId || !/^[0-9a-f]{40}$/i.test(String(item.infoHash || ""))) return false;
+  const hash = item.infoHash.toLowerCase();
+  if (existsSync(xraySidecarPath(hash))) return false;
+  if (xrayQueue.some((q) => q.infoHash === hash) || xrayStats.active === hash) return false;
+  if (xrayQueue.length >= 64) return false;
+  xrayQueue.push({ ...item, infoHash: hash });
+  xrayStats.queued = xrayQueue.length;
+  void drainXrayQueue();
+  return true;
+}
+
+async function runWeightXraySidecar(item) {
+  const tmpOut = path.join(os.tmpdir(), `nf-xray-${item.infoHash.slice(0, 12)}-${randomBytes(4).toString("hex")}`);
+  mkdirSync(tmpOut, { recursive: true });
+  try {
+    const exitCode = await new Promise((resolve, reject) => {
+      const child = spawn(
+        XRAY_BIN,
+        ["health", item.hfRepoId, "--out", tmpOut, "--mode", "quick", "--max-gb", XRAY_MAX_GB, "--quiet"],
+        { stdio: ["ignore", "ignore", "pipe"], env: process.env },
+      );
+      let stderr = "";
+      child.stderr?.on("data", (d) => {
+        if (stderr.length < 2048) stderr += String(d);
+      });
+      const timer = setTimeout(() => {
+        child.kill("SIGTERM");
+        reject(new Error(`weight-xray timed out after ${XRAY_TIMEOUT_MS}ms`));
+      }, XRAY_TIMEOUT_MS);
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        if (code === 0 || code === 1 || code === 2) resolve(code);
+        else reject(new Error(`weight-xray exit ${code}: ${stderr.trim().slice(0, 200)}`));
+      });
+    });
+    const summaryPath = path.join(tmpOut, "health_summary.json");
+    const summary = existsSync(summaryPath) ? JSON.parse(readFileSync(summaryPath, "utf8")) : null;
+    const sidecar = {
+      version: 1,
+      tool: "weight-xray",
+      repoId: item.repoId,
+      hfRepoId: item.hfRepoId,
+      commitSha: item.commitSha,
+      infoHash: item.infoHash,
+      exitCode,
+      status: xrayExitStatus(exitCode),
+      checkedAt: new Date().toISOString(),
+      summary,
+    };
+    mkdirSync(XRAY_DIR, { recursive: true });
+    const dest = xraySidecarPath(item.infoHash);
+    const tmpDest = `${dest}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+    writeFileSync(tmpDest, JSON.stringify(sidecar, null, 2));
+    renameSync(tmpDest, dest);
+    xrayStats.completed += 1;
+    console.error(`[archiver:xray] DONE ${item.hfRepoId} -> ${sidecar.status} (exit=${exitCode})`);
+  } finally {
+    rmSync(tmpOut, { recursive: true, force: true });
+  }
+}
+
+async function drainXrayQueue() {
+  if (xrayRunning) return;
+  xrayRunning = true;
+  try {
+    while (xrayQueue.length > 0) {
+      const next = xrayQueue.shift();
+      xrayStats.queued = xrayQueue.length;
+      xrayStats.active = next.infoHash;
+      try {
+        await runWeightXraySidecar(next);
+      } catch (err) {
+        xrayStats.failed += 1;
+        console.error(`[archiver:xray] WARN ${next.hfRepoId}: ${err?.message || err}`);
+      } finally {
+        xrayStats.active = null;
+      }
+    }
+  } finally {
+    xrayRunning = false;
   }
 }
 
@@ -2601,7 +2719,26 @@ function startServer() {
     }
 
     if (req.method === "GET" && pathname === "/queue") {
-      sendJson(res, 200, buildQueueResponse());
+      sendJson(res, 200, { ...buildQueueResponse(), xray: xrayStats });
+      return;
+    }
+
+    if (req.method === "GET" && pathname.startsWith("/xray/")) {
+      const hash = pathname.slice("/xray/".length).trim().toLowerCase();
+      if (!/^[0-9a-f]{40}$/.test(hash)) {
+        sendJson(res, 400, { ok: false, error: "invalid_infohash" });
+        return;
+      }
+      const p = xraySidecarPath(hash);
+      if (!existsSync(p)) {
+        sendJson(res, 404, { ok: false, error: "not_found" });
+        return;
+      }
+      try {
+        sendJson(res, 200, { ok: true, xray: JSON.parse(readFileSync(p, "utf8")) });
+      } catch {
+        sendJson(res, 500, { ok: false, error: "corrupt_sidecar" });
+      }
       return;
     }
 

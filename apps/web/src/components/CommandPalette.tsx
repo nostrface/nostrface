@@ -14,6 +14,7 @@ import {
   Database,
   Flame,
   GitBranch,
+  Globe,
   Heart,
   Layers,
   Orbit,
@@ -85,6 +86,14 @@ const PAGE_BEFORE_GUIDES: {
     to: "/trending",
     keywords: "trending hot popular leaderboard likes swarms hardware fit vram",
     icon: <Flame className="w-4 h-4 text-warn" aria-hidden="true" />,
+  },
+  {
+    id: "page:spaces",
+    titleKey: "shell.palette.page.spaces.title",
+    subtitleKey: "shell.palette.page.spaces.subtitle",
+    to: "/spaces",
+    keywords: "spaces nsite nip5a 35128 static leaderboard openevals local llm evals blossom",
+    icon: <Globe className="w-4 h-4 text-primary" aria-hidden="true" />,
   },
   {
     id: "page:patches",

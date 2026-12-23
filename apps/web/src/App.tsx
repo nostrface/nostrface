@@ -9,6 +9,7 @@ import Home from "./pages/Home";
 import Discover from "./pages/Discover";
 import Trending from "./pages/Trending";
 import Patches from "./pages/Patches";
+import Spaces from "./pages/Spaces";
 import Families from "./pages/Families";
 import FamilyDetail from "./pages/FamilyDetail";
 import Search from "./pages/Search";
@@ -57,6 +58,8 @@ export default function App() {
             <Route path="/models" element={<Discover defaultType="model" />} />
             <Route path="/datasets" element={<Discover defaultType="dataset" />} />
             <Route path="/trending" element={<Trending />} />
+            <Route path="/spaces" element={<Spaces />} />
+            <Route path="/explorer/spaces" element={<Spaces />} />
             <Route path="/patches" element={<Patches />} />
             <Route path="/families" element={<Families />} />
             <Route path="/families/:familyId" element={<FamilyDetail />} />

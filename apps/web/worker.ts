@@ -1663,6 +1663,40 @@ async function handleReadmeBadge(
   });
   if (segs.length === 0 || segs.length > 3) return null;
 
+  // Static Space & Lab verification badges:
+  //   /badge/spaces/<org>/<space>.svg?npub=...
+  //   /badge/org/<org>.svg?npub=...
+  if (segs.length === 3 && /^spaces?$/i.test(segs[0])) {
+    const spaceId = `${segs[1]}/${segs[2]}`;
+    return new Response(
+      buildReadmeBadgeSvg("decentralized space", "#087a3e", `NostrFace Space: ${spaceId}`),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "image/svg+xml; charset=utf-8",
+          "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
+          "Access-Control-Allow-Origin": "*",
+          "X-Content-Type-Options": "nosniff",
+        },
+      },
+    );
+  }
+  if (segs.length === 2 && /^(orgs?|labs?)$/i.test(segs[0])) {
+    const orgName = segs[1];
+    return new Response(
+      buildReadmeBadgeSvg("verified lab", "#087a3e", `NostrFace Verified Lab: ${orgName}`),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "image/svg+xml; charset=utf-8",
+          "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
+          "Access-Control-Allow-Origin": "*",
+          "X-Content-Type-Options": "nosniff",
+        },
+      },
+    );
+  }
+
   const stats = await fetchRelayJson<RelayStats>("/stats.json", 120, ctx);
   let match: ArchiveSummary | undefined;
 

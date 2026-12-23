@@ -12,6 +12,7 @@ import {
   ChevronDown,
   Flame,
   GitBranch,
+  Globe,
   Layers,
   Menu,
   MessageSquare,
@@ -75,6 +76,13 @@ const NAV_DROPDOWNS: NavDropdownGroup[] = [
         descKey: "shell.nav.desc.trending",
         icon: <Flame className="w-3.5 h-3.5 text-warn shrink-0" aria-hidden="true" />,
         match: (p) => p === "/trending",
+      },
+      {
+        to: "/spaces",
+        labelKey: "shell.nav.spaces",
+        descKey: "shell.nav.desc.spaces",
+        icon: <Globe className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />,
+        match: (p) => p === "/spaces" || p === "/explorer/spaces",
       },
       {
         to: "/patches",
