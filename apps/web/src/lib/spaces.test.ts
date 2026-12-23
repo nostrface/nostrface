@@ -130,11 +130,18 @@ describe("NIP-5A Static Spaces", () => {
             rank: 1,
           },
           {
-            model: "DeepSeek-V4.1-Flash UD-Q2_K_XL (llama.cpp, default)",
-            index: 82.65,
-            deepswe: 82.3,
-            tb21: 83.0,
-            rank: 2,
+            model: "Muse-Glimmer-1.5-30B Q8_0 (llama.cpp, default)",
+            index: 77.1,
+            deepswe: 73.5,
+            tb21: 80.7,
+            rank: 4,
+          },
+          {
+            model: "Muse-Glimmer-1.5-30B NVFP4 (llama.cpp, default)",
+            index: 70.25,
+            deepswe: 65.5,
+            tb21: 75.0,
+            rank: 6,
           },
           {
             model: "NemoChonk-Nano-95B-A7B UD-Q4_K_XL (llama.cpp, default)",
@@ -143,6 +150,20 @@ describe("NIP-5A Static Spaces", () => {
             tb21: 72.7,
             rank: 12,
           },
+          {
+            model: "Qwen4 NVFP4 (vLLM, default)",
+            index: 62.45,
+            deepswe: 52.2,
+            tb21: 72.7,
+            rank: 16,
+          },
+          {
+            model: "Qwen4 Q8_0 (llama.cpp, default)",
+            index: 60.9,
+            deepswe: 59.3,
+            tb21: 62.5,
+            rank: 21,
+          },
         ],
         meta: { updated: "2026-12-23" },
       },
@@ -150,5 +171,26 @@ describe("NIP-5A Static Spaces", () => {
     );
     expect(matchLocalIndexScore("deepseek-ai/DeepSeek-V4.1-Flash-1214", realMap)?.localIndex).toBe(83.4);
     expect(matchLocalIndexScore("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", realMap)?.localIndex).toBe(66);
+    // Exact quant match prevents NVFP4 from inheriting Q8_0's higher score
+    expect(matchLocalIndexScore("meta-models/Muse-Glimmer-1.5-30B-NVFP4", realMap)?.localIndex).toBe(70.3);
+    expect(matchLocalIndexScore("meta-models/Muse-Glimmer-1.5-30B", realMap)?.localIndex).toBe(77.1);
+    // Qwen4 alias matches Qwen4-35B-A3B variants accurately
+    expect(matchLocalIndexScore("RadixArk/Qwen4-35B-A3B-NVFP4", realMap)?.localIndex).toBe(62.5);
+    expect(matchLocalIndexScore("unsloth/Qwen4-35B-A3B-GGUF", realMap, "Q8_0")?.localIndex).toBe(60.9);
+
+    // Unrelated kind:35128 Nsites without hf: source are filtered out of /spaces
+    const strayNsite = parseSpaceEvent(
+      makeSpaceEvent({
+        id: "9".repeat(64),
+        pubkey: "c".repeat(64),
+        tags: [
+          ["d", "sh-viewer"],
+          ["source", "nostr://npub1foo/seedhammer"],
+          ["path", "/index.html", HASH_A],
+        ],
+      }),
+    )!;
+    const filtered = resolveSpacesWithClaimHandoff([strayNsite], {});
+    expect(filtered.every((s) => s.dTag !== "sh-viewer")).toBe(true);
   });
 });

@@ -58,6 +58,56 @@ export const STATIC_SPACE_ALLOWLIST = [
 
 const EXCLUDE_RE = /(^|\/)(\.|__pycache__\/|id_rsa)|\.(pem|key|tmp|lock|part)$/;
 const D_TAG_RE = /^[a-z0-9-]{1,13}$/;
+const HTML_FILE_RE = /\.html?$/i;
+
+function escapeHtmlAttr(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/**
+ * Inject a compact, self-contained NostrFace mirror ribbon (inline SVG logo +
+ * backlinks to nostrface.co) into mirrored static Space HTML pages.
+ * Idempotent: skips if already injected. Never applied to non-HTML files.
+ */
+export function injectNostrFaceMirrorBar(html, { repoId = "" } = {}) {
+  if (typeof html !== "string" || !html || html.includes('id="nf-mirror-bar"')) {
+    return html;
+  }
+  const safeRepo = escapeHtmlAttr(repoId);
+  const ribbon =
+    `<div id="nf-mirror-bar" style="position:relative;z-index:2147483647;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:7px 14px;background:#07090b;color:#e5e7eb;border-bottom:1px solid rgba(57,255,136,0.32);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;line-height:1.3;">` +
+    `<div style="display:flex;align-items:center;gap:9px;min-width:0;flex-wrap:wrap;">` +
+    `<a href="https://nostrface.co" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:7px;color:#ffffff;text-decoration:none;font-weight:700;letter-spacing:-0.01em;">` +
+    `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="display:block;flex-shrink:0;">` +
+    `<rect x="1.5" y="1.5" width="21" height="21" rx="4" fill="#39ff88"/>` +
+    `<rect x="4" y="4" width="16" height="16" rx="2" fill="#07090b"/>` +
+    `<rect x="7" y="8.5" width="3" height="3" rx="0.5" fill="#39ff88"/>` +
+    `<rect x="14" y="8.5" width="3" height="3" rx="0.5" fill="#39ff88"/>` +
+    `<rect x="8.5" y="15" width="7" height="1.8" rx="0.4" fill="#39ff88"/>` +
+    `</svg>` +
+    `<span>Published by NostrFace</span>` +
+    `</a>` +
+    `<span style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:3px;border:1px solid rgba(57,255,136,0.4);background:rgba(57,255,136,0.1);color:#39ff88;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;">NIP-5A</span>` +
+    (safeRepo ? `<span style="color:#9ca3af;font-size:11px;">hf:${safeRepo}</span>` : "") +
+    `</div>` +
+    `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">` +
+    `<a href="https://nostrface.co/trending" target="_blank" rel="noopener noreferrer" style="color:#39ff88;text-decoration:none;font-weight:600;font-size:11px;">Download Weights &#8594;</a>` +
+    `<a href="https://nostrface.co/spaces" target="_blank" rel="noopener noreferrer" style="color:#cbd5e1;text-decoration:none;font-size:11px;">All Spaces</a>` +
+    `<button type="button" aria-label="Dismiss NostrFace bar" onclick="var el=document.getElementById('nf-mirror-bar');if(el)el.remove();" style="background:transparent;border:1px solid rgba(255,255,255,0.18);color:#9ca3af;border-radius:3px;padding:0 6px;height:20px;line-height:18px;cursor:pointer;font-family:inherit;font-size:12px;">&#215;</button>` +
+    `</div>` +
+    `</div>`;
+
+  const bodyMatch = html.match(/<body\b[^>]*>/i);
+  if (bodyMatch && bodyMatch.index !== undefined) {
+    const insertAt = bodyMatch.index + bodyMatch[0].length;
+    return html.slice(0, insertAt) + "\n" + ribbon + "\n" + html.slice(insertAt);
+  }
+  return ribbon + "\n" + html;
+}
 
 export function isValidNsiteDTag(dTag) {
   return typeof dTag === "string" && D_TAG_RE.test(dTag) && !dTag.endsWith("-");
@@ -375,7 +425,11 @@ export async function syncOneSpace(entry, opts = {}) {
     const rawUrl = `${hfOrigin}/spaces/${entry.repoId}/resolve/${encodeURIComponent(meta.sha || "main")}/${encPath}`;
     const res = await fetchImpl(rawUrl, { headers: hfHeaders(), signal: AbortSignal.timeout(60_000) });
     if (!res.ok) throw new Error(`Failed to fetch ${f.path} (HTTP ${res.status})`);
-    const bytes = Buffer.from(await res.arrayBuffer());
+    let bytes = Buffer.from(await res.arrayBuffer());
+    if (HTML_FILE_RE.test(f.path)) {
+      const injected = injectNostrFaceMirrorBar(bytes.toString("utf8"), { repoId: entry.repoId });
+      bytes = Buffer.from(injected, "utf8");
+    }
     const up = await uploadBlobDeduped({
       bytes,
       filePath: f.path,

@@ -38,7 +38,12 @@ import HardwareFitBar from "../components/HardwareFitBar";
 import Pager from "../components/Pager";
 import { AsciiHealthBar, Chip, CopyCommand, LoadingLine, Panel, Segmented } from "../components/ui";
 import { usePageTitle, useT } from "../lib/i18n";
-import { loadLocalLeaderboardIndex, matchLocalIndexScore, type LocalIndexEntry } from "../lib/spaces";
+import {
+  formatLocalIndexTooltip,
+  loadLocalLeaderboardIndex,
+  matchLocalIndexScore,
+  type LocalIndexEntry,
+} from "../lib/spaces";
 
 type TrendingMode = "now" | "liked" | "swarms";
 const PER_PAGE = 30;
@@ -288,7 +293,8 @@ export default function Trending() {
               const hfLikes = archiveHfLikes(m);
               const hfTrend = archiveTrendingScore(m);
               const minRig = minHardwareTierFor(m);
-              const localEval = m.type === "model" ? matchLocalIndexScore(m.modelId, localIndexMap) : null;
+              const localEval =
+                m.type === "model" ? matchLocalIndexScore(m.modelId, localIndexMap, m.quantization) : null;
               const magnet = magnetFor(m);
               const cmd = downloadCommandFor(m, true);
 
@@ -371,7 +377,7 @@ export default function Trending() {
                       </Chip>
                     )}
                     {localEval && (
-                      <Link to="/spaces" title={`OpenEvals Local Index: ${localEval.localIndex} (DeepSWE + Terminal-Bench 2.1)`}>
+                      <Link to="/spaces" title={formatLocalIndexTooltip(localEval)}>
                         <Chip tone="primary">Local Index {localEval.localIndex}</Chip>
                       </Link>
                     )}

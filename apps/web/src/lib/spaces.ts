@@ -89,6 +89,8 @@ export interface LocalIndexEntry {
   deepSwe?: number;
   terminalBench?: number;
   vramGb?: number;
+  quant?: string;
+  exactQuant?: boolean;
   source: "nsite_blossom" | "hf_fallback";
 }
 
@@ -176,10 +178,14 @@ export function resolveSpacesWithClaimHandoff(
   events: ParsedSpaceEvent[],
   verifiedLabPubkeysByOrg: Record<string, Set<string>> = {},
   pilots: PilotSpaceSeed[] = PILOT_SPACES,
+  trustedPublisherPubkeys?: ReadonlySet<string>,
 ): ResolvedSpace[] {
   const bySource = new Map<string, ParsedSpaceEvent[]>();
   for (const ev of events) {
-    const key = ev.source ? ev.source.toLowerCase() : `${ev.pubkey}:${ev.dTag}`;
+    // Only include AI Spaces tagged with `source: hf:<org>/<space>` so unrelated
+    // kind:35128 Nsites on shared relays never pollute /spaces.
+    if (!ev.hfRepoId || !ev.source) continue;
+    const key = ev.source.toLowerCase();
     const list = bySource.get(key) ?? [];
     list.push(ev);
     bySource.set(key, list);
@@ -204,7 +210,10 @@ export function resolveSpacesWithClaimHandoff(
           : [];
 
     const mirrorEvents = sorted.filter((e) => e.mirror || !claimedSet?.has(e.pubkey.toLowerCase()));
-    const active = claimedAny[0] ?? sorted[0];
+    const trustedMirrors = trustedPublisherPubkeys?.size
+      ? mirrorEvents.filter((e) => trustedPublisherPubkeys.has(e.pubkey.toLowerCase()))
+      : mirrorEvents;
+    const active = claimedAny[0] ?? trustedMirrors[0] ?? sorted[0];
     const isVerifiedLab = claimedAny.length > 0;
     const repoId = active.hfRepoId || pilot?.repoId || null;
 
@@ -217,7 +226,7 @@ export function resolveSpacesWithClaimHandoff(
       description: active.description || pilot?.description || "",
       status: isVerifiedLab ? "verified_lab" : "mirrored",
       activeEvent: active,
-      mirrorFallback: isVerifiedLab ? mirrorEvents[0] ?? null : null,
+      mirrorFallback: isVerifiedLab ? trustedMirrors[0] ?? mirrorEvents[0] ?? null : null,
       nsiteUrl: active.nsiteUrl,
       hfUrl: repoId ? `${HF_ORIGIN}/spaces/${repoId}` : pilot?.hfUrl ?? null,
       files: active.files,
@@ -256,6 +265,14 @@ export function resolveSpacesWithClaimHandoff(
 
   for (const [key, group] of bySource.entries()) {
     if (seenKeys.has(key)) continue;
+    const orgLower = (group[0]?.hfOrg || "").toLowerCase();
+    const claimedSet = orgLower ? verifiedLabPubkeysByOrg[orgLower] : undefined;
+    const hasTrustedOrClaimed = group.some(
+      (e) =>
+        claimedSet?.has(e.pubkey.toLowerCase()) ||
+        (trustedPublisherPubkeys ? trustedPublisherPubkeys.has(e.pubkey.toLowerCase()) : true),
+    );
+    if (!hasTrustedOrClaimed) continue;
     out.push(buildFromGroup(key, group));
   }
 
@@ -353,6 +370,23 @@ export async function resolveSpaceOrgClaims(
 const QUANT_OR_RUNTIME_SUFFIX_RE =
   /(?:^|[\s_-])(?:ud-)?(?:i?q\d(?:_[a-z0-9]+)*|fp\d+|bf16|fp16|int[48]|nvfp4|mxfp4|exl[23]|awq|gptq|gguf|mlx|gsq-rco|quasar|magnitude|qad|preview|instruct|chat|it|base|\d+(?:\.\d+)?\s*bpw|\d{4})$/i;
 
+const EXPLICIT_QUANT_TOKEN_RE =
+  /(?:^|[\s_-])(nvfp4|mxfp4|fp8|bf16|fp16|int4|int8|exl3|exl2|awq|gptq|(?:ud-)?(?:i?q\d(?:_[a-z0-9]+)*))(?=$|[\s_./-])/i;
+
+/** Canonical aliases between short leaderboard labels and HF catalog repo names. */
+const MODEL_LOOKUP_ALIASES: Record<string, string[]> = {
+  qwen4: ["qwen435ba3b"],
+  qwen435ba3b: ["qwen4"],
+};
+
+export function extractQuantKey(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = String(raw).replace(/\s*\([^)]*\)\s*/g, " ");
+  const m = cleaned.match(EXPLICIT_QUANT_TOKEN_RE);
+  if (!m) return null;
+  return m[1].toLowerCase().replace(/^ud-/, "").replace(/[^a-z0-9]+/g, "");
+}
+
 export function normalizeModelLookupKey(raw: string): string {
   let clean = String(raw || "").trim().toLowerCase();
   const prefix = `${HF_ORIGIN}/`;
@@ -416,6 +450,7 @@ export function parseLocalLeaderboardIndex(
     const deepSwe = Number(obj.deepswe ?? obj.deep_swe ?? obj.deepSwe);
     const terminalBench = Number(obj.tb21 ?? obj.terminal_bench ?? obj.terminalBench);
     const vramGb = Number(obj.vram_gb ?? obj.vram ?? obj.memory_gb ?? obj.fits_gb);
+    const quant = extractQuantKey(rawId);
 
     const entry: LocalIndexEntry = {
       modelId: rawId,
@@ -424,12 +459,20 @@ export function parseLocalLeaderboardIndex(
       ...(Number.isFinite(deepSwe) ? { deepSwe: Math.round(deepSwe * 10) / 10 } : {}),
       ...(Number.isFinite(terminalBench) ? { terminalBench: Math.round(terminalBench * 10) / 10 } : {}),
       ...(Number.isFinite(vramGb) && vramGb > 0 ? { vramGb } : {}),
+      ...(quant ? { quant } : {}),
       source,
     };
 
-    upsert(normalizeModelLookupKey(rawId), entry);
+    const fullKey = normalizeModelLookupKey(rawId);
     const shortName = rawId.includes("/") ? rawId.split("/").slice(1).join("/") : rawId;
-    upsert(normalizeModelLookupKey(shortName), entry);
+    const shortKey = normalizeModelLookupKey(shortName);
+    const keys = [fullKey, shortKey, ...(MODEL_LOOKUP_ALIASES[shortKey] ?? [])].filter(Boolean);
+    for (const k of keys) {
+      upsert(k, entry);
+      if (quant) {
+        upsert(`${k}::${quant}`, { ...entry, exactQuant: true });
+      }
+    }
   }
   return out;
 }
@@ -437,14 +480,43 @@ export function parseLocalLeaderboardIndex(
 export function matchLocalIndexScore(
   modelId: string,
   indexMap: Map<string, LocalIndexEntry>,
+  quantization?: string | null,
 ): LocalIndexEntry | null {
   if (!modelId || indexMap.size === 0) return null;
   const fullKey = normalizeModelLookupKey(modelId);
-  const direct = indexMap.get(fullKey);
-  if (direct) return direct;
   const repoPart = modelId.includes("/") ? modelId.split("/").slice(1).join("/") : modelId;
   const shortKey = normalizeModelLookupKey(repoPart);
-  return indexMap.get(shortKey) ?? null;
+  const quantKey = extractQuantKey(modelId) ?? extractQuantKey(quantization);
+  const candidateKeys = [
+    fullKey,
+    shortKey,
+    ...(MODEL_LOOKUP_ALIASES[shortKey] ?? []),
+  ].filter(Boolean);
+
+  // 1. Prefer exact (model + quant) match so e.g. NVFP4 doesn't inherit Q8_0's score
+  if (quantKey) {
+    for (const k of candidateKeys) {
+      const exact = indexMap.get(`${k}::${quantKey}`);
+      if (exact) return exact;
+    }
+  }
+
+  // 2. Fallback to base-model best score
+  for (const k of candidateKeys) {
+    const base = indexMap.get(k);
+    if (base) return base;
+  }
+  return null;
+}
+
+export function formatLocalIndexTooltip(entry: LocalIndexEntry): string {
+  const parts: string[] = [`OpenEvals Local Index ${entry.localIndex}`];
+  const sub: string[] = [];
+  if (entry.deepSwe !== undefined) sub.push(`DeepSWE ${entry.deepSwe}`);
+  if (entry.terminalBench !== undefined) sub.push(`TB 2.1 ${entry.terminalBench}`);
+  if (sub.length > 0) parts.push(`(${sub.join(" · ")})`);
+  if (entry.displayName) parts.push(`— ${entry.displayName}`);
+  return parts.join(" ");
 }
 
 let cachedIndexPromise: Promise<Map<string, LocalIndexEntry>> | null = null;

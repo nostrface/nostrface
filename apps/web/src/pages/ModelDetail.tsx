@@ -115,6 +115,12 @@ import { resolveHealth } from "../lib/health";
 import { buildModelLineage } from "../lib/lineage";
 import { buildRevisionHistory, findRevision } from "../lib/revisions";
 import { minHardwareTierFor } from "../lib/hardware";
+import {
+  formatLocalIndexTooltip,
+  loadLocalLeaderboardIndex,
+  matchLocalIndexScore,
+  type LocalIndexEntry,
+} from "../lib/spaces";
 import { displayWebSeedsFor } from "../lib/webseed";
 import {
   downloadCommandFor,
@@ -204,6 +210,16 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   const badgeDialogRef = useRef<HTMLDialogElement | null>(null);
   const badgeTitleId = useId();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [localIndexMap, setLocalIndexMap] = useState<Map<string, LocalIndexEntry>>(() => new Map());
+  useEffect(() => {
+    let alive = true;
+    void loadLocalLeaderboardIndex().then((map) => {
+      if (alive && map.size > 0) setLocalIndexMap(map);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [claimOpen, setClaimOpen] = useState(false);
   const claimDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -755,6 +771,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   const hasUpstreamUrl = Boolean(m.upstream && /^https?:\/\//.test(m.upstream));
   const isBitTorrentNative = isMagnetArchive || !hasUpstreamUrl;
   const minRig = minHardwareTierFor(m);
+  const localEval = m.type === "model" ? matchLocalIndexScore(m.modelId, localIndexMap, m.quantization) : null;
   const hasCanonicalSlug = Boolean(orgPart && namePart && !orgPart.includes(" ") && !namePart.includes(" "));
   const hasHfRepoId = Boolean(
     !isBitTorrentNative &&
@@ -1223,6 +1240,18 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                 >
                   <Cpu className="w-2.5 h-2.5" aria-hidden="true" />
                   <span>{t("detail.chip.fits", { rig: t(minRig.shortKey) })}</span>
+                </Link>
+              </>
+            )}
+            {localEval && (
+              <>
+                <span className="text-edge-strong">·</span>
+                <Link
+                  to="/spaces"
+                  className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary-tint/70 px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:border-primary transition-colors"
+                  title={formatLocalIndexTooltip(localEval)}
+                >
+                  <span>Local Index {localEval.localIndex}</span>
                 </Link>
               </>
             )}

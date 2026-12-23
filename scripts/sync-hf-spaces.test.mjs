@@ -10,6 +10,7 @@ import {
   NAMED_NSITE_KIND,
   STATIC_SPACE_ALLOWLIST,
   assertStaticSpaceMeta,
+  injectNostrFaceMirrorBar,
   isValidNsiteDTag,
   namedNsiteUrl,
   pubkeyHexToBase36,
@@ -186,4 +187,16 @@ test("syncOneSpace mirrors static Space, dedups Blossom, signs kind:35128, and s
     fetchImpl: fakeFetch,
   });
   assert.equal(skipped.status, "unchanged");
+});
+
+test("injectNostrFaceMirrorBar injects NostrFace logo & backlinks once after <body>", () => {
+  const raw = "<!doctype html><html><body><h1>Leaderboard</h1></body></html>";
+  const once = injectNostrFaceMirrorBar(raw, { repoId: "OpenEvals/local-llm-leaderboard" });
+  assert.ok(once.includes('id="nf-mirror-bar"'));
+  assert.ok(once.includes("https://nostrface.co/spaces"));
+  assert.ok(once.includes("https://nostrface.co/trending"));
+  assert.ok(once.includes("#39ff88"));
+  assert.ok(once.includes("hf:OpenEvals/local-llm-leaderboard"));
+  // Idempotent on second pass
+  assert.equal(injectNostrFaceMirrorBar(once, { repoId: "OpenEvals/local-llm-leaderboard" }), once);
 });

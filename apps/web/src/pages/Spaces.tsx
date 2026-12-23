@@ -34,6 +34,7 @@ import {
   type ResolvedSpace,
 } from "../lib/spaces";
 import { fetchUpstreamLabClaim } from "../lib/publishers";
+import { useSocialGraph } from "../lib/socialGraph";
 import { toNpub } from "../lib/format";
 import { Chip, CopyCommand, LoadingLine, Panel } from "../components/ui";
 import { usePageTitle } from "../lib/i18n";
@@ -45,6 +46,7 @@ function shortId(hex: string): string {
 
 export default function Spaces() {
   usePageTitle("Decentralized Static Spaces — NostrFace");
+  const sg = useSocialGraph();
 
   const [liveEvents, setLiveEvents] = useState<ParsedSpaceEvent[]>([]);
   const [orgClaims, setOrgClaims] = useState<Record<string, Set<string>>>({});
@@ -81,8 +83,8 @@ export default function Spaces() {
   }, []);
 
   const spaces = useMemo(
-    () => resolveSpacesWithClaimHandoff(liveEvents, orgClaims, PILOT_SPACES),
-    [liveEvents, orgClaims],
+    () => resolveSpacesWithClaimHandoff(liveEvents, orgClaims, PILOT_SPACES, sg.trustedAuthorities),
+    [liveEvents, orgClaims, sg.trustedAuthorities],
   );
 
   const openClaimModal = (space: ResolvedSpace) => {
