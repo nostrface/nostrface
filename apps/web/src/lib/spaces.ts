@@ -34,6 +34,7 @@ export interface ParsedSpaceEvent {
   description: string;
   lastModified: string | null;
   revision: string | null;
+  snapshotMode?: "docker-readonly";
   servers: string[];
   files: SpaceFileEntry[];
   nsiteUrl: string;
@@ -147,6 +148,7 @@ export interface ResolvedSpace {
   files: SpaceFileEntry[];
   highlightFiles: string[];
   lastModified: string | null;
+  snapshotMode?: "docker-readonly";
   servers: string[];
 }
 
@@ -238,6 +240,7 @@ export function parseSpaceEvent(ev: NostrEvent): ParsedSpaceEvent | null {
   const source = first("source");
   const hf = parseHfSourceTag(source);
   const mirror = (first("mirror") || "").toLowerCase() === "true";
+  const snapshotMode = first("snapshot_mode") === "docker-readonly" ? "docker-readonly" : undefined;
   const title = first("title") || hf?.repoId || dTag;
   const description = first("description") || "";
 
@@ -254,6 +257,7 @@ export function parseSpaceEvent(ev: NostrEvent): ParsedSpaceEvent | null {
     description,
     lastModified: first("last_modified"),
     revision: first("revision"),
+    snapshotMode,
     servers: servers.length > 0 ? servers : [DEFAULT_BLOSSOM_HOST],
     files,
     nsiteUrl: namedNsiteUrl(ev.pubkey, dTag),
@@ -318,6 +322,7 @@ export function resolveSpacesWithClaimHandoff(
       files: active.files,
       highlightFiles: pilot?.highlightFiles ?? active.files.slice(0, 6).map((f) => f.path.replace(/^\/+/, "")),
       lastModified: active.lastModified,
+      snapshotMode: active.snapshotMode ?? pilot?.snapshotMode,
       servers: active.servers,
     };
   };
@@ -344,6 +349,7 @@ export function resolveSpacesWithClaimHandoff(
         files: [],
         highlightFiles: pilot.highlightFiles,
         lastModified: null,
+        snapshotMode: pilot.snapshotMode,
         servers: [DEFAULT_BLOSSOM_HOST],
       });
     }

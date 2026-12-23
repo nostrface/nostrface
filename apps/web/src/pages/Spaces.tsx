@@ -213,7 +213,11 @@ export default function Spaces() {
                   <div className="flex items-center gap-2 flex-wrap">
                     {statusBadge}
                     <Chip>d:{space.dTag}</Chip>
-                    <Chip>sdk:static</Chip>
+                    {space.snapshotMode === "docker-readonly" ? (
+                      <Chip>Read-Only Snapshot</Chip>
+                    ) : (
+                      <Chip>sdk:static</Chip>
+                    )}
                   </div>
                   <h2 className="font-display text-xl font-bold text-ink mt-2 truncate">
                     {space.title}
