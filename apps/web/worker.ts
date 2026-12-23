@@ -1130,6 +1130,21 @@ function buildPageOgSpec(slug: string, stats: RelayStats | null): PageOgSpec | n
   const endangeredVal = stats ? stats.endangered.toLocaleString("en-US") : "Tracked";
 
   switch (slug) {
+    case "spaces":
+      return {
+        kicker: "NIP-5A · KIND:35128 STATIC SPACES",
+        accent: "#39FF88",
+        title: "Decentralized Static AI Spaces",
+        subtitle:
+          "Curated static leaderboards, eval viewers, and WebGPU tools mirrored onto SHA-256 Blossom blobs & isolated *.nsite.lol subdomains — zero central server.",
+        cards: [
+          { label: "ISOLATED ORIGIN", value: "*.nsite.lol", sub: "Dedicated NIP-5A subdomain per Space" },
+          { label: "CONTENT STORAGE", value: "BLOSSOM", sub: "SHA-256 deduplicated static blobs" },
+          { label: "LAB HANDOFF", value: "ZERO-NSEC", sub: "1-command nf claim README takeover" },
+        ],
+        command: "nf claim OpenEvals --space OpenEvals/local-llm-leaderboard",
+        routePath: "/spaces",
+      };
     case "patches":
       return {
         kicker: "KIND:2006 · QR MICRO-ADAPTERS",
@@ -2658,7 +2673,7 @@ export default {
       pageTitle = "Decentralized Static Spaces (NIP-5A kind:35128) — NostrFace";
       pageDesc =
         "Curated static AI leaderboards, eval viewers, and pure-JS tools mirrored onto Blossom + isolated NIP-5A subdomains with zero-wallet lab claim handoff.";
-      pageOgImage = "https://nostrface.co/og/page/discover.png";
+      pageOgImage = "https://nostrface.co/og/page/spaces.png";
       pageOgAlt = "Decentralized Static Spaces (NIP-5A kind:35128) on NostrFace";
       fallbackHtml = renderDiscoverSsr(stats, ssrOpts, query);
     } else if (cleanPath === "/patches") {
