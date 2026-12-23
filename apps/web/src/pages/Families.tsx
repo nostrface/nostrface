@@ -4,7 +4,7 @@
  * 8 independent quantization & fine-tuning labs, backed 100% by live Nostr
  * kind-2003 catalog and swarm health telemetry.
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, BadgeCheck, GitBranch, Layers, Orbit, ShieldCheck } from "lucide-react";
 import { useModelFeed, useSwarmHealth } from "../lib/feed";
@@ -22,7 +22,12 @@ import {
 } from "../lib/families";
 import { humanSize } from "../lib/format";
 import { usePageTitle, useT } from "../lib/i18n";
-import { FamilyCanopyMini, PandoraCanopyAtlas } from "../components/PandoraCanopy";
+import { useTheme } from "../lib/theme";
+import {
+  FamilyCanopyMini,
+  PandoraCanopyAtlas,
+  type CanopyMode,
+} from "../components/PandoraCanopy";
 import { LoadingLine, Panel } from "../components/ui";
 
 const ACCENT_STROKE: Record<AtlasAccent, string> = {
@@ -49,6 +54,11 @@ export default function Families() {
   const { models, status, error } = useModelFeed();
   const { index } = useSwarmHealth();
   const sg = useSocialGraph();
+  const { resolved: siteTheme } = useTheme();
+  const [canopyOverride, setCanopyOverride] = useState<CanopyMode | null>(null);
+  const effectiveCanopyMode: CanopyMode =
+    canopyOverride ?? (siteTheme === "light" ? "sunlit" : "pandora");
+  const forestModeParam = effectiveCanopyMode === "sunlit" ? "day" : "night";
 
   const atlasRows: AtlasRow[] = useMemo(() => {
     const out: AtlasRow[] = [];
@@ -85,7 +95,7 @@ export default function Families() {
 
         <div className="flex items-center gap-2.5 flex-wrap shrink-0">
           <Link
-            to="/discover/3d?mode=night"
+            to={`/discover/3d?mode=${forestModeParam}`}
             className="ow-btn-primary inline-flex items-center gap-2 rounded bg-primary px-4 py-2.5 font-mono text-xs font-semibold uppercase tracking-wider text-on-primary hover:bg-primary-hover transition-colors"
           >
             <GitBranch className="w-4 h-4" aria-hidden="true" />
@@ -120,8 +130,12 @@ export default function Families() {
         </Panel>
       )}
 
-      {/* Interactive Pandora Lineage Canopy across all 16 model families */}
-      <PandoraCanopyAtlas families={summary.families} />
+      {/* Interactive Botanical Lineage Canopy across all 16 model families */}
+      <PandoraCanopyAtlas
+        families={summary.families}
+        modeOverride={canopyOverride}
+        onToggleMode={setCanopyOverride}
+      />
 
       {/* Section 1: Major Model Families */}
       <section aria-labelledby="major-families-heading" className="space-y-4">
@@ -155,7 +169,11 @@ export default function Families() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
           {summary.families.map((item) => (
-            <FamilyCard key={item.family.id} item={item} />
+            <FamilyCard
+              key={item.family.id}
+              item={item}
+              canopyMode={effectiveCanopyMode}
+            />
           ))}
         </div>
       </section>
@@ -190,11 +208,17 @@ export default function Families() {
   );
 }
 
-function FamilyCard({ item }: { item: FamilyTelemetry }) {
+function FamilyCard({
+  item,
+  canopyMode,
+}: {
+  item: FamilyTelemetry;
+  canopyMode: CanopyMode;
+}) {
   const t = useT();
   const { family } = item;
   const familyHref = `/families/${encodeURIComponent(family.id)}`;
-  const forestHref = `/discover/3d?mode=night&q=${encodeURIComponent(family.forestQuery)}`;
+  const forestHref = `/discover/3d?mode=${canopyMode === "sunlit" ? "day" : "night"}&q=${encodeURIComponent(family.forestQuery)}`;
 
   return (
     <Panel className="p-4 flex flex-col justify-between gap-3.5 hover:border-primary/60 transition-colors group">
@@ -214,13 +238,15 @@ function FamilyCard({ item }: { item: FamilyTelemetry }) {
           </div>
         </Link>
 
-        {/* Living Pandora Night Canopy mini-tree driven by real base/deriv/quant & seeder counts */}
+        {/* Living Canopy mini-tree driven by real forest species, base/deriv/quant & seeders */}
         <Link
           to={forestHref}
-          className="block rounded border border-edge bg-[#050914] px-2 py-1.5 hover:border-primary/60 transition-colors overflow-hidden"
+          className={`block rounded border border-edge hover:border-primary/60 transition-colors overflow-hidden ${
+            canopyMode === "sunlit" ? "bg-[#6a9ec2]" : "bg-[#050914]"
+          }`}
           title={t("browse.families.openForestAria", { name: family.name })}
         >
-          <FamilyCanopyMini item={item} />
+          <FamilyCanopyMini item={item} modeOverride={canopyMode} />
         </Link>
 
         {/* 1-line blurb */}

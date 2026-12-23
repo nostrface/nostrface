@@ -203,6 +203,8 @@ describe("PandoraCanopy forestSpecies parity", () => {
     expect(byId["gpt-oss"].pigmentHex).toBe("#cf78ff");
     for (const fam of MAJOR_FAMILIES) {
       expect(byId[fam.id].pigmentHex).toMatch(/^#[0-9a-f]{6}$/);
+      expect(byId[fam.id].daylightHex).toMatch(/^#[0-9a-f]{6}$/);
+      expect(byId[fam.id].daylightShadowHex).toMatch(/^#[0-9a-f]{6}$/);
       expect(byId[fam.id].speciesLabel.length).toBeGreaterThan(2);
     }
   });

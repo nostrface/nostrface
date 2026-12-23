@@ -9,7 +9,7 @@
  */
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Sparkles } from "lucide-react";
+import { Moon, Sparkles, Sun } from "lucide-react";
 import { type FamilyId, type FamilyTelemetry } from "../lib/families";
 import {
   canopyTreatment,
@@ -18,11 +18,16 @@ import {
 } from "../lib/forestSpecies";
 import { humanSize } from "../lib/format";
 import { useT } from "../lib/i18n";
+import { useTheme } from "../lib/theme";
+
+export type CanopyMode = "pandora" | "sunlit";
 
 export interface FamilyBotanicalSpec {
   form: TreeSpecies;
   speciesLabel: string;
   pigmentHex: string;
+  daylightHex: string;
+  daylightShadowHex: string;
   heightMult: number;
   spreadMult: number;
   girthMult: number;
@@ -38,6 +43,20 @@ const SPECIES_LABELS: Record<TreeSpecies, string> = {
   oak: "Oak",
 };
 
+/**
+ * Daylight botanical foliage colors matching `species[form].hue` in
+ * `forestSpecies.ts` + `SUNLIT_FOREST` in `skins.ts`.
+ */
+const SUNLIT_SPECIES_PALETTE: Record<TreeSpecies, { leaf: string; shadow: string }> = {
+  cedar: { leaf: "#389c78", shadow: "#1e5945" },   // hue 0.43 evergreen pine
+  acacia: { leaf: "#88b340", shadow: "#4e6d22" },  // hue 0.21 savanna olive
+  willow: { leaf: "#4db064", shadow: "#296939" },  // hue 0.36 weeping emerald
+  cherry: { leaf: "#f28fbe", shadow: "#b55282" },  // hue 0.94 sunlit sakura pink
+  poplar: { leaf: "#d9ae3b", shadow: "#8c6b1c" },  // hue 0.14 golden poplar
+  palm: { leaf: "#62b043", shadow: "#346921" },    // hue 0.29 tropical frond
+  oak: { leaf: "#cf7438", shadow: "#7d401c" },     // hue 0.07 warm russet oak
+};
+
 function hexFromInt(n: number): string {
   return `#${n.toString(16).padStart(6, "0")}`;
 }
@@ -46,10 +65,13 @@ export function getFamilyBotanicalSpec(forestQuery: string): FamilyBotanicalSpec
   const sp = familySpecies(forestQuery);
   const treatment = canopyTreatment(sp.form, "pandora-night");
   const pigmentHex = treatment ? hexFromInt(treatment[0]) : "#41fff2";
+  const daylight = SUNLIT_SPECIES_PALETTE[sp.form];
   return {
     form: sp.form,
     speciesLabel: SPECIES_LABELS[sp.form],
     pigmentHex,
+    daylightHex: daylight.leaf,
+    daylightShadowHex: daylight.shadow,
     heightMult: sp.height,
     spreadMult: sp.spread,
     girthMult: sp.girth,
@@ -535,84 +557,108 @@ function buildBotanicalTree(params: {
 
 function PandoraTreeDrawing({
   geom,
-  pigmentHex,
-  form,
+  spec,
   baseX,
   groundY,
   glowOpacity,
   isActive,
   detail,
   gradPrefix,
+  mode,
 }: {
   geom: TreeGeometry;
-  pigmentHex: string;
-  form: TreeSpecies;
+  spec: FamilyBotanicalSpec;
   baseX: number;
   groundY: number;
   glowOpacity: number;
   isActive: boolean;
   detail: "full" | "mini";
   gradPrefix: string;
+  mode: CanopyMode;
 }) {
+  const sunlit = mode === "sunlit";
+  const pigmentHex = sunlit ? spec.daylightHex : spec.pigmentHex;
+  const shadowHex = sunlit ? spec.daylightShadowHex : "#0a2826";
   const auraRx = geom.canopyBounds.rx * (detail === "full" ? 0.92 : 0.86);
   const orbR = detail === "full" ? (isActive ? 5.0 : 3.7) : 3.4;
-  const auraGradId = `${gradPrefix}-aura-${form}`;
-  const floorGradId = `${gradPrefix}-floor-${form}`;
+  const auraGradId = `${gradPrefix}-aura-${spec.form}`;
+  const floorGradId = `${gradPrefix}-floor-${spec.form}`;
 
   return (
     <g>
-      {/* Soft radial bioluminescent floor pool + crisp Pandora ring (no hard bubble edges!) */}
-      <ellipse
-        cx={baseX}
-        cy={groundY + 1}
-        rx={auraRx * 1.45}
-        ry={detail === "full" ? 11.5 : 7}
-        fill={`url(#${floorGradId})`}
-        opacity={0.55 + glowOpacity * 0.45}
-      />
-      <ellipse
-        cx={baseX}
-        cy={groundY + 1}
-        rx={auraRx * 0.86}
-        ry={detail === "full" ? 6.6 : 4.2}
-        fill="none"
-        stroke="#4dd8ff"
-        strokeWidth={isActive ? 1.1 : 0.7}
-        strokeOpacity={0.22 + glowOpacity * 0.28}
-      />
-
-      {/* Soft radial canopy bloom melting organically into the night sky */}
-      <ellipse
-        cx={geom.canopyBounds.cx}
-        cy={geom.canopyBounds.cy}
-        rx={geom.canopyBounds.rx * 1.55}
-        ry={geom.canopyBounds.ry * 1.55}
-        fill={`url(#${auraGradId})`}
-        opacity={isActive ? 0.95 : 0.42 + glowOpacity * 0.45}
-      />
-
-      {/* Hanging Tree-of-Souls tendrils */}
-      {geom.tendrils.map((td, idx) => (
-        <line
-          key={`t-${idx}`}
-          x1={td.x}
-          y1={td.y1}
-          x2={td.x}
-          y2={td.y2}
-          stroke={td.color}
-          strokeWidth={isActive ? 1.0 : 0.75}
-          strokeOpacity={td.opacity}
+      {/* Ground effect: soft dappled meadow shadow in Sunlit vs glowing bioluminescent rings in Pandora Night */}
+      {sunlit ? (
+        <ellipse
+          cx={baseX + 3}
+          cy={groundY + 1.5}
+          rx={auraRx * 1.05}
+          ry={detail === "full" ? 7.5 : 4.5}
+          fill="#243a1f"
+          fillOpacity={isActive ? 0.42 : 0.28}
         />
-      ))}
+      ) : (
+        <>
+          <ellipse
+            cx={baseX}
+            cy={groundY + 1}
+            rx={auraRx * 1.45}
+            ry={detail === "full" ? 11.5 : 7}
+            fill={`url(#${floorGradId})`}
+            opacity={0.55 + glowOpacity * 0.45}
+          />
+          <ellipse
+            cx={baseX}
+            cy={groundY + 1}
+            rx={auraRx * 0.86}
+            ry={detail === "full" ? 6.6 : 4.2}
+            fill="none"
+            stroke="#4dd8ff"
+            strokeWidth={isActive ? 1.1 : 0.7}
+            strokeOpacity={0.22 + glowOpacity * 0.28}
+          />
+        </>
+      )}
+
+      {/* Canopy atmospheric bloom (Pandora Night only, or gentle sunlit halo when active) */}
+      {(!sunlit || isActive) && (
+        <ellipse
+          cx={geom.canopyBounds.cx}
+          cy={geom.canopyBounds.cy}
+          rx={geom.canopyBounds.rx * 1.55}
+          ry={geom.canopyBounds.ry * 1.55}
+          fill={`url(#${auraGradId})`}
+          opacity={sunlit ? 0.35 : isActive ? 0.95 : 0.42 + glowOpacity * 0.45}
+        />
+      )}
+
+      {/* Hanging Tree-of-Souls tendrils (Pandora Night) */}
+      {!sunlit &&
+        geom.tendrils.map((td, idx) => (
+          <line
+            key={`t-${idx}`}
+            x1={td.x}
+            y1={td.y1}
+            x2={td.x}
+            y2={td.y2}
+            stroke={td.color}
+            strokeWidth={isActive ? 1.0 : 0.75}
+            strokeOpacity={td.opacity}
+          />
+        ))}
 
       {/* Tapered wooden trunk + flared roots */}
-      <path d={geom.trunkPath} fill="#6e4a2d" stroke="#3c2614" strokeWidth="0.6" />
+      <path
+        d={geom.trunkPath}
+        fill={sunlit ? "#6d4c33" : "#6e4a2d"}
+        stroke={sunlit ? "#422b1a" : "#3c2614"}
+        strokeWidth="0.6"
+      />
       <path
         d={geom.trunkHighlight}
         fill="none"
-        stroke="#9f7048"
+        stroke={sunlit ? "#9e7452" : "#9f7048"}
         strokeWidth={detail === "full" ? 1.15 : 0.85}
-        strokeOpacity="0.6"
+        strokeOpacity={sunlit ? "0.7" : "0.6"}
         strokeLinecap="round"
       />
 
@@ -622,30 +668,30 @@ function PandoraTreeDrawing({
           key={`b-${idx}`}
           d={br.d}
           fill="none"
-          stroke="#7b5435"
+          stroke={sunlit ? "#6c4b31" : "#7b5435"}
           strokeWidth={br.width}
           strokeOpacity={br.opacity}
           strokeLinecap="round"
         />
       ))}
 
-      {/* Signature Pandora sweeping cyan catenary silk hammock arcs under the boughs */}
-      {geom.silks.map((sk, idx) => (
-        <path
-          key={`s-${idx}`}
-          d={sk.d}
-          fill="none"
-          stroke="#5ef5e8"
-          strokeWidth={isActive ? 0.85 : 0.62}
-          strokeOpacity={sk.opacity}
-        />
-      ))}
+      {/* Signature Pandora sweeping cyan catenary silk hammock arcs under the boughs (Night only) */}
+      {!sunlit &&
+        geom.silks.map((sk, idx) => (
+          <path
+            key={`s-${idx}`}
+            d={sk.d}
+            fill="none"
+            stroke="#5ef5e8"
+            strokeWidth={isActive ? 0.85 : 0.62}
+            strokeOpacity={sk.opacity}
+          />
+        ))}
 
-      {/* Organic pointed botanical leaf blades/fronds (shadow underlayer + Fresnel-lit Pandora foliage) */}
+      {/* Organic pointed botanical leaf blades/fronds */}
       {geom.tufts.map((tf, idx) => {
         const w = tf.rx;
         const h = tf.ry;
-        // Pointed botanical leaf silhouette instead of plain ovals
         const leafPath =
           tf.kind === "curtain"
             ? `M 0 ${(-h * 0.9).toFixed(1)} Q ${(w * 1.1).toFixed(1)} 0, 0 ${(h * 1.15).toFixed(1)} Q ${(-w * 1.1).toFixed(1)} 0, 0 ${(-h * 0.9).toFixed(1)} Z`
@@ -655,65 +701,118 @@ function PandoraTreeDrawing({
             key={`l-${idx}`}
             transform={`translate(${tf.x.toFixed(1)} ${tf.y.toFixed(1)}) rotate(${tf.rot.toFixed(1)})`}
           >
-            <path d={leafPath} transform="translate(0 1.1)" fill="#0a2826" fillOpacity="0.86" />
+            <path
+              d={leafPath}
+              transform="translate(0 1.1)"
+              fill={shadowHex}
+              fillOpacity={sunlit ? "0.72" : "0.86"}
+            />
             <path
               d={leafPath}
               fill={pigmentHex}
-              fillOpacity={0.26 + tf.shade * (isActive ? 0.48 : 0.36)}
-              stroke={pigmentHex}
-              strokeWidth={isActive ? 0.65 : 0.4}
-              strokeOpacity={0.48 + tf.shade * 0.38}
+              fillOpacity={
+                sunlit
+                  ? 0.62 + tf.shade * (isActive ? 0.36 : 0.3)
+                  : 0.26 + tf.shade * (isActive ? 0.48 : 0.36)
+              }
+              stroke={sunlit ? "#f6ffe8" : pigmentHex}
+              strokeWidth={sunlit ? (isActive ? 0.5 : 0.3) : isActive ? 0.65 : 0.4}
+              strokeOpacity={sunlit ? 0.28 + tf.shade * 0.25 : 0.48 + tf.shade * 0.38}
             />
           </g>
         );
       })}
 
-      {/* Crown root spirit orb right at the main trunk fork (CatalogTree root node) */}
-      <circle
-        cx={geom.crownFork.x}
-        cy={geom.crownFork.y}
-        r={orbR * 2.1}
-        fill={pigmentHex}
-        fillOpacity={isActive ? 0.45 : 0.24 + glowOpacity * 0.16}
-      />
-      <circle
-        cx={geom.crownFork.x}
-        cy={geom.crownFork.y}
-        r={orbR * 0.9}
-        fill="#ecfffb"
-        fillOpacity={0.88}
-      />
+      {/* Crown fork jewel: sunlit dew crystal vs Pandora glowing spirit orb */}
+      {sunlit ? (
+        <>
+          <circle cx={geom.crownFork.x} cy={geom.crownFork.y} r={orbR * 1.15} fill="#ffffff" fillOpacity={0.35} />
+          <circle cx={geom.crownFork.x} cy={geom.crownFork.y} r={orbR * 0.62} fill="#fef9c3" stroke="#166534" strokeWidth="0.5" />
+        </>
+      ) : (
+        <>
+          <circle
+            cx={geom.crownFork.x}
+            cy={geom.crownFork.y}
+            r={orbR * 2.1}
+            fill={pigmentHex}
+            fillOpacity={isActive ? 0.45 : 0.24 + glowOpacity * 0.16}
+          />
+          <circle
+            cx={geom.crownFork.x}
+            cy={geom.crownFork.y}
+            r={orbR * 0.9}
+            fill="#ecfffb"
+            fillOpacity={0.88}
+          />
+        </>
+      )}
 
-      {/* Role-colored glowing lineage blossoms on outer tips */}
+      {/* Role-colored lineage blossoms on outer tips */}
       {geom.blossoms.map((bl, idx) => (
         <g key={`bl-${idx}`}>
-          <circle cx={bl.x} cy={bl.y} r={bl.r * 1.9} fill={bl.color} fillOpacity={0.28} />
-          <circle cx={bl.x} cy={bl.y} r={bl.r} fill={bl.color} fillOpacity={0.92} />
-          <circle cx={bl.x} cy={bl.y} r={bl.r * 0.42} fill="#ffffff" fillOpacity={0.85} />
+          {!sunlit && <circle cx={bl.x} cy={bl.y} r={bl.r * 1.9} fill={bl.color} fillOpacity={0.28} />}
+          <circle
+            cx={bl.x}
+            cy={bl.y}
+            r={sunlit ? bl.r * 0.92 : bl.r}
+            fill={bl.color}
+            stroke={sunlit ? "#ffffff" : "none"}
+            strokeWidth={sunlit ? "0.45" : "0"}
+            fillOpacity={sunlit ? 0.95 : 0.92}
+          />
+          <circle cx={bl.x} cy={bl.y} r={bl.r * 0.4} fill="#ffffff" fillOpacity={0.85} />
         </g>
       ))}
 
-      {/* Tiny glowing cyan Pandora mushrooms at the trunk base (like forest-ref-2.png) */}
-      {geom.mushrooms.map((m, idx) => (
-        <g key={`m-${idx}`}>
-          <ellipse cx={m.x} cy={m.y + 0.6} rx={m.r * 2.4} ry={m.r * 1.0} fill="#41fff2" fillOpacity={0.24} />
-          <path
-            d={`M ${(m.x - m.r).toFixed(1)} ${m.y.toFixed(1)} Q ${m.x.toFixed(1)} ${(m.y - m.r * 1.45).toFixed(1)}, ${(m.x + m.r).toFixed(1)} ${m.y.toFixed(1)} Z`}
-            fill="#9cfef5"
-            fillOpacity={0.92}
-          />
-        </g>
-      ))}
+      {/* Root flora: tiny wildflowers in Sunlit vs glowing cyan Pandora mushrooms at night */}
+      {geom.mushrooms.map((m, idx) =>
+        sunlit ? (
+          <g key={`m-${idx}`}>
+            <circle cx={m.x} cy={m.y - 0.5} r={m.r * 0.72} fill={idx % 2 === 0 ? "#fef08a" : "#fbcfe8"} fillOpacity={0.92} />
+            <circle cx={m.x} cy={m.y - 0.5} r={m.r * 0.28} fill="#ffffff" />
+          </g>
+        ) : (
+          <g key={`m-${idx}`}>
+            <ellipse cx={m.x} cy={m.y + 0.6} rx={m.r * 2.4} ry={m.r * 1.0} fill="#41fff2" fillOpacity={0.24} />
+            <path
+              d={`M ${(m.x - m.r).toFixed(1)} ${m.y.toFixed(1)} Q ${m.x.toFixed(1)} ${(m.y - m.r * 1.45).toFixed(1)}, ${(m.x + m.r).toFixed(1)} ${m.y.toFixed(1)} Z`}
+              fill="#9cfef5"
+              fillOpacity={0.92}
+            />
+          </g>
+        ),
+      )}
     </g>
   );
 }
 
 /**
- * Interactive Pandora Night Canopy panoramic showcase across all 16 families.
- * Uses each family's real 3D Model Forest species & Pandora pigment.
+ * Interactive botanical canopy panoramic showcase across all 16 families.
+ * Automatically renders Sunlit Forest in Light Mode and Pandora Night in Dark
+ * Mode (with a quick 1-click toggle right in the header), using each family's
+ * real 3D Model Forest species & colors.
  */
-export function PandoraCanopyAtlas({ families }: { families: readonly FamilyTelemetry[] }) {
+export function PandoraCanopyAtlas({
+  families,
+  modeOverride,
+  onToggleMode,
+}: {
+  families: readonly FamilyTelemetry[];
+  modeOverride?: CanopyMode | null;
+  onToggleMode?: (next: CanopyMode) => void;
+}) {
   const t = useT();
+  const { resolved: siteTheme } = useTheme();
+  const [internalMode, setInternalMode] = useState<CanopyMode | null>(null);
+  const mode: CanopyMode =
+    modeOverride ?? internalMode ?? (siteTheme === "light" ? "sunlit" : "pandora");
+  const sunlit = mode === "sunlit";
+  const handleToggle = () => {
+    const next: CanopyMode = sunlit ? "pandora" : "sunlit";
+    if (onToggleMode) onToggleMode(next);
+    else setInternalMode(next);
+  };
   const [activeId, setActiveId] = useState<FamilyId | null>(null);
 
   // Arrange tallest canopies gently toward center for a natural forest skyline
@@ -806,54 +905,86 @@ export function PandoraCanopyAtlas({ families }: { families: readonly FamilyTele
     const forms: TreeSpecies[] = ["cedar", "acacia", "willow", "cherry", "poplar", "palm", "oak"];
     return forms.map((form) => {
       const treatment = canopyTreatment(form, "pandora-night");
-      return { form, hex: treatment ? hexFromInt(treatment[0]) : "#41fff2" };
+      return {
+        form,
+        hex: sunlit ? SUNLIT_SPECIES_PALETTE[form].leaf : treatment ? hexFromInt(treatment[0]) : "#41fff2",
+      };
     });
-  }, []);
+  }, [sunlit]);
+
+  const forestHref = sunlit ? "/discover/3d?mode=day" : "/discover/3d?mode=night";
+  const activeColor = activeSpec ? (sunlit ? activeSpec.daylightShadowHex : activeSpec.pigmentHex) : "#41fff2";
 
   return (
     <section
       aria-label={t("browse.families.canopyTitle")}
-      className="rounded-lg border border-primary/30 bg-[#030612] overflow-hidden shadow-[0_0_40px_rgba(65,255,242,0.06)]"
+      className={
+        sunlit
+          ? "rounded-lg border border-edge-strong bg-[#f4f8f4] overflow-hidden shadow-sm"
+          : "rounded-lg border border-primary/30 bg-[#030612] overflow-hidden shadow-[0_0_40px_rgba(65,255,242,0.06)]"
+      }
     >
       {/* Top canopy bar */}
-      <div className="px-4 sm:px-5 py-3 border-b border-white/10 flex items-center justify-between gap-3 flex-wrap">
+      <div
+        className={`px-4 sm:px-5 py-3 border-b flex items-center justify-between gap-3 flex-wrap ${
+          sunlit ? "border-edge bg-[#edf4ee]" : "border-white/10"
+        }`}
+      >
         <div className="space-y-0.5 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
-            <h2 className="font-display text-sm sm:text-base font-bold text-white">
+            {sunlit ? (
+              <Sun className="w-3.5 h-3.5 text-amber-600 shrink-0" aria-hidden="true" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
+            )}
+            <h2 className={`font-display text-sm sm:text-base font-bold ${sunlit ? "text-ink" : "text-white"}`}>
               {t("browse.families.canopyTitle")}
             </h2>
-            <span className="rounded border border-cyan-400/40 bg-cyan-400/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
-              Pandora Night
-            </span>
+            <button
+              type="button"
+              onClick={handleToggle}
+              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider transition-colors cursor-pointer ${
+                sunlit
+                  ? "border-emerald-700/35 bg-emerald-600/10 text-emerald-800 hover:bg-emerald-600/20"
+                  : "border-cyan-400/40 bg-cyan-400/10 text-cyan-300 hover:bg-cyan-400/20"
+              }`}
+              title={sunlit ? "Switch to Pandora Night" : "Switch to Sunlit Forest"}
+            >
+              {sunlit ? <Sun className="w-2.5 h-2.5" aria-hidden="true" /> : <Moon className="w-2.5 h-2.5" aria-hidden="true" />}
+              <span>{sunlit ? "Sunlit Forest" : "Pandora Night"}</span>
+            </button>
           </div>
-          <p className="font-mono text-[11px] text-slate-400">
+          <p className={`font-mono text-[11px] ${sunlit ? "text-ink-dim" : "text-slate-400"}`}>
             {t("browse.families.canopySubtitle")}
           </p>
         </div>
         <div className="flex items-center gap-3 flex-wrap font-mono text-[11px]">
-          <span className="inline-flex items-center gap-1.5 text-emerald-300">
-            <span className="w-2 h-2 rounded-full bg-[#39ff88]" aria-hidden="true" />
+          <span className={`inline-flex items-center gap-1.5 ${sunlit ? "text-emerald-700" : "text-emerald-300"}`}>
+            <span className="w-2 h-2 rounded-full bg-[#34d399]" aria-hidden="true" />
             {t("browse.families.canopyBase")}
           </span>
-          <span className="inline-flex items-center gap-1.5 text-cyan-300">
-            <span className="w-2 h-2 rounded-full bg-[#4dd8ff]" aria-hidden="true" />
+          <span className={`inline-flex items-center gap-1.5 ${sunlit ? "text-sky-700" : "text-cyan-300"}`}>
+            <span className="w-2 h-2 rounded-full bg-[#38bdf8]" aria-hidden="true" />
             {t("browse.families.canopyDeriv")}
           </span>
-          <span className="inline-flex items-center gap-1.5 text-fuchsia-300">
-            <span className="w-2 h-2 rounded-full bg-[#ff7ae8]" aria-hidden="true" />
+          <span className={`inline-flex items-center gap-1.5 ${sunlit ? "text-fuchsia-700" : "text-fuchsia-300"}`}>
+            <span className="w-2 h-2 rounded-full bg-[#e879f9]" aria-hidden="true" />
             {t("browse.families.canopyQuant")}
           </span>
           <Link
-            to="/discover/3d?mode=night"
-            className="inline-flex items-center gap-1 rounded border border-primary/50 bg-primary/15 px-2.5 py-1 font-semibold text-primary hover:bg-primary hover:text-on-primary transition-colors"
+            to={forestHref}
+            className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 font-semibold transition-colors ${
+              sunlit
+                ? "border-primary/50 bg-primary text-on-primary hover:bg-primary-hover"
+                : "border-primary/50 bg-primary/15 text-primary hover:bg-primary hover:text-on-primary"
+            }`}
           >
             <span>{t("browse.families.canopyWalk")}</span>
           </Link>
         </div>
       </div>
 
-      {/* Panoramic Pandora Night Botanical Forest SVG */}
+      {/* Panoramic Botanical Forest SVG */}
       <div className="relative w-full overflow-x-auto">
         <svg
           viewBox="0 0 1260 274"
@@ -863,14 +994,19 @@ export function PandoraCanopyAtlas({ families }: { families: readonly FamilyTele
         >
           <defs>
             <linearGradient id="nf-pandora-sky" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#030510" />
-              <stop offset="68%" stopColor="#050b18" />
-              <stop offset="100%" stopColor="#03090d" />
+              <stop offset="0%" stopColor={sunlit ? "#5b92ba" : "#030510"} />
+              <stop offset="62%" stopColor={sunlit ? "#9fc2cf" : "#050b18"} />
+              <stop offset="100%" stopColor={sunlit ? "#d4e5e4" : "#03090d"} />
             </linearGradient>
             <linearGradient id="nf-pandora-ground" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#041013" />
-              <stop offset="100%" stopColor="#020608" />
+              <stop offset="0%" stopColor={sunlit ? "#5c8049" : "#041013"} />
+              <stop offset="100%" stopColor={sunlit ? "#3d5932" : "#020608"} />
             </linearGradient>
+            <radialGradient id="nf-day-sun" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#fffbeb" stopOpacity="0.95" />
+              <stop offset="35%" stopColor="#fef08a" stopOpacity="0.45" />
+              <stop offset="100%" stopColor="#fef08a" stopOpacity="0" />
+            </radialGradient>
             {speciesGradients.map(({ form, hex }) => (
               <radialGradient key={`a-${form}`} id={`atlas-aura-${form}`} cx="50%" cy="50%" r="50%">
                 <stop offset="0%" stopColor={hex} stopOpacity="0.32" />
@@ -888,23 +1024,48 @@ export function PandoraCanopyAtlas({ families }: { families: readonly FamilyTele
           </defs>
 
           <rect width="1260" height="274" fill="url(#nf-pandora-sky)" />
+
+          {/* Sunlit daytime sun & rolling distant hills vs Pandora starfield */}
+          {sunlit ? (
+            <g>
+              <circle cx="1075" cy="54" r="68" fill="url(#nf-day-sun)" />
+              <circle cx="1075" cy="54" r="15" fill="#fffdf0" fillOpacity="0.9" />
+              <ellipse cx="260" cy="56" rx="74" ry="11" fill="#ffffff" fillOpacity="0.28" />
+              <ellipse cx="305" cy="50" rx="46" ry="9" fill="#ffffff" fillOpacity="0.22" />
+              <ellipse cx="780" cy="42" rx="64" ry="10" fill="#ffffff" fillOpacity="0.24" />
+              <path
+                d={`M 0 ${groundY - 4} Q 210 ${groundY - 26}, 450 ${groundY - 12} T 920 ${groundY - 18} T 1260 ${groundY - 8} L 1260 ${groundY + 4} L 0 ${groundY + 4} Z`}
+                fill="#719668"
+                fillOpacity="0.55"
+              />
+            </g>
+          ) : (
+            stars.map((s, idx) => (
+              <circle key={idx} cx={s.x} cy={s.y} r={s.r} fill={s.fill} opacity={s.o} />
+            ))
+          )}
+
           <rect x="0" y={groundY - 4} width="1260" height={274 - (groundY - 4)} fill="url(#nf-pandora-ground)" />
 
-          {/* Starfield */}
-          {stars.map((s, idx) => (
-            <circle key={idx} cx={s.x} cy={s.y} r={s.r} fill={s.fill} opacity={s.o} />
-          ))}
-
-          {/* Horizon glow + mycelial filaments linking neighboring groves */}
-          <line x1="0" y1={groundY - 4} x2="1260" y2={groundY - 4} stroke="rgba(65,255,242,0.14)" strokeWidth="1" />
-          <path
-            d={`M 45 ${groundY + 1} Q 340 ${groundY + 14}, 630 ${groundY + 1} T 1215 ${groundY + 1}`}
-            fill="none"
-            stroke="rgba(65,255,242,0.18)"
+          {/* Horizon line & mycelial / meadow path */}
+          <line
+            x1="0"
+            y1={groundY - 4}
+            x2="1260"
+            y2={groundY - 4}
+            stroke={sunlit ? "rgba(255,255,255,0.22)" : "rgba(65,255,242,0.14)"}
             strokeWidth="1"
           />
+          {!sunlit && (
+            <path
+              d={`M 45 ${groundY + 1} Q 340 ${groundY + 14}, 630 ${groundY + 1} T 1215 ${groundY + 1}`}
+              fill="none"
+              stroke="rgba(65,255,242,0.18)"
+              strokeWidth="1"
+            />
+          )}
 
-          {/* 16 Species-accurate Pandora trees */}
+          {/* 16 Species-accurate forest trees */}
           {trees.map(({ item, spec, x, seedNorm, geom }) => {
             const isActive = activeItem?.family.id === item.family.id;
             const glowOpacity = 0.25 + seedNorm * 0.75;
@@ -917,17 +1078,17 @@ export function PandoraCanopyAtlas({ families }: { families: readonly FamilyTele
                 onFocus={() => setActiveId(item.family.id)}
                 className="cursor-pointer outline-none"
               >
-                <g opacity={activeId && !isActive ? 0.52 : 1}>
+                <g opacity={activeId && !isActive ? 0.56 : 1}>
                   <PandoraTreeDrawing
                     geom={geom}
-                    pigmentHex={spec.pigmentHex}
-                    form={spec.form}
+                    spec={spec}
                     baseX={x}
                     groundY={groundY}
                     glowOpacity={glowOpacity}
                     isActive={isActive}
                     detail="full"
                     gradPrefix="atlas"
+                    mode={mode}
                   />
 
                   {/* Family label below ground */}
@@ -935,7 +1096,15 @@ export function PandoraCanopyAtlas({ families }: { families: readonly FamilyTele
                     x={x}
                     y={groundY + 21}
                     textAnchor="middle"
-                    fill={isActive ? spec.pigmentHex : "#cbd5e1"}
+                    fill={
+                      sunlit
+                        ? isActive
+                          ? "#ffffff"
+                          : "#edf7ea"
+                        : isActive
+                          ? spec.pigmentHex
+                          : "#cbd5e1"
+                    }
                     fontSize={isActive ? "10.5" : "9.5"}
                     fontFamily="var(--font-mono)"
                     fontWeight={isActive ? "700" : "500"}
@@ -946,7 +1115,7 @@ export function PandoraCanopyAtlas({ families }: { families: readonly FamilyTele
                     x={x}
                     y={groundY + 33}
                     textAnchor="middle"
-                    fill="#64748b"
+                    fill={sunlit ? "#cbe0c6" : "#64748b"}
                     fontSize="8.2"
                     fontFamily="var(--font-mono)"
                   >
@@ -961,40 +1130,46 @@ export function PandoraCanopyAtlas({ families }: { families: readonly FamilyTele
 
       {/* Live readout bar for hovered / highlighted family canopy */}
       {activeItem && activeSpec && (
-        <div className="px-4 sm:px-5 py-2.5 border-t border-white/10 bg-[#050a14] flex items-center justify-between gap-3 flex-wrap font-mono text-[11px]">
+        <div
+          className={`px-4 sm:px-5 py-2.5 border-t flex items-center justify-between gap-3 flex-wrap font-mono text-[11px] ${
+            sunlit ? "border-edge bg-[#edf4ee]" : "border-white/10 bg-[#050a14]"
+          }`}
+        >
           <div className="flex items-center gap-2.5 flex-wrap">
             <span
               className="inline-block w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: activeSpec.pigmentHex }}
+              style={{ backgroundColor: sunlit ? activeSpec.daylightHex : activeSpec.pigmentHex }}
               aria-hidden="true"
             />
-            <span className="font-bold text-white">{activeItem.family.name}</span>
+            <span className={`font-bold ${sunlit ? "text-ink" : "text-white"}`}>{activeItem.family.name}</span>
             <span
               className="rounded border px-1.5 py-0.2 text-[10px] uppercase tracking-wider"
               style={{
-                borderColor: `${activeSpec.pigmentHex}55`,
-                color: activeSpec.pigmentHex,
-                backgroundColor: `${activeSpec.pigmentHex}14`,
+                borderColor: `${activeColor}55`,
+                color: activeColor,
+                backgroundColor: `${activeColor}14`,
               }}
             >
               {activeSpec.speciesLabel}
             </span>
-            <span className="text-slate-400">·</span>
+            <span className={sunlit ? "text-ink-faint" : "text-slate-400"}>·</span>
             <span className="text-primary font-semibold tabular-nums">
               {activeItem.count.toLocaleString()} models
             </span>
-            <span className="text-slate-400">·</span>
-            <span className="text-slate-300 tabular-nums">{humanSize(activeItem.totalBytes)}</span>
-            <span className="text-slate-400">·</span>
-            <span className="text-emerald-300 tabular-nums">
+            <span className={sunlit ? "text-ink-faint" : "text-slate-400"}>·</span>
+            <span className={`tabular-nums ${sunlit ? "text-ink" : "text-slate-300"}`}>
+              {humanSize(activeItem.totalBytes)}
+            </span>
+            <span className={sunlit ? "text-ink-faint" : "text-slate-400"}>·</span>
+            <span className={`tabular-nums ${sunlit ? "text-emerald-700 font-semibold" : "text-emerald-300"}`}>
               {activeItem.seeders.toLocaleString()} seeders
             </span>
-            <span className="hidden md:inline text-slate-500">
+            <span className={`hidden md:inline ${sunlit ? "text-ink-dim" : "text-slate-500"}`}>
               ({activeItem.baseCount} base · {activeItem.derivCount} deriv · {activeItem.quantCount} quant)
             </span>
           </div>
           <div className="flex items-center gap-3">
-            <span className="hidden lg:inline text-[10px] text-slate-500">
+            <span className={`hidden lg:inline text-[10px] ${sunlit ? "text-ink-faint" : "text-slate-500"}`}>
               {t("browse.families.canopyHoverHint")}
             </span>
             <Link
@@ -1011,9 +1186,19 @@ export function PandoraCanopyAtlas({ families }: { families: readonly FamilyTele
 }
 
 /**
- * Miniature species-accurate Pandora Night Canopy portrait inside each FamilyCard.
+ * Miniature species-accurate Canopy portrait inside each FamilyCard.
+ * Automatically matches Sunlit Forest in Light Mode and Pandora Night in Dark Mode.
  */
-export function FamilyCanopyMini({ item }: { item: FamilyTelemetry }) {
+export function FamilyCanopyMini({
+  item,
+  modeOverride,
+}: {
+  item: FamilyTelemetry;
+  modeOverride?: CanopyMode | null;
+}) {
+  const { resolved: siteTheme } = useTheme();
+  const mode: CanopyMode = modeOverride ?? (siteTheme === "light" ? "sunlit" : "pandora");
+  const sunlit = mode === "sunlit";
   const spec = useMemo(
     () => getFamilyBotanicalSpec(item.family.forestQuery),
     [item.family.forestQuery],
@@ -1028,8 +1213,8 @@ export function FamilyCanopyMini({ item }: { item: FamilyTelemetry }) {
         form: spec.form,
         pigmentHex: spec.pigmentHex,
         baseX: 120,
-        groundY: 64,
-        scale: 1.24,
+        groundY: 62,
+        scale: 1.22,
         seedNorm,
         baseShare: item.baseCount / totalRoles,
         derivShare: item.derivCount / totalRoles,
@@ -1039,55 +1224,76 @@ export function FamilyCanopyMini({ item }: { item: FamilyTelemetry }) {
     [item.family.forestQuery, spec.form, spec.pigmentHex, seedNorm, item.baseCount, item.derivCount, totalRoles, item.count],
   );
   const miniPrefix = `mini-${item.family.id}`;
+  const gradHex = sunlit ? spec.daylightHex : spec.pigmentHex;
 
   return (
     <svg viewBox="0 0 240 76" className="w-full h-[74px] block select-none" aria-hidden="true">
       <defs>
+        <linearGradient id={`${miniPrefix}-sky`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={sunlit ? "#6a9ec2" : "#040814"} />
+          <stop offset="100%" stopColor={sunlit ? "#cbe0e0" : "#06101c"} />
+        </linearGradient>
         <radialGradient id={`${miniPrefix}-aura-${spec.form}`} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor={spec.pigmentHex} stopOpacity="0.34" />
-          <stop offset="55%" stopColor={spec.pigmentHex} stopOpacity="0.1" />
-          <stop offset="100%" stopColor={spec.pigmentHex} stopOpacity="0" />
+          <stop offset="0%" stopColor={gradHex} stopOpacity="0.34" />
+          <stop offset="55%" stopColor={gradHex} stopOpacity="0.1" />
+          <stop offset="100%" stopColor={gradHex} stopOpacity="0" />
         </radialGradient>
         <radialGradient id={`${miniPrefix}-floor-${spec.form}`} cx="50%" cy="50%" r="50%">
           <stop offset="0%" stopColor="#4dd8ff" stopOpacity="0.44" />
-          <stop offset="50%" stopColor={spec.pigmentHex} stopOpacity="0.16" />
-          <stop offset="100%" stopColor={spec.pigmentHex} stopOpacity="0" />
+          <stop offset="50%" stopColor={gradHex} stopOpacity="0.16" />
+          <stop offset="100%" stopColor={gradHex} stopOpacity="0" />
         </radialGradient>
       </defs>
 
-      {/* Star specks */}
-      {[16, 44, 78, 162, 198, 224].map((sx, i) => (
-        <circle
-          key={i}
-          cx={sx}
-          cy={7 + ((seedHash >>> (i * 3)) % 18)}
-          r={i === 2 || i === 4 ? 1.1 : 0.75}
-          fill={i === 2 ? spec.pigmentHex : "#f8fafc"}
-          opacity={0.42}
-        />
-      ))}
+      <rect width="240" height="76" fill={`url(#${miniPrefix}-sky)`} />
+      {sunlit && <rect x="0" y="59" width="240" height="17" fill="#4f703f" />}
 
-      {/* Dark ground strip */}
-      <line x1="0" y1="62" x2="240" y2="62" stroke={`${spec.pigmentHex}22`} strokeWidth="0.8" />
+      {/* Sunlit tiny sun + cloud vs night stars */}
+      {sunlit ? (
+        <g>
+          <circle cx="206" cy="14" r="7" fill="#fffbeb" fillOpacity="0.72" />
+          <ellipse cx="46" cy="15" rx="20" ry="3.5" fill="#ffffff" fillOpacity="0.35" />
+        </g>
+      ) : (
+        [16, 44, 78, 162, 198, 224].map((sx, i) => (
+          <circle
+            key={i}
+            cx={sx}
+            cy={7 + ((seedHash >>> (i * 3)) % 18)}
+            r={i === 2 || i === 4 ? 1.1 : 0.75}
+            fill={i === 2 ? spec.pigmentHex : "#f8fafc"}
+            opacity={0.42}
+          />
+        ))
+      )}
+
+      <line
+        x1="0"
+        y1="60"
+        x2="240"
+        y2="60"
+        stroke={sunlit ? "rgba(255,255,255,0.22)" : `${spec.pigmentHex}22`}
+        strokeWidth="0.8"
+      />
 
       <PandoraTreeDrawing
         geom={geom}
-        pigmentHex={spec.pigmentHex}
-        form={spec.form}
+        spec={spec}
         baseX={120}
-        groundY={64}
+        groundY={62}
         glowOpacity={0.35 + seedNorm * 0.65}
         isActive={false}
         detail="mini"
         gradPrefix={miniPrefix}
+        mode={mode}
       />
 
       {/* Left: real forest species · Right: live seeders */}
       <text
         x="8"
         y="71"
-        fill={spec.pigmentHex}
-        fillOpacity="0.85"
+        fill={sunlit ? "#eef7eb" : spec.pigmentHex}
+        fillOpacity={sunlit ? "0.95" : "0.85"}
         fontSize="7.4"
         fontFamily="var(--font-mono)"
         fontWeight="600"
@@ -1098,7 +1304,7 @@ export function FamilyCanopyMini({ item }: { item: FamilyTelemetry }) {
         x="232"
         y="71"
         textAnchor="end"
-        fill="#39ff88"
+        fill={sunlit ? "#dcfce7" : "#39ff88"}
         fontSize="7.4"
         fontFamily="var(--font-mono)"
         fontWeight="600"
