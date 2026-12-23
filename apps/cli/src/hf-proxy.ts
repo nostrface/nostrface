@@ -23,6 +23,7 @@
 
 import { createReadStream } from "node:fs";
 import { mkdir, stat } from "node:fs/promises";
+import { CLI_USER_AGENT } from "./version.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -528,7 +529,7 @@ export async function startHfProxyServer(opts: HfProxyOptions): Promise<HfProxyH
     const target = `${upstreamBase}${rawUrl}`;
     const method = req.method === "HEAD" ? "HEAD" : "GET";
     const headers: Record<string, string> = {
-      "user-agent": "nostrface-hf-proxy/0.2",
+      "user-agent": CLI_USER_AGENT,
     };
     if (req.headers.range) headers.range = String(req.headers.range);
     if (req.headers.accept) headers.accept = String(req.headers.accept);

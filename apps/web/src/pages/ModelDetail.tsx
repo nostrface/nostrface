@@ -174,6 +174,39 @@ function resolveFromCache(infoHash: string): ParsedModelEvent | null {
   return cached && cached.event.sig ? cached : null;
 }
 
+interface WeightXrayReport {
+  version: number;
+  tool: string;
+  repoId: string;
+  hfRepoId: string;
+  commitSha?: string;
+  infoHash: string;
+  exitCode: number;
+  status: "healthy" | "warning" | "critical" | "error";
+  checkedAt: string;
+  summary?: {
+    tool_version?: string;
+    overall_status?: string;
+    flags?: string[];
+    format?: string;
+    arch_family?: string;
+    mode?: string;
+    network_mb_downloaded?: number;
+    elapsed_sec?: number;
+    checks?: Record<string, { status?: string; metrics?: Record<string, unknown> }>;
+  } | null;
+}
+
+const XRAY_CHECK_LABELS: Record<string, string> = {
+  outliers: "Outlier Channels",
+  moe_routers: "MoE Routers",
+  quant_corruption: "Quant Corruption",
+  norm_gammas: "Norm Gammas",
+  effective_rank: "Effective Rank",
+  aux_modules: "Aux Modules",
+  vram_fit: "VRAM Fit",
+};
+
 export default function ModelDetail({ routeType }: { routeType?: "model" | "dataset" } = {}) {
   const t = useT();
   const { infohash = "", org = "", repo = "" } = useParams();
@@ -530,6 +563,46 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     };
   }, [activeModel]);
   const zap = useZap(activeModel?.event, lightning?.lud16);
+
+  // Optional async weight-xray forensic sidecar report (hidden silently if unscanned)
+  const [xrayReport, setXrayReport] = useState<WeightXrayReport | null>(null);
+  const [xrayOpen, setXrayOpen] = useState(false);
+  const xrayDialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    setXrayReport(null);
+    setXrayOpen(false);
+    if (!activeModel || activeModel.type !== "model") return;
+    if (typeof window !== "undefined" && window.location.hostname.toLowerCase().endsWith(".onion")) {
+      return;
+    }
+    const hash = activeModel.infoHashHex.toLowerCase();
+    if (!/^[0-9a-f]{40}$/.test(hash)) return;
+    let cancelled = false;
+    fetch(`/api/archive/xray/${hash}`, { signal: AbortSignal.timeout(5000) })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ok?: boolean; xray?: WeightXrayReport } | null) => {
+        if (!cancelled && data?.ok && data.xray) {
+          setXrayReport(data.xray);
+        }
+      })
+      .catch(() => {
+        /* non-fatal: model simply not X-Ray scanned yet */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeModel?.infoHashHex, activeModel?.type]);
+
+  useEffect(() => {
+    const el = xrayDialogRef.current;
+    if (!el) return;
+    if (xrayOpen) {
+      if (!el.open && typeof el.showModal === "function") el.showModal();
+    } else if (el.open) {
+      el.close();
+    }
+  }, [xrayOpen]);
 
   const [commentText, setCommentText] = useState("");
   const [posting, setPosting] = useState(false);
@@ -1253,6 +1326,32 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                 >
                   <span>Local Index {localEval.localIndex}</span>
                 </Link>
+              </>
+            )}
+            {xrayReport && (
+              <>
+                <span className="text-edge-strong">·</span>
+                <button
+                  type="button"
+                  onClick={() => setXrayOpen(true)}
+                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                    xrayReport.status === "healthy"
+                      ? "border-ok/45 bg-ok-tint/70 text-ok hover:border-ok"
+                      : xrayReport.status === "warning"
+                        ? "border-warn/50 bg-warn-tint/70 text-warn hover:border-warn"
+                        : "border-danger/50 bg-danger-tint/70 text-danger hover:border-danger"
+                  }`}
+                  title="Inspect Weight X-Ray 7-check forensic tensor report"
+                >
+                  <Activity className="w-2.5 h-2.5" aria-hidden="true" />
+                  <span>
+                    {xrayReport.status === "healthy"
+                      ? "X-Ray: Healthy"
+                      : xrayReport.status === "warning"
+                        ? `X-Ray: Warning${(xrayReport.summary?.flags?.length ?? 0) > 0 ? ` (${xrayReport.summary!.flags!.length})` : ""}`
+                        : `X-Ray: Critical${(xrayReport.summary?.flags?.length ?? 0) > 0 ? ` (${xrayReport.summary!.flags!.length})` : ""}`}
+                  </span>
+                </button>
               </>
             )}
           </div>
@@ -3106,6 +3205,157 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
               >
                 {t("detail.claim.guide")}
               </Link>
+              <form method="dialog">
+                <button
+                  type="submit"
+                  className="rounded border border-edge-strong bg-panel-subtle px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-ink-dim hover:border-primary hover:text-primary transition-colors cursor-pointer"
+                >
+                  {t("detail.claim.close")}
+                </button>
+              </form>
+            </div>
+          </div>
+        </dialog>
+      )}
+
+      {/* Weight X-Ray Forensic Health Report Modal */}
+      {xrayReport && (
+        <dialog
+          ref={xrayDialogRef}
+          onClose={() => setXrayOpen(false)}
+          onClick={(e) => {
+            if (e.target === xrayDialogRef.current) setXrayOpen(false);
+          }}
+          aria-labelledby="xray-dialog-title"
+          className="m-auto w-[min(640px,calc(100vw-2rem))] max-h-[85vh] overflow-y-auto rounded-lg border border-edge-strong bg-panel p-0 text-ink shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-[2px]"
+        >
+          <div className="p-5 sm:p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-edge pb-3.5">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Activity className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
+                  <h2 id="xray-dialog-title" className="font-display text-base font-bold text-ink">
+                    Weight X-Ray Forensic Report
+                  </h2>
+                  <Badge
+                    tone={
+                      xrayReport.status === "healthy"
+                        ? "verified"
+                        : xrayReport.status === "warning"
+                          ? "info"
+                          : "danger"
+                    }
+                  >
+                    {xrayReport.status.toUpperCase()}
+                  </Badge>
+                </div>
+                <div className="font-mono text-[11px] text-ink-faint flex items-center gap-2 flex-wrap">
+                  <span>{xrayReport.hfRepoId}</span>
+                  {xrayReport.summary?.format && <span>· {xrayReport.summary.format}</span>}
+                  {xrayReport.summary?.arch_family && <span>· {xrayReport.summary.arch_family}</span>}
+                  {typeof xrayReport.summary?.network_mb_downloaded === "number" && (
+                    <span>· {xrayReport.summary.network_mb_downloaded.toFixed(1)} MB range-scanned</span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setXrayOpen(false)}
+                aria-label="Close"
+                className="rounded border border-edge bg-panel-subtle p-1 text-ink-faint hover:border-primary hover:text-ink cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            {xrayReport.summary?.checks && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {Object.entries(xrayReport.summary.checks).map(([key, chk]) => {
+                  const st = String(chk?.status || "SKIP").toUpperCase();
+                  const cls =
+                    st === "PASS"
+                      ? "border-ok/40 bg-ok-tint/60 text-ok"
+                      : st === "WARN"
+                        ? "border-warn/45 bg-warn-tint/60 text-warn"
+                        : st === "FAIL"
+                          ? "border-danger/45 bg-danger-tint/60 text-danger"
+                          : "border-edge bg-panel text-ink-faint";
+                  return (
+                    <div
+                      key={key}
+                      className="flex items-center justify-between gap-2 rounded border border-edge bg-panel-subtle px-3 py-2 font-mono text-xs"
+                    >
+                      <span className="text-ink">{XRAY_CHECK_LABELS[key] ?? key}</span>
+                      <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${cls}`}>
+                        {st}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {Array.isArray(xrayReport.summary?.flags) && xrayReport.summary!.flags!.length > 0 ? (
+              <div className="space-y-1.5">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-ink-faint">
+                  Forensic Findings
+                </div>
+                <div className="space-y-1.5">
+                  {xrayReport.summary!.flags!.map((flagLine, i) => (
+                    <div
+                      key={i}
+                      className="rounded border border-warn/35 bg-warn-tint/25 px-3 py-2 font-mono text-[11px] text-ink leading-relaxed break-words"
+                    >
+                      {flagLine}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="rounded border border-ok/35 bg-ok-tint/25 px-3 py-2.5 font-mono text-xs text-ok">
+                All sampled tensor projections passed forensic health checks with no outlier, norm, or quantization anomalies.
+              </div>
+            )}
+
+            <div className="space-y-1.5 pt-2 border-t border-edge/70 font-mono text-xs">
+              <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-ink-faint">
+                <span>Reproduce locally (zero full download)</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    copy(
+                      "xray-cli",
+                      `weight-xray health ${xrayReport.hfRepoId}${xrayReport.commitSha ? ` --revision ${xrayReport.commitSha}` : ""} --out ./xray --mode quick --max-gb 0.5`,
+                    )
+                  }
+                  className="inline-flex items-center gap-1 text-primary hover:underline cursor-pointer"
+                >
+                  {copied === "xray-cli" ? (
+                    <>
+                      <Check className="w-3 h-3 text-ok" aria-hidden="true" />
+                      <span>{t("detail.copied")}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" aria-hidden="true" />
+                      <span>{t("detail.copy")}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="rounded border border-edge bg-panel-subtle p-2.5 text-[11px] text-primary overflow-x-auto whitespace-pre-wrap break-all">{`weight-xray health ${xrayReport.hfRepoId}${xrayReport.commitSha ? ` --revision ${xrayReport.commitSha}` : ""} --out ./xray --mode quick --max-gb 0.5`}</pre>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 border-t border-edge pt-3.5 font-mono text-[11px] text-ink-faint">
+              <a
+                href="https://github.com/aktor-lab/weight-xray"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+              >
+                <span>aktor-lab/weight-xray{xrayReport.summary?.tool_version ? ` v${xrayReport.summary.tool_version}` : ""}</span>
+                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+              </a>
               <form method="dialog">
                 <button
                   type="submit"

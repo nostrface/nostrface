@@ -2129,6 +2129,53 @@ export default {
       return resp;
     }
 
+    const xrayMatch = pathname.match(/^\/api\/archive\/xray\/([0-9a-f]{40})(?:\.json)?$/i);
+    if (xrayMatch && (request.method === "GET" || request.method === "OPTIONS")) {
+      if (request.method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type",
+          },
+        });
+      }
+      const hash = xrayMatch[1].toLowerCase();
+      const cache = (caches as unknown as { default: Cache }).default;
+      const cacheKey = new Request(`https://nostrface.co/api/archive/xray/${hash}`, { method: "GET" });
+      const cached = await cache.match(cacheKey);
+      if (cached) return cached;
+
+      try {
+        const upstream = await fetch(`https://relay.nostrface.co/archive/xray/${hash}`, {
+          headers: { "User-Agent": "nostrface-web/1.0" },
+          signal: AbortSignal.timeout(5000),
+        });
+        const body = await upstream.text();
+        const ttl = upstream.status === 200 ? 600 : upstream.status === 404 ? 120 : 0;
+        const resp = new Response(body, {
+          status: upstream.status,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": ttl > 0 ? `public, max-age=${ttl}` : "no-store",
+          },
+        });
+        if (ttl > 0) ctx.waitUntil(cache.put(cacheKey, resp.clone()));
+        return resp;
+      } catch {
+        return new Response(JSON.stringify({ ok: false, error: "not_found" }), {
+          status: 404,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+    }
+
     if (
       pathname === "/api/archive/queue" ||
       pathname === "/api/archive/health" ||

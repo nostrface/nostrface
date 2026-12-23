@@ -25,6 +25,7 @@ import {
 import { scrapeSwarms } from "@nostrface/relay/scrape";
 import { decodeSecretKey } from "./nsec.js";
 import { formatParams } from "./hf.js";
+import { CLI_USER_AGENT } from "./version.js";
 
 export const OPENFACE_CATALOG_URL = "https://openface.co/api/v1/snapshot/catalog.jsonl";
 export const PIRATEFACE_BASE_URL = "https://pirateface.co";
@@ -775,7 +776,7 @@ export async function fetch6529Pins(opts: {
   const base = (opts.baseUrl ?? SIXTYFIVE29_REGISTRY_BASE).replace(/\/+$/, "");
   const timeout = opts.timeoutMs ?? IMPORT_TIMEOUT_MS;
   const idxRes = await fetchFn(`${base}/index.json`, {
-    headers: { accept: "application/json", "user-agent": "nostrface-cli/0.2" },
+    headers: { accept: "application/json", "user-agent": CLI_USER_AGENT },
     signal: AbortSignal.timeout(timeout),
   });
   if (!idxRes.ok) throw new Error(`6529 index HTTP ${idxRes.status}`);
@@ -796,7 +797,7 @@ export async function fetch6529Pins(opts: {
       batch.map(async (e) => {
         try {
           const mRes = await fetchFn(`${base}/manifests/${encodeURIComponent(e.name)}.json`, {
-            headers: { accept: "application/json", "user-agent": "nostrface-cli/0.2" },
+            headers: { accept: "application/json", "user-agent": CLI_USER_AGENT },
             signal: AbortSignal.timeout(timeout),
           });
           if (!mRes.ok) return null;

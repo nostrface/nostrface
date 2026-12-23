@@ -28,6 +28,7 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 
 import { runDownload } from "./download.js";
+import { CLI_USER_AGENT } from "./version.js";
 import { runCrossSeed, discoverDefaultModelDirs } from "./cross-seed.js";
 import type { EngineFactory, EngineOptions } from "./engine/index.js";
 import {
@@ -362,7 +363,7 @@ async function fetchStatsArchives(
   for (const url of candidates) {
     try {
       const res = await fetchImpl(url, {
-        headers: { accept: "application/json", "user-agent": "nostrface-cli/0.2" },
+        headers: { accept: "application/json", "user-agent": CLI_USER_AGENT },
         signal: AbortSignal.timeout(15_000),
       });
       if (!res.ok) {
