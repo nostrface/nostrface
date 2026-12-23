@@ -4,9 +4,11 @@ import {
   canonicalOrgOf,
   classifyFamily,
   computeAtlasSummary,
+  MAJOR_FAMILIES,
   matchIndependentLab,
   orgOf,
 } from "./families";
+import { getFamilyBotanicalSpec } from "../components/PandoraCanopy";
 import { applyFacets, readFacetState, writeFacetState, type Row } from "./facets";
 import type { ModelHealth } from "./health";
 
@@ -177,5 +179,31 @@ describe("facets family & org integration", () => {
     ];
     expect(applyFacets(miaRows, readFacetState(new URLSearchParams("org=mia")))).toHaveLength(1);
     expect(applyFacets(miaRows, readFacetState(new URLSearchParams("org=Mia-AiLab")))).toHaveLength(1);
+  });
+});
+
+describe("PandoraCanopy forestSpecies parity", () => {
+  it("maps every major family to its exact 3D Model Forest species & Pandora pigment", () => {
+    const byId = Object.fromEntries(
+      MAJOR_FAMILIES.map((f) => [f.id, getFamilyBotanicalSpec(f.forestQuery)]),
+    );
+    expect(byId.qwen.form).toBe("cedar");
+    expect(byId.qwen.pigmentHex).toBe("#41fff2");
+    expect(byId.llama.form).toBe("acacia");
+    expect(byId.llama.pigmentHex).toBe("#94deff");
+    expect(byId.deepseek.form).toBe("willow");
+    expect(byId.deepseek.pigmentHex).toBe("#9791ff");
+    expect(byId.gemma.form).toBe("cherry");
+    expect(byId.gemma.pigmentHex).toBe("#ff80ee");
+    expect(byId.mistral.form).toBe("poplar");
+    expect(byId.mistral.pigmentHex).toBe("#9fffbe");
+    expect(byId.phi.form).toBe("palm");
+    expect(byId.phi.pigmentHex).toBe("#41baff");
+    expect(byId["gpt-oss"].form).toBe("oak");
+    expect(byId["gpt-oss"].pigmentHex).toBe("#cf78ff");
+    for (const fam of MAJOR_FAMILIES) {
+      expect(byId[fam.id].pigmentHex).toMatch(/^#[0-9a-f]{6}$/);
+      expect(byId[fam.id].speciesLabel.length).toBeGreaterThan(2);
+    }
   });
 });
