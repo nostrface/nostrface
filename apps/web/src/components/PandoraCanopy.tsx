@@ -9,13 +9,20 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Moon, Sparkles, Sun } from "lucide-react";
+import { Moon, Snowflake, Sparkles, Sun } from "lucide-react";
 import { type FamilyId, type FamilyTelemetry } from "../lib/families";
 import {
   canopyTreatment,
   familySpecies,
   type TreeSpecies,
 } from "../lib/forestSpecies";
+import {
+  holidayBadgeLabel,
+  readHolidayEnabled,
+  resolveHolidayPhase,
+  writeHolidayEnabled,
+  type HolidayPhase,
+} from "../lib/holidaySeason";
 import { humanSize } from "../lib/format";
 import { useT } from "../lib/i18n";
 import { useTheme } from "../lib/theme";
@@ -684,6 +691,7 @@ function PandoraTreeDrawing3D({
   gradPrefix,
   mode,
   yaw,
+  holidayPhase = "none",
 }: {
   model: TreeModel3D;
   spec: FamilyBotanicalSpec;
@@ -695,6 +703,7 @@ function PandoraTreeDrawing3D({
   gradPrefix: string;
   mode: CanopyMode;
   yaw: number;
+  holidayPhase?: HolidayPhase;
 }) {
   const sunlit = mode === "sunlit";
   const pigmentHex = sunlit ? spec.daylightHex : spec.pigmentHex;
@@ -1016,22 +1025,47 @@ function PandoraTreeDrawing3D({
         </>
       )}
 
+      {/* Seasonal starlight topper on evergreen Cedar spires (Dec 24 – Jan 3) */}
+      {holidayPhase !== "none" && spec.form === "cedar" && (() => {
+        const starY = topProj.sy - (detail === "full" ? 11 : 6.5);
+        const sx = topProj.sx;
+        const rOuter = detail === "full" ? (isActive ? 7.8 : 6.2) : 4.2;
+        const rInner = rOuter * 0.28;
+        return (
+          <g className="nf-holiday-star">
+            <circle cx={sx} cy={starY} r={rOuter * 1.9} fill="#ffe08a" fillOpacity={sunlit ? 0.25 : 0.34} />
+            <path
+              d={`M ${sx} ${starY - rOuter} L ${sx + rInner} ${starY - rInner} L ${sx + rOuter} ${starY} L ${sx + rInner} ${starY + rInner} L ${sx} ${starY + rOuter} L ${sx - rInner} ${starY + rInner} L ${sx - rOuter} ${starY} L ${sx - rInner} ${starY - rInner} Z`}
+              fill="#fff7d6"
+              stroke="#fbbf24"
+              strokeWidth="0.6"
+            />
+          </g>
+        );
+      })()}
+
       {/* Role-colored lineage blossoms orbiting across 3D branch tips */}
-      {projectedBlossoms.map((bl, idx) => (
-        <g key={`bl-${idx}`} opacity={bl.z < 0 ? 0.68 : 1}>
-          {!sunlit && <circle cx={bl.sx} cy={bl.sy} r={bl.rP * 1.9} fill={bl.color} fillOpacity={0.28} />}
-          <circle
-            cx={bl.sx}
-            cy={bl.sy}
-            r={sunlit ? bl.rP * 0.92 : bl.rP}
-            fill={bl.color}
-            stroke={sunlit ? "#ffffff" : "none"}
-            strokeWidth={sunlit ? "0.45" : "0"}
-            fillOpacity={sunlit ? 0.95 : 0.92}
-          />
-          <circle cx={bl.sx} cy={bl.sy} r={bl.rP * 0.4} fill="#ffffff" fillOpacity={0.85} />
-        </g>
-      ))}
+      {projectedBlossoms.map((bl, idx) => {
+        const isFairy = holidayPhase !== "none" && idx % 3 === 0;
+        const color = isFairy ? "#ffe08a" : bl.color;
+        return (
+          <g key={`bl-${idx}`} opacity={bl.z < 0 ? 0.68 : 1}>
+            {(!sunlit || isFairy) && (
+              <circle cx={bl.sx} cy={bl.sy} r={bl.rP * (isFairy ? 2.3 : 1.9)} fill={color} fillOpacity={isFairy ? 0.36 : 0.28} />
+            )}
+            <circle
+              cx={bl.sx}
+              cy={bl.sy}
+              r={sunlit ? bl.rP * 0.92 : bl.rP}
+              fill={color}
+              stroke={sunlit ? "#ffffff" : "none"}
+              strokeWidth={sunlit ? "0.45" : "0"}
+              fillOpacity={sunlit ? 0.95 : 0.92}
+            />
+            <circle cx={bl.sx} cy={bl.sy} r={bl.rP * 0.4} fill="#ffffff" fillOpacity={0.85} />
+          </g>
+        );
+      })}
 
       {/* Front-side root flora orbiting trunk roots */}
       {projectedFlora
@@ -1069,6 +1103,7 @@ function AtlasTreeSlot({
   isDimmed,
   mode,
   sunlit,
+  holidayPhase,
   onHover,
   onLeave,
 }: {
@@ -1082,6 +1117,7 @@ function AtlasTreeSlot({
   isDimmed: boolean;
   mode: CanopyMode;
   sunlit: boolean;
+  holidayPhase: HolidayPhase;
   onHover: () => void;
   onLeave: () => void;
 }) {
@@ -1122,6 +1158,7 @@ function AtlasTreeSlot({
           gradPrefix="atlas"
           mode={mode}
           yaw={yaw}
+          holidayPhase={holidayPhase}
         />
 
         {/* Family label below ground */}
@@ -1177,6 +1214,14 @@ export function PandoraCanopyAtlas({
   const t = useT();
   const { resolved: siteTheme } = useTheme();
   const [internalMode, setInternalMode] = useState<CanopyMode | null>(null);
+  const calendarHoliday = useMemo(() => resolveHolidayPhase(), []);
+  const [holidayOn, setHolidayOn] = useState<boolean>(() => readHolidayEnabled());
+  const holidayPhase: HolidayPhase = holidayOn ? calendarHoliday : "none";
+  const toggleHoliday = () => {
+    const next = !holidayOn;
+    setHolidayOn(next);
+    writeHolidayEnabled(next);
+  };
   const mode: CanopyMode =
     modeOverride ?? internalMode ?? (siteTheme === "light" ? "sunlit" : "pandora");
   const sunlit = mode === "sunlit";
@@ -1243,6 +1288,33 @@ export function PandoraCanopyAtlas({
     }
     return out;
   }, []);
+
+  // Deterministic lightweight winter snowflakes (CSS-animated, zero JS loop)
+  const snowflakes = useMemo(() => {
+    const out: { x: number; y: number; r: number; dur: number; delay: number; o: number }[] = [];
+    for (let i = 0; i < 62; i++) {
+      const h = hash32(`nf-snow-${i}`);
+      out.push({
+        x: (h % 1240) + 10,
+        y: (h >>> 8) % 240,
+        r: 1.0 + ((h >>> 16) % 14) / 10,
+        dur: 7.5 + ((h >>> 20) % 70) / 10,
+        delay: -(((h >>> 24) % 90) / 10),
+        o: 0.35 + ((h >>> 4) % 55) / 100,
+      });
+    }
+    return out;
+  }, []);
+
+  // Subtle bioluminescent sky bursts for New Year phase (Dec 31 – Jan 3 or ?holiday=newyear)
+  const nyBursts = useMemo(
+    () => [
+      { cx: 245, cy: 62, color: "#41fff2", delay: 0 },
+      { cx: 635, cy: 48, color: "#ffe08a", delay: 1.4 },
+      { cx: 995, cy: 58, color: "#ff80ee", delay: 2.8 },
+    ],
+    [],
+  );
 
   const groundY = 232;
 
@@ -1322,6 +1394,25 @@ export function PandoraCanopyAtlas({
               {sunlit ? <Sun className="w-2.5 h-2.5" aria-hidden="true" /> : <Moon className="w-2.5 h-2.5" aria-hidden="true" />}
               <span>{sunlit ? "Sunlit Forest" : "Pandora Night"}</span>
             </button>
+            {calendarHoliday !== "none" && (
+              <button
+                type="button"
+                onClick={toggleHoliday}
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider transition-colors cursor-pointer ${
+                  holidayOn
+                    ? sunlit
+                      ? "border-amber-600/40 bg-amber-500/15 text-amber-800 hover:bg-amber-500/25"
+                      : "border-amber-300/45 bg-amber-300/10 text-amber-200 hover:bg-amber-300/20"
+                    : sunlit
+                      ? "border-edge bg-panel text-ink-faint hover:text-ink"
+                      : "border-white/15 bg-white/5 text-slate-400 hover:text-slate-200"
+                }`}
+                title={holidayOn ? "Hide seasonal winter snow" : "Show seasonal winter snow"}
+              >
+                <Snowflake className="w-2.5 h-2.5" aria-hidden="true" />
+                <span>{holidayBadgeLabel(calendarHoliday)}</span>
+              </button>
+            )}
           </div>
           <p className={`font-mono text-[11px] ${sunlit ? "text-ink-dim" : "text-slate-400"}`}>
             {t("browse.families.canopySubtitle")}
@@ -1355,6 +1446,32 @@ export function PandoraCanopyAtlas({
 
       {/* Panoramic Botanical Forest SVG */}
       <div className="relative w-full overflow-x-auto">
+        {holidayPhase !== "none" && (
+          <style>{`
+            @keyframes nf-snow-fall {
+              0% { transform: translate(0px, -24px); opacity: 0; }
+              12% { opacity: 1; }
+              85% { opacity: 0.9; }
+              100% { transform: translate(18px, 245px); opacity: 0; }
+            }
+            @keyframes nf-star-pulse {
+              0%, 100% { opacity: 0.88; }
+              50% { opacity: 1; }
+            }
+            @keyframes nf-ny-burst {
+              0% { transform: scale(0.25); opacity: 0; }
+              20% { opacity: 0.95; }
+              72% { transform: scale(1.18); opacity: 0.55; }
+              100% { transform: scale(1.38); opacity: 0; }
+            }
+            .nf-snowflake { animation: nf-snow-fall linear infinite; }
+            .nf-holiday-star { animation: nf-star-pulse 2.8s ease-in-out infinite; }
+            .nf-ny-burst { transform-box: fill-box; transform-origin: center; animation: nf-ny-burst 4.4s ease-out infinite; }
+            @media (prefers-reduced-motion: reduce) {
+              .nf-snowflake, .nf-holiday-star, .nf-ny-burst { animation: none; }
+            }
+          `}</style>
+        )}
         <svg
           viewBox="0 0 1260 274"
           className="w-full min-w-[880px] h-auto block select-none"
@@ -1366,6 +1483,13 @@ export function PandoraCanopyAtlas({
               <stop offset="0%" stopColor={sunlit ? "#5b92ba" : "#030510"} />
               <stop offset="62%" stopColor={sunlit ? "#9fc2cf" : "#050b18"} />
               <stop offset="100%" stopColor={sunlit ? "#d4e5e4" : "#03090d"} />
+            </linearGradient>
+            <linearGradient id="nf-aurora-ribbon" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#39ff88" stopOpacity="0" />
+              <stop offset="28%" stopColor="#41fff2" stopOpacity="0.24" />
+              <stop offset="56%" stopColor="#39ff88" stopOpacity="0.2" />
+              <stop offset="80%" stopColor="#c084fc" stopOpacity="0.18" />
+              <stop offset="100%" stopColor="#41fff2" stopOpacity="0" />
             </linearGradient>
             <linearGradient id="nf-pandora-ground" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={sunlit ? "#5c8049" : "#041013"} />
@@ -1408,9 +1532,50 @@ export function PandoraCanopyAtlas({
               />
             </g>
           ) : (
-            stars.map((s, idx) => (
-              <circle key={idx} cx={s.x} cy={s.y} r={s.r} fill={s.fill} opacity={s.o} />
-            ))
+            <>
+              {holidayPhase !== "none" && (
+                <path
+                  d="M 40 74 Q 290 26, 580 62 T 1220 44 L 1220 88 Q 920 108, 590 92 T 40 106 Z"
+                  fill="url(#nf-aurora-ribbon)"
+                  opacity={holidayPhase === "newyear" ? 0.92 : 0.72}
+                />
+              )}
+              {stars.map((s, idx) => (
+                <circle key={idx} cx={s.x} cy={s.y} r={s.r} fill={s.fill} opacity={s.o} />
+              ))}
+              {holidayPhase === "newyear" &&
+                nyBursts.map((b, bi) => (
+                  <g
+                    key={`ny-${bi}`}
+                    className="nf-ny-burst"
+                    style={{ animationDelay: `${b.delay}s` }}
+                  >
+                    <circle cx={b.cx} cy={b.cy} r={22} fill={b.color} fillOpacity={0.14} />
+                    {Array.from({ length: 12 }).map((_, ri) => {
+                      const a = (ri / 12) * Math.PI * 2;
+                      const x1 = b.cx + Math.cos(a) * 6;
+                      const y1 = b.cy + Math.sin(a) * 6;
+                      const x2 = b.cx + Math.cos(a) * 24;
+                      const y2 = b.cy + Math.sin(a) * 24;
+                      return (
+                        <g key={ri}>
+                          <line
+                            x1={x1}
+                            y1={y1}
+                            x2={x2}
+                            y2={y2}
+                            stroke={b.color}
+                            strokeWidth="1.05"
+                            strokeLinecap="round"
+                            strokeOpacity="0.82"
+                          />
+                          <circle cx={x2} cy={y2} r="1.4" fill="#ffffff" fillOpacity="0.9" />
+                        </g>
+                      );
+                    })}
+                  </g>
+                ))}
+            </>
           )}
 
           <rect x="0" y={groundY - 4} width="1260" height={274 - (groundY - 4)} fill="url(#nf-pandora-ground)" />
@@ -1448,11 +1613,33 @@ export function PandoraCanopyAtlas({
                 isDimmed={Boolean(activeId && !isActive)}
                 mode={mode}
                 sunlit={sunlit}
+                holidayPhase={holidayPhase}
                 onHover={() => setActiveId(item.family.id)}
                 onLeave={() => setActiveId((prev) => (prev === item.family.id ? null : prev))}
               />
             );
           })}
+
+          {/* Gentle winter snowfall foreground layer (Dec 24 – Jan 3) */}
+          {holidayPhase !== "none" && (
+            <g pointerEvents="none">
+              {snowflakes.map((sf, idx) => (
+                <circle
+                  key={`sf-${idx}`}
+                  cx={sf.x}
+                  cy={0}
+                  r={sf.r}
+                  fill={sunlit ? "#ffffff" : idx % 4 === 0 ? "#ffe8a3" : "#e2f8ff"}
+                  fillOpacity={sf.o}
+                  className="nf-snowflake"
+                  style={{
+                    animationDuration: `${sf.dur}s`,
+                    animationDelay: `${sf.delay}s`,
+                  }}
+                />
+              ))}
+            </g>
+          )}
         </svg>
       </div>
 
@@ -1529,6 +1716,14 @@ export function FamilyCanopyMini({
   const { resolved: siteTheme } = useTheme();
   const mode: CanopyMode = modeOverride ?? (siteTheme === "light" ? "sunlit" : "pandora");
   const sunlit = mode === "sunlit";
+  const calendarHoliday = useMemo(() => resolveHolidayPhase(), []);
+  const [holidayOn, setHolidayOn] = useState<boolean>(() => readHolidayEnabled());
+  useEffect(() => {
+    const sync = () => setHolidayOn(readHolidayEnabled());
+    window.addEventListener("ow:holiday-change", sync);
+    return () => window.removeEventListener("ow:holiday-change", sync);
+  }, []);
+  const holidayPhase: HolidayPhase = holidayOn ? calendarHoliday : "none";
   const [localHover, setLocalHover] = useState(false);
   const yaw = useTurntableYaw(spinning || localHover, 1.15);
 
@@ -1624,7 +1819,24 @@ export function FamilyCanopyMini({
         gradPrefix={miniPrefix}
         mode={mode}
         yaw={yaw}
+        holidayPhase={holidayPhase}
       />
+
+      {/* Subtle seasonal snow specks inside card mini-canopy */}
+      {holidayPhase !== "none" && (
+        <g pointerEvents="none">
+          {[28, 66, 102, 144, 182, 212].map((sx, idx) => (
+            <circle
+              key={`msf-${idx}`}
+              cx={sx}
+              cy={12 + ((seedHash >>> (idx * 4)) % 36)}
+              r={idx % 2 === 0 ? 1.15 : 0.85}
+              fill={sunlit ? "#ffffff" : "#e2f8ff"}
+              fillOpacity={0.62}
+            />
+          ))}
+        </g>
+      )}
 
       {/* Left: real forest species · Right: live seeders */}
       <text

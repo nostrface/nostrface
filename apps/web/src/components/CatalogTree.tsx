@@ -73,6 +73,8 @@ import { createWeatherEngine, type WeatherEngineInput, type WeatherFrame } from 
 import { createMeadow, createNightGarden, createServerForest } from "../lib/forestScenery";
 import { createCoralOcean } from "../lib/coralOcean";
 import { createWeatherFx } from "../lib/weatherFx";
+import { createHolidayFx } from "../lib/holidayFx";
+import { readHolidayEnabled, resolveHolidayPhase } from "../lib/holidaySeason";
 // §3.2 social & hybrid drag-to-breed (+ root bridges / pollen flows)
 import {
   createHybridBoard,
@@ -2402,6 +2404,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       skyMat.uniforms.cyber.value = cyber;
       if (pollenCloud) pollenCloud.visible = !cyber;
       weatherFx.setVisible(!submerged && !cyber);
+      holidayFx?.setVisible(!submerged && !cyber);
       nightEffects.visible = night;
       renderer.toneMappingExposure = sunlit ? 0.86 : 1.08;
       fill.color.setHex(sunlit ? 0xffffff : 0x528090);
@@ -2943,6 +2946,27 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       isNightMode: () => currentSkin.id !== "sunlit-forest",
     });
 
+    // Date-gated Winter Solstice / New Year seasonal FX (Dec 24 – Jan 3, or ?holiday=...)
+    const activeHolidayPhase = readHolidayEnabled() ? resolveHolidayPhase() : "none";
+    const cedarTops = data.trees
+      .filter((t) => t.form === "cedar")
+      .sort((a, b) => b.height - a.height)
+      .slice(0, 28)
+      .map((t) => ({
+        x: t.origin.x,
+        y: t.origin.y + t.height,
+        z: t.origin.z,
+        radius: t.canopyRadius,
+      }));
+    const holidayFx = createHolidayFx({
+      scene,
+      phase: activeHolidayPhase,
+      cedarTops,
+    });
+    holidayFx.setVisible(
+      currentSkin.id !== "abyss-coral-forest" && currentSkin.id !== "cyber-mech-forest",
+    );
+
  // §3.9 rescue FX: endanger markers over Endangered trees
     const rescueFx = createRescueFx({ scene, resolveAnchorPosition });
     rescueFxRef.current = rescueFx;
@@ -3166,6 +3190,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
           weatherFx.update(elapsedSec, weatherFrame);
         }
       }
+      holidayFx.update(elapsedSec, dt, camera.position, currentSkin.id !== "sunlit-forest");
 
       if (windOnRef.current) {
         // §3.4 wind strength (WIND_BY_SKY) modulates the sway clock
@@ -3371,6 +3396,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       rescueFx.dispose();
       identityFx.dispose();
       weatherFx.dispose();
+      holidayFx.dispose();
       controls.dispose();
       // UnrealBloomPass owns its own render targets — EffectComposer.dispose()
       // only frees the composer's two ping-pong targets (no GPU leak)
