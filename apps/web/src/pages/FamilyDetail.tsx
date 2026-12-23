@@ -41,6 +41,14 @@ const OFFICIAL_ORGS: Record<FamilyId, readonly string[]> = {
   glm: ["zai-org", "thudm"],
   flux: ["black-forest-labs"],
   phi: ["microsoft"],
+  muse: ["meta-models", "trymirai", "orcarouter"],
+  nemotron: ["nvidia"],
+  hunyuan: ["tencent"],
+  minimax: ["minimaxai"],
+  kimi: ["moonshotai"],
+  olmo: ["allenai"],
+  "gpt-oss": ["openai"],
+  whisper: ["openai", "distil-whisper"],
 };
 
 const FAMILY_SORTS: { value: SortKey; labelKey: string }[] = [

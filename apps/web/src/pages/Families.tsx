@@ -4,9 +4,9 @@
  * 8 independent quantization & fine-tuning labs, backed 100% by live Nostr
  * kind-2003 catalog and swarm health telemetry.
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowRight, BadgeCheck, GitBranch, Layers, Orbit, ShieldCheck } from "lucide-react";
+import { ArrowRight, BadgeCheck, GitBranch, Layers, Orbit, ShieldCheck, Sparkles } from "lucide-react";
 import { useModelFeed, useSwarmHealth } from "../lib/feed";
 import { resolveHealth } from "../lib/health";
 import { shouldHideAuthor, useSocialGraph } from "../lib/socialGraph";
@@ -84,7 +84,7 @@ export default function Families() {
 
         <div className="flex items-center gap-2.5 flex-wrap shrink-0">
           <Link
-            to="/discover/3d"
+            to="/discover/3d?mode=night"
             className="ow-btn-primary inline-flex items-center gap-2 rounded bg-primary px-4 py-2.5 font-mono text-xs font-semibold uppercase tracking-wider text-on-primary hover:bg-primary-hover transition-colors"
           >
             <GitBranch className="w-4 h-4" aria-hidden="true" />
@@ -118,6 +118,9 @@ export default function Families() {
           {error}
         </Panel>
       )}
+
+      {/* Interactive Pandora Lineage Canopy across all 16 model families */}
+      <PandoraCanopyAtlas families={summary.families} />
 
       {/* Section 1: Major Model Families */}
       <section aria-labelledby="major-families-heading" className="space-y-4">
@@ -190,7 +193,7 @@ function FamilyCard({ item }: { item: FamilyTelemetry }) {
   const t = useT();
   const { family } = item;
   const familyHref = `/families/${encodeURIComponent(family.id)}`;
-  const forestHref = `/discover/3d?q=${encodeURIComponent(family.forestQuery)}`;
+  const forestHref = `/discover/3d?mode=night&q=${encodeURIComponent(family.forestQuery)}`;
 
   return (
     <Panel className="p-4 flex flex-col justify-between gap-3.5 hover:border-primary/60 transition-colors group">
@@ -210,10 +213,14 @@ function FamilyCard({ item }: { item: FamilyTelemetry }) {
           </div>
         </Link>
 
-        {/* Miniature SVG branching lineage schematic */}
-        <div className="rounded border border-edge bg-panel-subtle px-2 py-1.5">
-          <FamilyLineageSchematic schematic={family.schematic} accent={family.accent} />
-        </div>
+        {/* Living Pandora Night Canopy mini-tree driven by real base/deriv/quant & seeder counts */}
+        <Link
+          to={forestHref}
+          className="block rounded border border-edge bg-[#050914] px-2 py-1.5 hover:border-primary/60 transition-colors overflow-hidden"
+          title={t("browse.families.openForestAria", { name: family.name })}
+        >
+          <FamilyCanopyMini item={item} />
+        </Link>
 
         {/* 1-line blurb */}
         <p className="text-xs leading-relaxed text-ink-dim line-clamp-2">
@@ -569,7 +576,506 @@ export function FamilyMonogram({ id, accent }: { id: FamilyId; accent: AtlasAcce
           <path d="M22 12.508h-9.492V22H22v-9.492z" />
         </svg>
       );
+    case "muse":
+      return (
+        <svg viewBox="0 0 24 24" className={cls} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M12 3l2.2 5.2L19.5 10l-5.3 1.8L12 17l-2.2-5.2L4.5 10l5.3-1.8L12 3z" fill="currentColor" fillOpacity="0.22" />
+          <circle cx="18.5" cy="17.5" r="2" fill="currentColor" />
+          <circle cx="5.5" cy="18" r="1.3" fill="currentColor" />
+        </svg>
+      );
+    case "nemotron":
+      return (
+        <svg viewBox="0 0 24 24" className={cls} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 12c2.8-5 6.8-7 11-6.5 3.6.4 6.5 3 7 6.5-.5 3.5-3.4 6.1-7 6.5-4.2.5-8.2-1.5-11-6.5z" />
+          <circle cx="12.5" cy="12" r="2.8" fill="currentColor" />
+        </svg>
+      );
+    case "hunyuan":
+      return (
+        <svg viewBox="0 0 24 24" className={cls} fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 3a4.5 4.5 0 010 9 4.5 4.5 0 000 9" />
+          <circle cx="12" cy="7.5" r="1.4" fill="currentColor" />
+          <circle cx="12" cy="16.5" r="1.4" fill="currentColor" />
+        </svg>
+      );
+    case "minimax":
+      return (
+        <svg viewBox="0 0 24 24" className={cls} fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 18V7l4.5 6L12 7l4.5 6L21 7v11" />
+        </svg>
+      );
+    case "kimi":
+      return (
+        <svg viewBox="0 0 24 24" className={cls} fill="currentColor" aria-hidden="true">
+          <path d="M14.5 3.2A8.8 8.8 0 1020.8 16a7.2 7.2 0 01-6.3-12.8z" />
+          <circle cx="18.2" cy="6.2" r="1.7" />
+        </svg>
+      );
+    case "olmo":
+      return (
+        <svg viewBox="0 0 24 24" className={cls} fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="8.5" />
+          <circle cx="12" cy="12" r="3.5" fill="currentColor" fillOpacity="0.3" />
+          <path d="M12 3.5v5M12 15.5v5M3.5 12h5M15.5 12h5" strokeLinecap="round" />
+        </svg>
+      );
+    case "gpt-oss":
+      return (
+        <svg viewBox="0 0 24 24" className={cls} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+          <polygon points="12,2.5 20.5,7.2 20.5,16.8 12,21.5 3.5,16.8 3.5,7.2" />
+          <polygon points="12,7 16.5,9.6 16.5,14.4 12,17 7.5,14.4 7.5,9.6" fill="currentColor" fillOpacity="0.25" />
+        </svg>
+      );
+    case "whisper":
+      return (
+        <svg viewBox="0 0 24 24" className={cls} fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" aria-hidden="true">
+          <path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" />
+        </svg>
+      );
   }
+}
+
+function deterministicHash(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Interactive Pandora Night Canopy panoramic showcase across all 16 families.
+ * Tree height & canopy width scale logarithmically with live archive counts;
+ * root glow & spirit tendrils scale with real live BitTorrent seeders.
+ */
+function PandoraCanopyAtlas({ families }: { families: readonly FamilyTelemetry[] }) {
+  const t = useT();
+  const [activeId, setActiveId] = useState<FamilyId | null>(null);
+
+  // Arrange tallest canopies slightly toward center for a natural forest skyline
+  const skyline = useMemo(() => {
+    const bySize = [...families].sort(
+      (a, b) => b.count - a.count || b.seeders - a.seeders,
+    );
+    const slots: FamilyTelemetry[] = new Array(bySize.length);
+    let left = Math.floor((bySize.length - 1) / 2);
+    let right = left + 1;
+    bySize.forEach((item, idx) => {
+      if (idx % 2 === 0 && left >= 0) {
+        slots[left--] = item;
+      } else if (right < bySize.length) {
+        slots[right++] = item;
+      } else if (left >= 0) {
+        slots[left--] = item;
+      }
+    });
+    return slots.filter(Boolean);
+  }, [families]);
+
+  const maxCount = useMemo(
+    () => Math.max(1, ...families.map((f) => f.count)),
+    [families],
+  );
+  const maxSeeders = useMemo(
+    () => Math.max(1, ...families.map((f) => f.seeders)),
+    [families],
+  );
+
+  const activeItem = useMemo(
+    () =>
+      (activeId ? families.find((f) => f.family.id === activeId) : null) ??
+      [...families].sort((a, b) => b.count - a.count)[0] ??
+      null,
+    [activeId, families],
+  );
+
+  // Deterministic starfield dots
+  const stars = useMemo(() => {
+    const out: { x: number; y: number; r: number; o: number }[] = [];
+    for (let i = 0; i < 64; i++) {
+      const h = deterministicHash(`star-${i}`);
+      out.push({
+        x: (h % 1180) + 10,
+        y: ((h >>> 10) % 135) + 8,
+        r: ((h >>> 20) % 10) > 7 ? 1.4 : 0.9,
+        o: 0.25 + (((h >>> 24) % 10) / 16),
+      });
+    }
+    return out;
+  }, []);
+
+  const groundY = 248;
+
+  return (
+    <section
+      aria-label={t("browse.families.canopyTitle")}
+      className="rounded-lg border border-primary/30 bg-[#040712] overflow-hidden shadow-[0_0_40px_rgba(57,255,136,0.06)]"
+    >
+      {/* Top canopy bar */}
+      <div className="px-4 sm:px-5 py-3 border-b border-white/10 flex items-center justify-between gap-3 flex-wrap">
+        <div className="space-y-0.5 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
+            <h2 className="font-display text-sm sm:text-base font-bold text-white">
+              {t("browse.families.canopyTitle")}
+            </h2>
+            <span className="rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-primary">
+              Pandora Night
+            </span>
+          </div>
+          <p className="font-mono text-[11px] text-slate-400">
+            {t("browse.families.canopySubtitle")}
+          </p>
+        </div>
+        <div className="flex items-center gap-3 flex-wrap font-mono text-[11px]">
+          <span className="inline-flex items-center gap-1.5 text-emerald-300">
+            <span className="w-2 h-2 rounded-full bg-[#39ff88]" aria-hidden="true" />
+            {t("browse.families.canopyBase")}
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-cyan-300">
+            <span className="w-2 h-2 rounded-full bg-[#4dd8ff]" aria-hidden="true" />
+            {t("browse.families.canopyDeriv")}
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-fuchsia-300">
+            <span className="w-2 h-2 rounded-full bg-[#e879f9]" aria-hidden="true" />
+            {t("browse.families.canopyQuant")}
+          </span>
+          <Link
+            to="/discover/3d?mode=night"
+            className="inline-flex items-center gap-1 rounded border border-primary/50 bg-primary/15 px-2.5 py-1 font-semibold text-primary hover:bg-primary hover:text-on-primary transition-colors"
+          >
+            <span>{t("browse.families.canopyWalk")}</span>
+          </Link>
+        </div>
+      </div>
+
+      {/* Panoramic Pandora Night Canopy SVG */}
+      <div className="relative w-full overflow-x-auto">
+        <svg
+          viewBox="0 0 1200 286"
+          className="w-full min-w-[820px] h-auto block select-none"
+          role="img"
+          aria-label={t("browse.families.canopyTitle")}
+        >
+          <defs>
+            <linearGradient id="nf-canopy-sky" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#040714" />
+              <stop offset="68%" stopColor="#06101e" />
+              <stop offset="100%" stopColor="#040b12" />
+            </linearGradient>
+            <radialGradient id="nf-root-glow" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#4dd8ff" stopOpacity="0.45" />
+              <stop offset="55%" stopColor="#39ff88" stopOpacity="0.16" />
+              <stop offset="100%" stopColor="#040714" stopOpacity="0" />
+            </radialGradient>
+            <radialGradient id="nf-canopy-halo" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#39ff88" stopOpacity="0.28" />
+              <stop offset="60%" stopColor="#4dd8ff" stopOpacity="0.1" />
+              <stop offset="100%" stopColor="#040714" stopOpacity="0" />
+            </radialGradient>
+          </defs>
+
+          <rect width="1200" height="286" fill="url(#nf-canopy-sky)" />
+
+          {/* Starfield */}
+          {stars.map((s, idx) => (
+            <circle key={idx} cx={s.x} cy={s.y} r={s.r} fill="#fef3c7" opacity={s.o} />
+          ))}
+
+          {/* Ground mycelial network connecting neighboring family trees */}
+          <line x1="20" y1={groundY} x2="1180" y2={groundY} stroke="rgba(77,216,255,0.16)" strokeWidth="1" />
+          <path
+            d={`M 45 ${groundY} Q 320 ${groundY + 18}, 600 ${groundY} T 1155 ${groundY}`}
+            fill="none"
+            stroke="rgba(57,255,136,0.22)"
+            strokeWidth="1.2"
+          />
+
+          {skyline.map((item, idx) => {
+            const x = 44 + idx * ((1200 - 88) / Math.max(1, skyline.length - 1));
+            const sizeNorm = Math.log1p(item.count) / Math.log1p(maxCount);
+            const seedNorm = Math.log1p(item.seeders) / Math.log1p(maxSeeders);
+            const trunkH = 44 + sizeNorm * 92;
+            const canopyRx = 18 + sizeNorm * 32;
+            const canopyRy = 12 + sizeNorm * 19;
+            const canopyY = groundY - trunkH;
+            const isActive = activeItem?.family.id === item.family.id;
+            const glowOpacity = 0.25 + seedNorm * 0.75;
+            const totalRoles = Math.max(1, item.baseCount + item.derivCount + item.quantCount);
+            const blossomCount = Math.min(14, Math.max(4, Math.round(4 + sizeNorm * 10)));
+            const baseShare = item.baseCount / totalRoles;
+            const derivShare = item.derivCount / totalRoles;
+            const seedHash = deterministicHash(item.family.id);
+
+            return (
+              <Link
+                key={item.family.id}
+                to={`/families/${encodeURIComponent(item.family.id)}`}
+                onMouseEnter={() => setActiveId(item.family.id)}
+                onFocus={() => setActiveId(item.family.id)}
+                className="cursor-pointer outline-none"
+              >
+                <g opacity={activeId && !isActive ? 0.55 : 1}>
+                  {/* Bioluminescent root puddle */}
+                  <ellipse
+                    cx={x}
+                    cy={groundY}
+                    rx={canopyRx * 0.95}
+                    ry={9}
+                    fill="url(#nf-root-glow)"
+                    opacity={isActive ? 1 : glowOpacity}
+                  />
+
+                  {/* Canopy aura */}
+                  <ellipse
+                    cx={x}
+                    cy={canopyY}
+                    rx={canopyRx * 1.35}
+                    ry={canopyRy * 1.45}
+                    fill="url(#nf-canopy-halo)"
+                    opacity={isActive ? 0.95 : glowOpacity * 0.75}
+                  />
+
+                  {/* Hanging Pandora spirit tendrils */}
+                  {[-0.65, -0.25, 0.25, 0.65].map((off, ti) => {
+                    const tx = x + off * canopyRx * 0.85;
+                    const tLen = 14 + ((seedHash >>> (ti * 4)) % 18) + seedNorm * 14;
+                    return (
+                      <line
+                        key={ti}
+                        x1={tx}
+                        y1={canopyY + canopyRy * 0.35}
+                        x2={tx}
+                        y2={Math.min(groundY - 6, canopyY + canopyRy * 0.35 + tLen)}
+                        stroke={ti % 2 === 0 ? "#4dd8ff" : "#e879f9"}
+                        strokeWidth={isActive ? 1.15 : 0.85}
+                        strokeOpacity={0.28 + seedNorm * 0.45}
+                      />
+                    );
+                  })}
+
+                  {/* Trunk & main boughs */}
+                  <path
+                    d={`M ${x - 2.6} ${groundY} L ${x - 1.4} ${canopyY + 6} L ${x - canopyRx * 0.48} ${canopyY - 2} M ${x + 2.6} ${groundY} L ${x + 1.4} ${canopyY + 6} L ${x + canopyRx * 0.48} ${canopyY - 2}`}
+                    stroke="#6b4b32"
+                    strokeWidth={1.6 + sizeNorm * 1.4}
+                    strokeLinecap="round"
+                    fill="none"
+                  />
+                  <line
+                    x1={x}
+                    y1={groundY}
+                    x2={x}
+                    y2={canopyY + 3}
+                    stroke="#855b3c"
+                    strokeWidth={2.2 + sizeNorm * 2.2}
+                    strokeLinecap="round"
+                  />
+
+                  {/* Layered bioluminescent foliage canopy */}
+                  <ellipse
+                    cx={x}
+                    cy={canopyY}
+                    rx={canopyRx}
+                    ry={canopyRy}
+                    fill="#0d3b2e"
+                    fillOpacity="0.82"
+                    stroke={isActive ? "#39ff88" : "#4dd8ff"}
+                    strokeWidth={isActive ? 1.4 : 0.8}
+                    strokeOpacity={isActive ? 0.95 : 0.42}
+                  />
+                  <ellipse
+                    cx={x}
+                    cy={canopyY - canopyRy * 0.22}
+                    rx={canopyRx * 0.72}
+                    ry={canopyRy * 0.62}
+                    fill="#14533f"
+                    fillOpacity="0.72"
+                  />
+
+                  {/* Glowing base / derivative / quant blossoms */}
+                  {Array.from({ length: blossomCount }).map((_, bi) => {
+                    const bh = deterministicHash(`${item.family.id}-b-${bi}`);
+                    const angle = ((bi / blossomCount) * Math.PI * 2) + ((bh % 100) / 120);
+                    const radFrac = 0.25 + (((bh >>> 8) % 68) / 100);
+                    const bx = x + Math.cos(angle) * canopyRx * 0.85 * radFrac;
+                    const by = canopyY + Math.sin(angle) * canopyRy * 0.82 * radFrac;
+                    const frac = bi / blossomCount;
+                    const color =
+                      frac < baseShare
+                        ? "#39ff88"
+                        : frac < baseShare + derivShare
+                          ? "#4dd8ff"
+                          : "#e879f9";
+                    return (
+                      <circle
+                        key={bi}
+                        cx={bx}
+                        cy={by}
+                        r={isActive ? 2.4 : 1.9}
+                        fill={color}
+                        opacity={0.78 + seedNorm * 0.22}
+                      />
+                    );
+                  })}
+
+                  {/* Family label below ground */}
+                  <text
+                    x={x}
+                    y={groundY + 18}
+                    textAnchor="middle"
+                    fill={isActive ? "#39ff88" : "#cbd5e1"}
+                    fontSize={isActive ? "10.5" : "9.5"}
+                    fontFamily="var(--font-mono)"
+                    fontWeight={isActive ? "700" : "500"}
+                  >
+                    {item.family.name}
+                  </text>
+                  <text
+                    x={x}
+                    y={groundY + 30}
+                    textAnchor="middle"
+                    fill="#64748b"
+                    fontSize="8.5"
+                    fontFamily="var(--font-mono)"
+                  >
+                    {item.count}
+                  </text>
+                </g>
+              </Link>
+            );
+          })}
+        </svg>
+      </div>
+
+      {/* Live readout bar for hovered / highlighted family canopy */}
+      {activeItem && (
+        <div className="px-4 sm:px-5 py-2.5 border-t border-white/10 bg-[#060b16] flex items-center justify-between gap-3 flex-wrap font-mono text-[11px]">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <span className="font-bold text-white">{activeItem.family.name}</span>
+            <span className="text-slate-400">·</span>
+            <span className="text-primary font-semibold tabular-nums">
+              {activeItem.count.toLocaleString()} models
+            </span>
+            <span className="text-slate-400">·</span>
+            <span className="text-slate-300 tabular-nums">{humanSize(activeItem.totalBytes)}</span>
+            <span className="text-slate-400">·</span>
+            <span className="text-emerald-300 tabular-nums">
+              {activeItem.seeders.toLocaleString()} seeders
+            </span>
+            <span className="hidden md:inline text-slate-500">
+              ({activeItem.baseCount} base · {activeItem.derivCount} deriv · {activeItem.quantCount} quant)
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="hidden lg:inline text-[10px] text-slate-500">
+              {t("browse.families.canopyHoverHint")}
+            </span>
+            <Link
+              to={`/families/${encodeURIComponent(activeItem.family.id)}`}
+              className="text-primary font-semibold hover:underline"
+            >
+              {t("browse.families.exploreFamily")}
+            </Link>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Miniature Pandora Night Canopy SVG rendered inside each FamilyCard.
+ * Replaces static text boxes with a living glowing canopy scaled to real counts.
+ */
+function FamilyCanopyMini({ item }: { item: FamilyTelemetry }) {
+  const seedHash = deterministicHash(item.family.id);
+  const totalRoles = Math.max(1, item.baseCount + item.derivCount + item.quantCount);
+  const baseShare = item.baseCount / totalRoles;
+  const derivShare = item.derivCount / totalRoles;
+  const seedGlow = Math.min(1, 0.35 + Math.log1p(item.seeders) / 6);
+  const dots = Math.min(14, Math.max(5, Math.round(5 + Math.log1p(item.count) * 1.4)));
+
+  return (
+    <svg viewBox="0 0 240 66" className="w-full h-[64px] block select-none" aria-hidden="true">
+      {/* Star specks */}
+      {[18, 48, 86, 152, 196, 224].map((sx, i) => (
+        <circle
+          key={i}
+          cx={sx}
+          cy={8 + ((seedHash >>> (i * 3)) % 14)}
+          r={0.85}
+          fill="#fef3c7"
+          opacity={0.35}
+        />
+      ))}
+
+      {/* Bioluminescent ground puddle */}
+      <ellipse cx="120" cy="57" rx="46" ry="5.5" fill="#4dd8ff" fillOpacity={0.14 * seedGlow} />
+      <ellipse cx="120" cy="57" rx="26" ry="3.2" fill="#39ff88" fillOpacity={0.2 * seedGlow} />
+
+      {/* Hanging Pandora tendrils */}
+      {[-34, -18, 18, 34].map((dx, i) => (
+        <line
+          key={i}
+          x1={120 + dx}
+          y1={32}
+          x2={120 + dx}
+          y2={45 + ((seedHash >>> (i * 4)) % 9)}
+          stroke={i % 2 === 0 ? "#4dd8ff" : "#e879f9"}
+          strokeWidth="0.9"
+          strokeOpacity={0.35 + seedGlow * 0.35}
+        />
+      ))}
+
+      {/* Trunk & boughs */}
+      <path
+        d="M120 57 V31 M120 40 L101 27 M120 40 L139 27"
+        stroke="#855b3c"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+        fill="none"
+      />
+
+      {/* Canopy foliage */}
+      <ellipse
+        cx="120"
+        cy="26"
+        rx="44"
+        ry="15"
+        fill="#0d3b2e"
+        fillOpacity="0.88"
+        stroke="#4dd8ff"
+        strokeWidth="0.9"
+        strokeOpacity="0.5"
+      />
+      <ellipse cx="120" cy="22" rx="31" ry="9.5" fill="#14533f" fillOpacity="0.72" />
+
+      {/* Role-colored glowing canopy blossoms */}
+      {Array.from({ length: dots }).map((_, i) => {
+        const bh = deterministicHash(`${item.family.id}-m-${i}`);
+        const angle = (i / dots) * Math.PI * 2 + ((bh % 50) / 80);
+        const rf = 0.25 + (((bh >>> 6) % 65) / 100);
+        const bx = 120 + Math.cos(angle) * 38 * rf;
+        const by = 25 + Math.sin(angle) * 12 * rf;
+        const frac = i / dots;
+        const fill =
+          frac < baseShare ? "#39ff88" : frac < baseShare + derivShare ? "#4dd8ff" : "#e879f9";
+        return <circle key={i} cx={bx} cy={by} r={1.85} fill={fill} opacity={0.9} />;
+      })}
+
+      {/* Left/right subtle live badges */}
+      <text x="8" y="59" fill="#94a3b8" fontSize="7.5" fontFamily="var(--font-mono)">
+        {item.family.schematic.root}
+      </text>
+      <text x="232" y="59" textAnchor="end" fill="#39ff88" fontSize="7.5" fontFamily="var(--font-mono)" fontWeight="600">
+        {item.seeders > 0 ? `${item.seeders}S` : item.family.schematic.leafTop}
+      </text>
+    </svg>
+  );
 }
 
 function LabMonogram({ id, accent }: { id: LabId; accent: AtlasAccent }) {

@@ -1597,6 +1597,46 @@ const FAMILY_SSR_META: Record<string, { name: string; badge: string; description
     badge: "SLM · 3.8B–14B",
     description: "High-capability small language models trained on curated synthetic data, ready for offline GGUF and vLLM inference.",
   },
+  muse: {
+    name: "Muse",
+    badge: "GLIMMER · 30B MOE",
+    description: "Muse Glimmer 1.5 open-weight MoE releases, abliterated fine-tunes, and GGUF/EXL3 community quants archived on NostrFace.",
+  },
+  nemotron: {
+    name: "Nemotron",
+    badge: "NVIDIA · HYBRID",
+    description: "NVIDIA Nemotron open-weight reasoning, Nano, Super, and speech diarization checkpoints verified with SHA-256.",
+  },
+  hunyuan: {
+    name: "Hunyuan",
+    badge: "VIDEO · 3D · MOE",
+    description: "Tencent HunyuanVideo, Hunyuan3D, and multimodal generative open weights mirrored over BitTorrent v1+v2.",
+  },
+  minimax: {
+    name: "MiniMax",
+    badge: "LIGHTNING ATTN",
+    description: "MiniMax hybrid-attention LLMs and H3 video generation weights indexed permanently on decentralized Nostr relays.",
+  },
+  kimi: {
+    name: "Kimi",
+    badge: "MOONSHOT · MOE",
+    description: "Moonshot AI Kimi K2, Kimi-Linear, and Kimi-Audio open weights with multi-token prediction and long-context reasoning.",
+  },
+  olmo: {
+    name: "OLMo",
+    badge: "ALLENAI · OPEN",
+    description: "AllenAI fully open OLMo 2/3 language models and Molmo multimodal checkpoints with transparent training recipes.",
+  },
+  "gpt-oss": {
+    name: "GPT-OSS",
+    badge: "MOE · 20B–120B",
+    description: "Open-weight 20B and 120B MoE reasoning models and community uncensored / GGUF builds seeded P2P.",
+  },
+  whisper: {
+    name: "Whisper",
+    badge: "SPEECH · ASR",
+    description: "Multilingual open-weight speech recognition models, Distil-Whisper, IPA variants, and GGML/ONNX edge builds.",
+  },
 };
 
 function buildSitemapXml(stats: RelayStats | null): string {

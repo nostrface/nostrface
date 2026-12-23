@@ -17,7 +17,15 @@ export type FamilyId =
   | "gemma"
   | "glm"
   | "flux"
-  | "phi";
+  | "phi"
+  | "muse"
+  | "nemotron"
+  | "hunyuan"
+  | "minimax"
+  | "kimi"
+  | "olmo"
+  | "gpt-oss"
+  | "whisper";
 
 export type AtlasAccent = "primary" | "info" | "warn";
 
@@ -160,6 +168,126 @@ export const MAJOR_FAMILIES: readonly FamilyDefinition[] = [
       leafBot: "GGUF",
     },
     forestQuery: "phi",
+  },
+  {
+    id: "muse",
+    name: "Muse",
+    archBadge: "GLIMMER · 30B MOE",
+    accent: "primary",
+    blurbKey: "browse.families.family.muse",
+    schematic: {
+      root: "MUSE-1.5",
+      midTop: "GLIMMER",
+      midBot: "ABLITERATED",
+      leafTop: "GGUF / EXL3",
+      leafBot: "Q4_K_M",
+    },
+    forestQuery: "muse",
+  },
+  {
+    id: "nemotron",
+    name: "Nemotron",
+    archBadge: "NVIDIA · HYBRID",
+    accent: "primary",
+    blurbKey: "browse.families.family.nemotron",
+    schematic: {
+      root: "NEMO-3",
+      midTop: "NANO-4B",
+      midBot: "SUPER-49B",
+      leafTop: "FP8 / BF16",
+      leafBot: "GGUF",
+    },
+    forestQuery: "nemotron",
+  },
+  {
+    id: "hunyuan",
+    name: "Hunyuan",
+    archBadge: "VIDEO · 3D · MOE",
+    accent: "info",
+    blurbKey: "browse.families.family.hunyuan",
+    schematic: {
+      root: "HY-VIDEO",
+      midTop: "I2V / FOLEY",
+      midBot: "3D-2.0",
+      leafTop: "BF16 / FP8",
+      leafBot: "GGUF",
+    },
+    forestQuery: "hunyuan",
+  },
+  {
+    id: "minimax",
+    name: "MiniMax",
+    archBadge: "LIGHTNING ATTN",
+    accent: "warn",
+    blurbKey: "browse.families.family.minimax",
+    schematic: {
+      root: "MM-H3",
+      midTop: "M1-REASON",
+      midBot: "TURBO-I2V",
+      leafTop: "FP8 / CMF",
+      leafBot: "GGUF",
+    },
+    forestQuery: "minimax",
+  },
+  {
+    id: "kimi",
+    name: "Kimi",
+    archBadge: "MOONSHOT · MOE",
+    accent: "info",
+    blurbKey: "browse.families.family.kimi",
+    schematic: {
+      root: "KIMI-K2",
+      midTop: "LINEAR-35B",
+      midBot: "AUDIO-7B",
+      leafTop: "FP8 / MTP",
+      leafBot: "GGUF",
+    },
+    forestQuery: "kimi",
+  },
+  {
+    id: "olmo",
+    name: "OLMo",
+    archBadge: "ALLENAI · OPEN",
+    accent: "primary",
+    blurbKey: "browse.families.family.olmo",
+    schematic: {
+      root: "OLMO-3",
+      midTop: "INSTRUCT",
+      midBot: "MOLMO-MM",
+      leafTop: "BF16 / Q4",
+      leafBot: "GGUF",
+    },
+    forestQuery: "olmo",
+  },
+  {
+    id: "gpt-oss",
+    name: "GPT-OSS",
+    archBadge: "MOE · 20B–120B",
+    accent: "warn",
+    blurbKey: "browse.families.family.gpt-oss",
+    schematic: {
+      root: "OSS-120B",
+      midTop: "OSS-20B",
+      midBot: "UNCENSORED",
+      leafTop: "MXFP4 / Q4",
+      leafBot: "GGUF",
+    },
+    forestQuery: "gpt-oss",
+  },
+  {
+    id: "whisper",
+    name: "Whisper",
+    archBadge: "SPEECH · ASR",
+    accent: "info",
+    blurbKey: "browse.families.family.whisper",
+    schematic: {
+      root: "LARGE-V3",
+      midTop: "TURBO",
+      midBot: "IPA / DISTIL",
+      leafTop: "CT2 / ONNX",
+      leafBot: "GGML",
+    },
+    forestQuery: "whisper",
   },
 ] as const;
 
@@ -326,6 +454,46 @@ const FAMILY_RULES: readonly { id: FamilyId; orgs: readonly string[]; re: RegExp
     orgs: [],
     re: /(?:^|[^a-z0-9])phi[-_.]?(?:[1-5](?:\.\d+)?|mini|medium|small|vision|reasoning|abacus)(?:$|[^a-z])/i,
   },
+  {
+    id: "muse",
+    orgs: [],
+    re: /(?:^|[^a-z0-9])(?:a?muse[-_.]?gl[iu]mmer)(?:[-_.]|$)/i,
+  },
+  {
+    id: "nemotron",
+    orgs: [],
+    re: /(?:^|[^a-z0-9])nemotron(?:[-_.]?\d|$|[^a-z])/i,
+  },
+  {
+    id: "hunyuan",
+    orgs: [],
+    re: /(?:^|[^a-z0-9])hunyuan(?:video|3d|image|dit|[-_.]|\d|$)/i,
+  },
+  {
+    id: "minimax",
+    orgs: ["minimaxai"],
+    re: /(?:^|[^a-z0-9])minimax(?:[-_.]|$)/i,
+  },
+  {
+    id: "kimi",
+    orgs: ["moonshotai"],
+    re: /(?:^|[^a-z0-9])kimi(?:[-_.]|$)/i,
+  },
+  {
+    id: "olmo",
+    orgs: [],
+    re: /(?:^|[^a-z0-9])(?:m?olmo(?:earth)?)(?:[-_.]?\d|$|[^a-z])/i,
+  },
+  {
+    id: "gpt-oss",
+    orgs: [],
+    re: /(?:^|[^a-z0-9])gpt[-_.]?oss(?:[-_.]|$)/i,
+  },
+  {
+    id: "whisper",
+    orgs: [],
+    re: /(?:^|[^a-z0-9])whisper(?:[-_.]|$)/i,
+  },
 ];
 
 function matchFamilyText(text: string, org: string): FamilyId | null {
@@ -370,6 +538,10 @@ export function classifyFamily(m: ParsedModelEvent): FamilyId | null {
 export interface TelemetryBreakdown {
   count: number;
   totalBytes: number;
+  seeders: number;
+  baseCount: number;
+  derivCount: number;
+  quantCount: number;
   seeded: number;
   partial: number;
   atRisk: number;
@@ -412,19 +584,46 @@ export interface AtlasSummary {
 interface BucketAcc {
   count: number;
   totalBytes: number;
+  seeders: number;
+  baseCount: number;
+  derivCount: number;
+  quantCount: number;
   seeded: number;
   partial: number;
   atRisk: number;
   unknown: number;
 }
 
+const QUANT_MODEL_RE = /(?:gguf|exl2|exl3|awq|gptq|mlx|imatrix|fp8|fp4|nvfp4|int4|int8|q[2-8]_[k01]|iq[1-4]_|bpw|\b[23468]bit\b)/i;
+const DERIV_MODEL_RE = /(?:instruct|chat|abliterated|uncensored|heretic|obliterat|merge|finetune|fine-tune|lora|dpo|sft|reason|think|coder|vision|distill)/i;
+
 function emptyAcc(): BucketAcc {
-  return { count: 0, totalBytes: 0, seeded: 0, partial: 0, atRisk: 0, unknown: 0 };
+  return {
+    count: 0,
+    totalBytes: 0,
+    seeders: 0,
+    baseCount: 0,
+    derivCount: 0,
+    quantCount: 0,
+    seeded: 0,
+    partial: 0,
+    atRisk: 0,
+    unknown: 0,
+  };
 }
 
 function addRowToAcc(acc: BucketAcc, r: AtlasRow): void {
   acc.count += 1;
   acc.totalBytes += Math.max(0, r.m.totalSize || 0);
+  acc.seeders += Math.max(0, r.health.seeders || 0);
+  const hay = `${r.m.modelId} ${r.m.title} ${r.m.quantization || ""} ${r.m.formats.join(" ")}`;
+  if (r.m.quantization || r.m.formats.includes("gguf") || QUANT_MODEL_RE.test(hay)) {
+    acc.quantCount += 1;
+  } else if (r.m.baseModel || DERIV_MODEL_RE.test(hay)) {
+    acc.derivCount += 1;
+  } else {
+    acc.baseCount += 1;
+  }
   const b = healthBucket(r.health);
   if (b === "immortal") acc.seeded += 1;
   else if (b === "vulnerable") acc.partial += 1;

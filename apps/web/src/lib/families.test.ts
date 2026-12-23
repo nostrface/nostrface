@@ -61,8 +61,17 @@ describe("families classifier", () => {
     expect(classifyFamily(makeModel({ modelId: "mistralai/Codestral-22B-v0.1" }))).toBe("mistral");
     expect(classifyFamily(makeModel({ modelId: "google/gemma-3-27b-it" }))).toBe("gemma");
     expect(classifyFamily(makeModel({ modelId: "THUDM/GLM-4-9B-Chat" }))).toBe("glm");
+    expect(classifyFamily(makeModel({ modelId: "zai-org/GLM-5.4" }))).toBe("glm");
     expect(classifyFamily(makeModel({ modelId: "black-forest-labs/FLUX.1-dev" }))).toBe("flux");
     expect(classifyFamily(makeModel({ modelId: "microsoft/phi-4" }))).toBe("phi");
+    expect(classifyFamily(makeModel({ modelId: "meta-models/Muse-Glimmer-1.5-30B" }))).toBe("muse");
+    expect(classifyFamily(makeModel({ modelId: "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16" }))).toBe("nemotron");
+    expect(classifyFamily(makeModel({ modelId: "tencent/HunyuanVideo-I2V" }))).toBe("hunyuan");
+    expect(classifyFamily(makeModel({ modelId: "MiniMaxAI/MiniMax-M1-80k" }))).toBe("minimax");
+    expect(classifyFamily(makeModel({ modelId: "moonshotai/Kimi-Audio-7B" }))).toBe("kimi");
+    expect(classifyFamily(makeModel({ modelId: "allenai/Olmo-3-1125-32B" }))).toBe("olmo");
+    expect(classifyFamily(makeModel({ modelId: "HauhauCS/GPT-OSS-20B-Uncensored" }))).toBe("gpt-oss");
+    expect(classifyFamily(makeModel({ modelId: "neurlang/ipa-whisper-medium" }))).toBe("whisper");
   });
 
   it("falls back to NIP-35 baseModel when modelId is an opaque merge name", () => {

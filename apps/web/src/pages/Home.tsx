@@ -546,7 +546,7 @@ export default function Home() {
             </Link>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
-            {MAJOR_FAMILIES.map((f) => (
+            {MAJOR_FAMILIES.slice(0, 10).map((f) => (
               <Link
                 key={f.id}
                 to={`/families/${f.id}`}
