@@ -2457,6 +2457,10 @@ export default {
       "model",
       "p",
       "discover",
+      "trending",
+      "spaces",
+      "explorer",
+      "patches",
       "families",
       "search",
       "swarm",
@@ -2551,6 +2555,8 @@ export default {
       "/models",
       "/datasets",
       "/trending",
+      "/spaces",
+      "/explorer/spaces",
       "/patches",
       "/families",
       "/discover",
@@ -2647,6 +2653,13 @@ export default {
         : "Trending open-weight AI models, most-liked archives, and hottest P2P BitTorrent swarms on NostrFace.";
       pageOgImage = "https://nostrface.co/og/page/models.png";
       pageOgAlt = "Trending Open-Weight AI Models & Datasets on NostrFace";
+      fallbackHtml = renderDiscoverSsr(stats, ssrOpts, query);
+    } else if (cleanPath === "/spaces" || cleanPath === "/explorer/spaces") {
+      pageTitle = "Decentralized Static Spaces (NIP-5A kind:35128) — NostrFace";
+      pageDesc =
+        "Curated static AI leaderboards, eval viewers, and pure-JS tools mirrored onto Blossom + isolated NIP-5A subdomains with zero-wallet lab claim handoff.";
+      pageOgImage = "https://nostrface.co/og/page/discover.png";
+      pageOgAlt = "Decentralized Static Spaces (NIP-5A kind:35128) on NostrFace";
       fallbackHtml = renderDiscoverSsr(stats, ssrOpts, query);
     } else if (cleanPath === "/patches") {
       pageTitle = "Weight Patches & QR Micro-Adapters (kind:2006) — NostrFace";
