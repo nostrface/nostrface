@@ -26,9 +26,10 @@ JS
     ;;
   archiver)
     live=/home/nostrface/.local/share/nostrface
-    files=(scripts/hf-archiver.mjs)
+    files=(scripts/hf-archiver.mjs scripts/sync-hf-spaces.mjs)
     state=/var/lib/nostrface/archiver-queue.json
     node --check scripts/hf-hash-worker.mjs
+    node --check scripts/sync-hf-spaces.mjs
     node scripts/hf-archiver.mjs --self-test >/dev/null
     ;;
   *) exit 2 ;;

@@ -6,7 +6,19 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowRight, Check, Clock, Copy, Flame, Layers, Search as SearchIcon, ShieldCheck } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  Clock,
+  Copy,
+  Flame,
+  HeartHandshake,
+  Layers,
+  QrCode,
+  Search as SearchIcon,
+  ShieldCheck,
+  Sparkles,
+} from "lucide-react";
 import type { ParsedModelEvent } from "@nostrface/core";
 import { archiveFileCount, useModelFeed, useSwarmHealth } from "../lib/feed";
 import { resolveHealth } from "../lib/health";
@@ -446,7 +458,10 @@ export default function Home() {
                       >
                         {copiedId === "docker-seed" ? t("home.hero.copiedDocker") : t("home.hero.copyDocker")}
                       </button>
-                      <Link to="/cli" className="text-primary hover:underline">
+                      <Link to="/seed" className="text-primary font-semibold hover:underline">
+                        {t("home.hero.seedConsole")}
+                      </Link>
+                      <Link to="/cli" className="text-ink-dim hover:text-primary hover:underline">
                         {t("home.hero.dockerDocs")}
                       </Link>
                     </div>
@@ -549,6 +564,85 @@ export default function Home() {
             </Link>
           </div>
         </div>
+
+        {/* Compact 3-Card Protocol Doors: /seed, /spaces, /patches */}
+        <section aria-label={t("home.doors.aria")} className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <Link
+            to="/seed"
+            className="group rounded-lg border border-edge bg-panel/90 p-4 flex flex-col justify-between gap-3 hover:border-primary/70 hover:bg-panel transition-colors"
+          >
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                <span className="inline-flex items-center gap-1.5 rounded border border-primary/40 bg-primary-tint px-1.5 py-0.5 font-semibold uppercase tracking-wider text-primary">
+                  <HeartHandshake className="w-3 h-3" aria-hidden="true" />
+                  {t("home.doors.seed.badge")}
+                </span>
+                {kpi.endangeredP2p > 0 && (
+                  <span className="text-warn font-semibold tabular-nums">
+                    {kpi.endangeredP2p.toLocaleString()} endangered
+                  </span>
+                )}
+              </div>
+              <div className="font-display text-base font-bold text-ink group-hover:text-primary transition-colors">
+                {t("home.doors.seed.title")}
+              </div>
+              <p className="font-mono text-xs text-ink-dim leading-relaxed">
+                {t("home.doors.seed.body")}
+              </p>
+            </div>
+            <div className="font-mono text-xs font-semibold text-primary group-hover:underline">
+              {t("home.doors.seed.cta")}
+            </div>
+          </Link>
+
+          <Link
+            to="/spaces"
+            className="group rounded-lg border border-edge bg-panel/90 p-4 flex flex-col justify-between gap-3 hover:border-info/70 hover:bg-panel transition-colors"
+          >
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                <span className="inline-flex items-center gap-1.5 rounded border border-info/40 bg-info-tint px-1.5 py-0.5 font-semibold uppercase tracking-wider text-info">
+                  <Sparkles className="w-3 h-3" aria-hidden="true" />
+                  {t("home.doors.spaces.badge")}
+                </span>
+                <span className="text-ink-faint">*.nsite.lol</span>
+              </div>
+              <div className="font-display text-base font-bold text-ink group-hover:text-info transition-colors">
+                {t("home.doors.spaces.title")}
+              </div>
+              <p className="font-mono text-xs text-ink-dim leading-relaxed">
+                {t("home.doors.spaces.body")}
+              </p>
+            </div>
+            <div className="font-mono text-xs font-semibold text-info group-hover:underline">
+              {t("home.doors.spaces.cta")}
+            </div>
+          </Link>
+
+          <Link
+            to="/patches"
+            className="group rounded-lg border border-edge bg-panel/90 p-4 flex flex-col justify-between gap-3 hover:border-ok/70 hover:bg-panel transition-colors"
+          >
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                <span className="inline-flex items-center gap-1.5 rounded border border-ok/40 bg-ok-tint px-1.5 py-0.5 font-semibold uppercase tracking-wider text-ok">
+                  <QrCode className="w-3 h-3" aria-hidden="true" />
+                  {t("home.doors.patches.badge")}
+                </span>
+                <span className="text-ink-faint">QR · Nostr</span>
+              </div>
+              <div className="font-display text-base font-bold text-ink group-hover:text-ok transition-colors">
+                {t("home.doors.patches.title")}
+              </div>
+              <p className="font-mono text-xs text-ink-dim leading-relaxed">
+                {t("home.doors.patches.body")}
+              </p>
+            </div>
+            <div className="font-mono text-xs font-semibold text-ok group-hover:underline">
+              {t("home.doors.patches.cta")}
+            </div>
+          </Link>
+        </section>
       </div>
 
       {/* Section 2 — Flagship Drop + Featured Models */}
@@ -1015,14 +1109,14 @@ export default function Home() {
           </Link>
           {kpi.endangeredP2p > 0 ? (
             <Link
-              to="/swarm"
+              to="/seed"
               className="inline-flex items-center gap-1.5 text-danger hover:underline"
             >
               {tCount("home.swarm.endangered", kpi.endangeredP2p)}
             </Link>
           ) : kpi.webseedReady > 0 ? (
             <Link
-              to="/swarm"
+              to="/seed"
               className="inline-flex items-center gap-1.5 text-info hover:underline"
             >
               {tCount("home.swarm.webseed", kpi.webseedReady)}

@@ -69,7 +69,9 @@ const {
 const {
   PUBLIC_SPACE_MAX_BYTES,
   PUBLIC_SPACE_MAX_FILES,
+  fetchHfSpaceMeta,
   findSpaceRecipe,
+  isValidNsiteDTag,
   suggestSpaceDTag,
   syncOneSpace,
 } = await import(pathToFileURL(path.join(__dirname, "sync-hf-spaces.mjs")).href);
@@ -1849,6 +1851,14 @@ async function enqueueMagnet({ magnetUri, type = "model", source = "user" }) {
 async function enqueueSpace({ spaceId, dTag = "", revision = "main", source = "user" }) {
   const recipe = findSpaceRecipe(spaceId);
   const resolvedDTag = String(dTag || "").trim().toLowerCase() || recipe?.dTag || suggestSpaceDTag(spaceId);
+  if (!isValidNsiteDTag(resolvedDTag)) {
+    throw new Error(
+      `Invalid NIP-5A d-tag "${resolvedDTag}" (must be 1–13 lowercase alphanumeric/hyphen chars, no trailing hyphen)`,
+    );
+  }
+  const mode = recipe?.mode === "docker-snapshot" ? "docker-snapshot" : "static";
+  // Pre-validate public visibility & SDK (rejects private, 404, or unsupported Gradio/Docker Spaces upfront)
+  const meta = await fetchHfSpaceMeta(spaceId, fetch, undefined, mode);
 
   const dup = state.jobs.find(
     (j) =>
@@ -1874,7 +1884,7 @@ async function enqueueSpace({ spaceId, dTag = "", revision = "main", source = "u
     type: "space",
     dTag: resolvedDTag,
     revision: revision || "main",
-    commitSha: (revision || "main").slice(0, 12),
+    commitSha: (meta.sha || revision || "main").slice(0, 12),
     source,
     priority: 10,
     status: "queued",
