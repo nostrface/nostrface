@@ -82,15 +82,33 @@ export interface ResolvedSpace {
   servers: string[];
 }
 
+export interface LocalEvalVariant {
+  modelId: string;
+  quant: string | null;
+  localIndex: number;
+  deepSwe?: number;
+  terminalBench?: number;
+  fileGb?: number;
+  vramGb?: number;
+  unifiedGb?: number;
+}
+
 export interface LocalIndexEntry {
   modelId: string;
   displayName: string;
   localIndex: number;
   deepSwe?: number;
   terminalBench?: number;
+  fileGb?: number;
   vramGb?: number;
+  unifiedGb?: number;
+  /** Lowest measured memory (min of VRAM/Unified GB) across evaluated local quants for this model */
+  minMemoryGb?: number;
+  /** Quantization tag corresponding to minMemoryGb (e.g. "UD-IQ1_S", "UD-Q4_K_XL") */
+  minQuant?: string;
   quant?: string;
   exactQuant?: boolean;
+  variants?: LocalEvalVariant[];
   source: "nsite_blossom" | "hf_fallback";
 }
 
@@ -377,7 +395,64 @@ const EXPLICIT_QUANT_TOKEN_RE =
 const MODEL_LOOKUP_ALIASES: Record<string, string[]> = {
   qwen4: ["qwen435ba3b"],
   qwen435ba3b: ["qwen4"],
+  museglimmer15: ["museglimmer1530b"],
+  museglimmer1530b: ["museglimmer15"],
 };
+
+interface ResultsMemInfo {
+  fileGb?: number;
+  vramGb?: number;
+  unifiedGb?: number;
+  quant?: string;
+}
+
+function parseResultsMemoryMap(rawResults: unknown): {
+  byModel: Map<string, ResultsMemInfo>;
+  byBaseQuant: Map<string, ResultsMemInfo>;
+} {
+  const byModel = new Map<string, ResultsMemInfo>();
+  const byBaseQuant = new Map<string, ResultsMemInfo>();
+  const root = rawResults && typeof rawResults === "object" ? (rawResults as Record<string, unknown>) : null;
+  const rows: unknown[] = Array.isArray(rawResults)
+    ? rawResults
+    : Array.isArray(root?.rows)
+      ? (root.rows as unknown[])
+      : [];
+
+  for (const item of rows) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const fileGb = Number(obj.file_gb);
+    const vramGb = Number(obj.min_vram_gb ?? obj.vram_gb);
+    const unifiedGb = Number(obj.min_unified_gb ?? obj.unified_gb);
+    const hasMem =
+      (Number.isFinite(vramGb) && vramGb > 0) ||
+      (Number.isFinite(unifiedGb) && unifiedGb > 0) ||
+      (Number.isFinite(fileGb) && fileGb > 0);
+    if (!hasMem) continue;
+
+    const quantStr = typeof obj.quant === "string" && obj.quant.trim() ? obj.quant.trim() : undefined;
+    const info: ResultsMemInfo = {
+      ...(Number.isFinite(fileGb) && fileGb > 0 ? { fileGb: Math.round(fileGb * 10) / 10 } : {}),
+      ...(Number.isFinite(vramGb) && vramGb > 0 ? { vramGb: Math.round(vramGb * 10) / 10 } : {}),
+      ...(Number.isFinite(unifiedGb) && unifiedGb > 0 ? { unifiedGb: Math.round(unifiedGb * 10) / 10 } : {}),
+      ...(quantStr ? { quant: quantStr } : {}),
+    };
+
+    const modelStr = String(obj.model ?? "").trim().toLowerCase();
+    if (modelStr && !byModel.has(modelStr)) byModel.set(modelStr, info);
+
+    const baseKey = normalizeModelLookupKey(String(obj.base_model ?? obj.model ?? ""));
+    const qKey = extractQuantKey(quantStr ?? String(obj.model ?? ""));
+    if (baseKey && qKey) {
+      for (const k of [baseKey, ...(MODEL_LOOKUP_ALIASES[baseKey] ?? [])]) {
+        const bq = `${k}::${qKey}`;
+        if (!byBaseQuant.has(bq)) byBaseQuant.set(bq, info);
+      }
+    }
+  }
+  return { byModel, byBaseQuant };
+}
 
 export function extractQuantKey(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -405,8 +480,10 @@ export function normalizeModelLookupKey(raw: string): string {
 export function parseLocalLeaderboardIndex(
   raw: unknown,
   source: "nsite_blossom" | "hf_fallback" = "nsite_blossom",
+  rawResults?: unknown,
 ): Map<string, LocalIndexEntry> {
   const out = new Map<string, LocalIndexEntry>();
+  const memLookup = rawResults ? parseResultsMemoryMap(rawResults) : null;
   const objRoot = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
   const rows: unknown[] = Array.isArray(raw)
     ? raw
@@ -419,6 +496,8 @@ export function parseLocalLeaderboardIndex(
           : Array.isArray(objRoot?.data)
             ? (objRoot.data as unknown[])
             : [];
+
+  const variantsByKey = new Map<string, LocalEvalVariant[]>();
 
   const upsert = (key: string, entry: LocalIndexEntry) => {
     if (!key) return;
@@ -449,8 +528,27 @@ export function parseLocalLeaderboardIndex(
 
     const deepSwe = Number(obj.deepswe ?? obj.deep_swe ?? obj.deepSwe);
     const terminalBench = Number(obj.tb21 ?? obj.terminal_bench ?? obj.terminalBench);
-    const vramGb = Number(obj.vram_gb ?? obj.vram ?? obj.memory_gb ?? obj.fits_gb);
     const quant = extractQuantKey(rawId);
+
+    const fullKey = normalizeModelLookupKey(rawId);
+    const shortName = rawId.includes("/") ? rawId.split("/").slice(1).join("/") : rawId;
+    const shortKey = normalizeModelLookupKey(shortName);
+
+    // Join measured VRAM / Unified Memory from OpenEvals results.json when available
+    const deepsweModelKey = String(obj.deepswe_model ?? "").trim().toLowerCase();
+    const mem =
+      (deepsweModelKey ? memLookup?.byModel.get(deepsweModelKey) : undefined) ??
+      memLookup?.byModel.get(rawId.toLowerCase()) ??
+      (quant ? memLookup?.byBaseQuant.get(`${shortKey}::${quant}`) : undefined);
+
+    const directVram = Number(obj.min_vram_gb ?? obj.vram_gb ?? obj.vram ?? obj.memory_gb ?? obj.fits_gb);
+    const directUnified = Number(obj.min_unified_gb ?? obj.unified_gb);
+    const vramGb = mem?.vramGb ?? (Number.isFinite(directVram) && directVram > 0 ? Math.round(directVram * 10) / 10 : undefined);
+    const unifiedGb =
+      mem?.unifiedGb ?? (Number.isFinite(directUnified) && directUnified > 0 ? Math.round(directUnified * 10) / 10 : undefined);
+    const fileGb = mem?.fileGb;
+    const minMemVals = [vramGb, unifiedGb].filter((v): v is number => typeof v === "number" && v > 0);
+    const rowMinMemGb = minMemVals.length > 0 ? Math.min(...minMemVals) : undefined;
 
     const entry: LocalIndexEntry = {
       modelId: rawId,
@@ -458,23 +556,80 @@ export function parseLocalLeaderboardIndex(
       localIndex: Math.round(localIndex * 10) / 10,
       ...(Number.isFinite(deepSwe) ? { deepSwe: Math.round(deepSwe * 10) / 10 } : {}),
       ...(Number.isFinite(terminalBench) ? { terminalBench: Math.round(terminalBench * 10) / 10 } : {}),
-      ...(Number.isFinite(vramGb) && vramGb > 0 ? { vramGb } : {}),
+      ...(fileGb !== undefined ? { fileGb } : {}),
+      ...(vramGb !== undefined ? { vramGb } : {}),
+      ...(unifiedGb !== undefined ? { unifiedGb } : {}),
+      ...(rowMinMemGb !== undefined ? { minMemoryGb: rowMinMemGb } : {}),
+      ...(mem?.quant ? { minQuant: mem.quant } : {}),
       ...(quant ? { quant } : {}),
       source,
     };
 
-    const fullKey = normalizeModelLookupKey(rawId);
-    const shortName = rawId.includes("/") ? rawId.split("/").slice(1).join("/") : rawId;
-    const shortKey = normalizeModelLookupKey(shortName);
-    const keys = [fullKey, shortKey, ...(MODEL_LOOKUP_ALIASES[shortKey] ?? [])].filter(Boolean);
+    const variant: LocalEvalVariant = {
+      modelId: rawId,
+      quant: mem?.quant ?? quant,
+      localIndex: entry.localIndex,
+      ...(entry.deepSwe !== undefined ? { deepSwe: entry.deepSwe } : {}),
+      ...(entry.terminalBench !== undefined ? { terminalBench: entry.terminalBench } : {}),
+      ...(fileGb !== undefined ? { fileGb } : {}),
+      ...(vramGb !== undefined ? { vramGb } : {}),
+      ...(unifiedGb !== undefined ? { unifiedGb } : {}),
+    };
+
+    const keys = [...new Set([fullKey, shortKey, ...(MODEL_LOOKUP_ALIASES[shortKey] ?? [])].filter(Boolean))];
     for (const k of keys) {
       upsert(k, entry);
+      const list = variantsByKey.get(k) ?? [];
+      list.push(variant);
+      variantsByKey.set(k, list);
       if (quant) {
         upsert(`${k}::${quant}`, { ...entry, exactQuant: true });
       }
     }
   }
+
+  // Attach full sorted variant list and lowest measured memory across quants to each base-model entry
+  for (const [k, list] of variantsByKey.entries()) {
+    const base = out.get(k);
+    if (!base) continue;
+    list.sort((a, b) => b.localIndex - a.localIndex);
+    let bestMinGb = base.minMemoryGb;
+    let bestMinQuant = base.minQuant;
+    for (const v of list) {
+      const mVals = [v.vramGb, v.unifiedGb].filter((n): n is number => typeof n === "number" && n > 0);
+      if (mVals.length === 0) continue;
+      const m = Math.min(...mVals);
+      if (bestMinGb === undefined || m < bestMinGb) {
+        bestMinGb = m;
+        bestMinQuant = v.quant ?? bestMinQuant;
+      }
+    }
+    out.set(k, {
+      ...base,
+      ...(bestMinGb !== undefined ? { minMemoryGb: bestMinGb } : {}),
+      ...(bestMinQuant ? { minQuant: bestMinQuant } : {}),
+      variants: list,
+    });
+  }
+
   return out;
+}
+
+/** Pick the highest-scoring evaluated quant variant that fits within `maxRamGb` (or top variant when null). */
+export function bestEvalVariantForBudget(
+  entry: LocalIndexEntry,
+  maxRamGb: number | null,
+): LocalEvalVariant | null {
+  const variants = entry.variants;
+  if (!variants || variants.length === 0) return null;
+  if (maxRamGb === null) return variants[0];
+  for (const v of variants) {
+    const vals = [v.vramGb, v.unifiedGb].filter((n): n is number => typeof n === "number" && n > 0);
+    if (vals.length > 0 && Math.min(...vals) <= maxRamGb) {
+      return v;
+    }
+  }
+  return null;
 }
 
 export function matchLocalIndexScore(
@@ -501,7 +656,7 @@ export function matchLocalIndexScore(
     }
   }
 
-  // 2. Fallback to base-model best score
+  // 2. Fallback to base-model best score (with all quant variants + minMemoryGb attached)
   for (const k of candidateKeys) {
     const base = indexMap.get(k);
     if (base) return base;
@@ -514,12 +669,27 @@ export function formatLocalIndexTooltip(entry: LocalIndexEntry): string {
   const sub: string[] = [];
   if (entry.deepSwe !== undefined) sub.push(`DeepSWE ${entry.deepSwe}`);
   if (entry.terminalBench !== undefined) sub.push(`TB 2.1 ${entry.terminalBench}`);
+  if (entry.vramGb !== undefined) sub.push(`${entry.vramGb} GB VRAM`);
+  else if (entry.minMemoryGb !== undefined) {
+    sub.push(`from ${entry.minMemoryGb} GB${entry.minQuant ? ` (${entry.minQuant})` : ""}`);
+  }
+  if (entry.unifiedGb !== undefined) sub.push(`${entry.unifiedGb} GB Unified`);
   if (sub.length > 0) parts.push(`(${sub.join(" · ")})`);
   if (entry.displayName) parts.push(`— ${entry.displayName}`);
   return parts.join(" ");
 }
 
 let cachedIndexPromise: Promise<Map<string, LocalIndexEntry>> | null = null;
+
+async function fetchJsonSafe(url: string, timeoutMs = 6000): Promise<unknown | null> {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
 
 export function loadLocalLeaderboardIndex(
   liveSpace?: ResolvedSpace | null,
@@ -528,19 +698,17 @@ export function loadLocalLeaderboardIndex(
 
   const task = (async (): Promise<Map<string, LocalIndexEntry>> => {
     const idxFile = liveSpace?.files.find((f) => f.path === "/index.json" || f.path === "index.json");
+    const resFile = liveSpace?.files.find((f) => f.path === "/results.json" || f.path === "results.json");
     if (idxFile && liveSpace?.servers?.length) {
       for (const srv of liveSpace.servers) {
-        try {
-          const res = await fetch(`${srv.replace(/\/+$/, "")}/${idxFile.sha256}`, {
-            signal: AbortSignal.timeout(6000),
-          });
-          if (res.ok) {
-            const json = await res.json();
-            const parsed = parseLocalLeaderboardIndex(json, "nsite_blossom");
-            if (parsed.size > 0) return parsed;
-          }
-        } catch {
-          // try next server
+        const base = srv.replace(/\/+$/, "");
+        const [idxJson, resJson] = await Promise.all([
+          fetchJsonSafe(`${base}/${idxFile.sha256}`),
+          resFile ? fetchJsonSafe(`${base}/${resFile.sha256}`) : Promise.resolve(null),
+        ]);
+        if (idxJson) {
+          const parsed = parseLocalLeaderboardIndex(idxJson, "nsite_blossom", resJson);
+          if (parsed.size > 0) return parsed;
         }
       }
     }
@@ -548,18 +716,16 @@ export function loadLocalLeaderboardIndex(
     if (typeof window !== "undefined" && window.location.hostname.toLowerCase().endsWith(".onion")) {
       return new Map();
     }
-    try {
-      const hfUrl = `${HF_ORIGIN}/spaces/OpenEvals/local-llm-leaderboard/resolve/main/index.json`;
-      const endpoint = import.meta.env.DEV
-        ? hfUrl
-        : `/api/file-preview?url=${encodeURIComponent(hfUrl)}`;
-      const res = await fetch(endpoint, { signal: AbortSignal.timeout(6000) });
-      if (res.ok) {
-        const json = await res.json();
-        return parseLocalLeaderboardIndex(json, "hf_fallback");
-      }
-    } catch {
-      /* offline or CORS blocked */
+    const hfUrl = (file: string) => {
+      const raw = `${HF_ORIGIN}/spaces/OpenEvals/local-llm-leaderboard/resolve/main/${file}`;
+      return import.meta.env.DEV ? raw : `/api/file-preview?url=${encodeURIComponent(raw)}`;
+    };
+    const [idxJson, resJson] = await Promise.all([
+      fetchJsonSafe(hfUrl("index.json")),
+      fetchJsonSafe(hfUrl("results.json")),
+    ]);
+    if (idxJson) {
+      return parseLocalLeaderboardIndex(idxJson, "hf_fallback", resJson);
     }
     return new Map();
   })();

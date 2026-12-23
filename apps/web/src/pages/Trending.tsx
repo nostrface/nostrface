@@ -26,6 +26,7 @@ import { shouldHideAuthor, useSocialGraph } from "../lib/socialGraph";
 import { paginate, type FacetType, type Row } from "../lib/facets";
 import {
   HARDWARE_TIERS,
+  HARDWARE_TIER_BY_ID,
   fitsHardwareTier,
   isHardwareTierId,
   minHardwareTierFor,
@@ -39,13 +40,14 @@ import Pager from "../components/Pager";
 import { AsciiHealthBar, Chip, CopyCommand, LoadingLine, Panel, Segmented } from "../components/ui";
 import { usePageTitle, useT } from "../lib/i18n";
 import {
+  bestEvalVariantForBudget,
   formatLocalIndexTooltip,
   loadLocalLeaderboardIndex,
   matchLocalIndexScore,
   type LocalIndexEntry,
 } from "../lib/spaces";
 
-type TrendingMode = "now" | "liked" | "swarms";
+type TrendingMode = "now" | "evals" | "liked" | "swarms";
 const PER_PAGE = 30;
 
 export default function Trending() {
@@ -55,7 +57,7 @@ export default function Trending() {
 
   const modeRaw = params.get("mode");
   const mode: TrendingMode =
-    modeRaw === "liked" || modeRaw === "swarms" ? modeRaw : "now";
+    modeRaw === "evals" || modeRaw === "liked" || modeRaw === "swarms" ? modeRaw : "now";
   const typeRaw = params.get("type");
   const type: FacetType =
     typeRaw === "model" || typeRaw === "dataset" ? typeRaw : "all";
@@ -135,6 +137,17 @@ export default function Trending() {
     return { all, model, dataset };
   }, [dedupedRows]);
 
+  const evalByHash = useMemo(() => {
+    const map = new Map<string, LocalIndexEntry>();
+    if (localIndexMap.size === 0) return map;
+    for (const r of dedupedRows) {
+      if (r.m.type !== "model") continue;
+      const hit = matchLocalIndexScore(r.m.modelId, localIndexMap, r.m.quantization);
+      if (hit) map.set(r.m.infoHashHex.toLowerCase(), hit);
+    }
+    return map;
+  }, [dedupedRows, localIndexMap]);
+
   const hwCounts = useMemo(() => {
     const counts: Record<HardwareTierId, number> = {
       "16g": 0,
@@ -146,22 +159,44 @@ export default function Trending() {
     };
     for (const r of dedupedRows) {
       if (r.m.type !== "model") continue;
+      const evalEntry = evalByHash.get(r.m.infoHashHex.toLowerCase()) ?? null;
+      if (mode === "evals" && !evalEntry) continue;
       for (const tier of HARDWARE_TIERS) {
-        if (fitsHardwareTier(r.m, tier.id)) counts[tier.id] += 1;
+        if (fitsHardwareTier(r.m, tier.id, evalEntry)) counts[tier.id] += 1;
       }
     }
     return counts;
-  }, [dedupedRows]);
+  }, [dedupedRows, evalByHash, mode]);
 
   const ranked = useMemo(() => {
     const nowSec = Math.floor(Date.now() / 1000);
+    const maxRamGb = hw ? HARDWARE_TIER_BY_ID[hw].ramGb : null;
     const filtered = dedupedRows.filter((r) => {
+      if (mode === "evals" && r.m.type !== "model") return false;
       if (type !== "all" && r.m.type !== type) return false;
-      if (hw && !fitsHardwareTier(r.m, hw)) return false;
+      const evalEntry = evalByHash.get(r.m.infoHashHex.toLowerCase()) ?? null;
+      if (mode === "evals" && !evalEntry) return false;
+      if (hw && !fitsHardwareTier(r.m, hw, evalEntry)) return false;
       return true;
     });
     const out = [...filtered];
-    if (mode === "liked") {
+    if (mode === "evals") {
+      const scoreOf = (r: Row): number => {
+        const ev = evalByHash.get(r.m.infoHashHex.toLowerCase());
+        if (!ev) return -1;
+        if (maxRamGb !== null && !ev.exactQuant) {
+          const fitVar = bestEvalVariantForBudget(ev, maxRamGb);
+          if (fitVar) return fitVar.localIndex;
+        }
+        return ev.localIndex;
+      };
+      out.sort(
+        (a, b) =>
+          scoreOf(b) - scoreOf(a) ||
+          b.health.seeders - a.health.seeders ||
+          archiveTotalLikes(b.m) - archiveTotalLikes(a.m),
+      );
+    } else if (mode === "liked") {
       out.sort(
         (a, b) =>
           archiveTotalLikes(b.m) - archiveTotalLikes(a.m) ||
@@ -184,7 +219,7 @@ export default function Trending() {
       );
     }
     return out;
-  }, [dedupedRows, type, hw, mode]);
+  }, [dedupedRows, evalByHash, type, hw, mode]);
 
   const paged = paginate(ranked, PER_PAGE, pageParam);
   const rankOffset = (paged.page - 1) * PER_PAGE;
@@ -242,6 +277,7 @@ export default function Trending() {
             onChange={(v) => update({ mode: v })}
             options={[
               { value: "now", label: t("browse.trending.mode.now") },
+              { value: "evals", label: t("browse.trending.mode.evals") },
               { value: "liked", label: t("browse.trending.mode.liked") },
               { value: "swarms", label: t("browse.trending.mode.swarms") },
             ]}
@@ -292,9 +328,24 @@ export default function Trending() {
               const nfLikes = archiveLikes(m);
               const hfLikes = archiveHfLikes(m);
               const hfTrend = archiveTrendingScore(m);
-              const minRig = minHardwareTierFor(m);
-              const localEval =
-                m.type === "model" ? matchLocalIndexScore(m.modelId, localIndexMap, m.quantization) : null;
+              const localEval = evalByHash.get(m.infoHashHex.toLowerCase()) ?? null;
+              const minRig = minHardwareTierFor(m, localEval);
+              const activeRamGb = hw ? HARDWARE_TIER_BY_ID[hw].ramGb : null;
+              const fittedVar =
+                localEval && activeRamGb !== null && !localEval.exactQuant
+                  ? bestEvalVariantForBudget(localEval, activeRamGb)
+                  : null;
+              const displayEval: LocalIndexEntry | null = fittedVar && localEval
+                ? {
+                    ...localEval,
+                    localIndex: fittedVar.localIndex,
+                    deepSwe: fittedVar.deepSwe ?? localEval.deepSwe,
+                    terminalBench: fittedVar.terminalBench ?? localEval.terminalBench,
+                    vramGb: fittedVar.vramGb,
+                    unifiedGb: fittedVar.unifiedGb,
+                    displayName: fittedVar.modelId,
+                  }
+                : localEval;
               const magnet = magnetFor(m);
               const cmd = downloadCommandFor(m, true);
 
@@ -376,9 +427,12 @@ export default function Trending() {
                         {minRig.ramLabel}
                       </Chip>
                     )}
-                    {localEval && (
-                      <Link to="/spaces" title={formatLocalIndexTooltip(localEval)}>
-                        <Chip tone="primary">Local Index {localEval.localIndex}</Chip>
+                    {displayEval && (
+                      <Link to="/spaces" title={formatLocalIndexTooltip(displayEval)}>
+                        <Chip tone="primary">
+                          Local Index {displayEval.localIndex}
+                          {fittedVar?.quant ? ` · ${fittedVar.quant}` : ""}
+                        </Chip>
                       </Link>
                     )}
                     {m.quantization && <Chip tone="primary">{m.quantization}</Chip>}

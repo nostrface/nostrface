@@ -770,8 +770,8 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   const isMagnetArchive = m.modelId.toLowerCase().startsWith("magnet/");
   const hasUpstreamUrl = Boolean(m.upstream && /^https?:\/\//.test(m.upstream));
   const isBitTorrentNative = isMagnetArchive || !hasUpstreamUrl;
-  const minRig = minHardwareTierFor(m);
   const localEval = m.type === "model" ? matchLocalIndexScore(m.modelId, localIndexMap, m.quantization) : null;
+  const minRig = minHardwareTierFor(m, localEval);
   const hasCanonicalSlug = Boolean(orgPart && namePart && !orgPart.includes(" ") && !namePart.includes(" "));
   const hasHfRepoId = Boolean(
     !isBitTorrentNative &&

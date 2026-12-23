@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Event as NostrEvent } from "nostr-tools";
 import {
   NAMED_NSITE_KIND,
+  bestEvalVariantForBudget,
   isValidNsiteDTag,
   matchLocalIndexScore,
   namedNsiteUrl,
@@ -177,6 +178,54 @@ describe("NIP-5A Static Spaces", () => {
     // Qwen4 alias matches Qwen4-35B-A3B variants accurately
     expect(matchLocalIndexScore("RadixArk/Qwen4-35B-A3B-NVFP4", realMap)?.localIndex).toBe(62.5);
     expect(matchLocalIndexScore("unsloth/Qwen4-35B-A3B-GGUF", realMap, "Q8_0")?.localIndex).toBe(60.9);
+
+    // Joining OpenEvals results.json populates measured VRAM/Unified memory & per-rig variant selection
+    const joined = parseLocalLeaderboardIndex(
+      {
+        rows: [
+          {
+            model: "Qwen4 Q8_0 (llama.cpp, default)",
+            deepswe_model: "Qwen4 Q8_0 (llama.cpp, default)",
+            index: 60.9,
+            deepswe: 59.3,
+            tb21: 62.5,
+          },
+          {
+            model: "Qwen4 UD-Q2_K_XL (llama.cpp, default)",
+            deepswe_model: "Qwen4 UD-Q2_K_XL (llama.cpp, default)",
+            index: 58.2,
+            deepswe: 55.0,
+            tb21: 61.4,
+          },
+        ],
+      },
+      "nsite_blossom",
+      {
+        rows: [
+          {
+            model: "Qwen4 Q8_0 (llama.cpp, default)",
+            base_model: "Qwen4-35B-A3B",
+            quant: "Q8_0",
+            file_gb: 60.0,
+            min_vram_gb: 44.9,
+            min_unified_gb: 67.2,
+          },
+          {
+            model: "Qwen4 UD-Q2_K_XL (llama.cpp, default)",
+            base_model: "Qwen4-35B-A3B",
+            quant: "UD-Q2_K_XL",
+            file_gb: 27.7,
+            min_vram_gb: 23.1,
+            min_unified_gb: 34.9,
+          },
+        ],
+      },
+    );
+    const qwenBundle = matchLocalIndexScore("unsloth/Qwen4-35B-A3B-GGUF", joined);
+    expect(qwenBundle?.minMemoryGb).toBe(23.1);
+    expect(qwenBundle?.minQuant).toBe("UD-Q2_K_XL");
+    expect(bestEvalVariantForBudget(qwenBundle!, 32)?.quant).toBe("UD-Q2_K_XL");
+    expect(bestEvalVariantForBudget(qwenBundle!, 96)?.quant).toBe("Q8_0");
 
     // Unrelated kind:35128 Nsites without hf: source are filtered out of /spaces
     const strayNsite = parseSpaceEvent(

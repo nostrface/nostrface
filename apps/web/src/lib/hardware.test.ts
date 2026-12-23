@@ -61,6 +61,28 @@ describe("hardware fit tiers", () => {
     expect(fitsHardwareTier(ds, "16g")).toBe(false);
   });
 
+  it("uses measured OpenEvals memory & params fallback for multi-quant GGUF bundles", () => {
+    const qwenMegaBundle: ParsedModelEvent = {
+      ...mkModel(1000),
+      modelId: "unsloth/Qwen4-35B-A3B-GGUF",
+      params: "35B",
+    };
+    // With OpenEvals measured minMemoryGb (UD-IQ1_S = 16.7 GB VRAM), fits 24-32 GB rig instead of datacenter!
+    expect(minHardwareTierFor(qwenMegaBundle, { minMemoryGb: 16.7 })?.id).toBe("32g");
+    expect(fitsHardwareTier(qwenMegaBundle, "32g", { minMemoryGb: 16.7 })).toBe(true);
+    expect(fitsHardwareTier(qwenMegaBundle, "16g", { minMemoryGb: 16.7 })).toBe(false);
+    // Without OpenEvals, params-based Q4 estimate (~21.7 GiB) still puts 35B GGUF bundle in 24-32 GB
+    expect(minHardwareTierFor(qwenMegaBundle)?.id).toBe("32g");
+
+    // Exact quant single-model uses measured VRAM/Unified memory directly
+    const nvfp4: ParsedModelEvent = {
+      ...mkModel(16.4),
+      modelId: "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+      formats: ["safetensors"],
+    };
+    expect(minHardwareTierFor(nvfp4, { vramGb: 20.0, unifiedGb: 21.4, exactQuant: true })?.id).toBe("32g");
+  });
+
   it("ranks trending archives by HF trendingScore, NostrFace likes, and swarm demand", () => {
     const hot = mkModel(20, { tags: [["ow_trending", "250"], ["ow_hf_likes", "1200"]] });
     const oldHuge = mkModel(20, { tags: [["ow_hf_likes", "15000"]] });
