@@ -216,12 +216,18 @@ function FamilyCard({
   canopyMode: CanopyMode;
 }) {
   const t = useT();
+  const [hovered, setHovered] = useState(false);
   const { family } = item;
   const familyHref = `/families/${encodeURIComponent(family.id)}`;
   const forestHref = `/discover/3d?mode=${canopyMode === "sunlit" ? "day" : "night"}&q=${encodeURIComponent(family.forestQuery)}`;
 
   return (
-    <Panel className="p-4 flex flex-col justify-between gap-3.5 hover:border-primary/60 transition-colors group">
+    <div
+      className="h-full"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+    <Panel className="h-full p-4 flex flex-col justify-between gap-3.5 hover:border-primary/60 transition-colors group">
       <div className="space-y-3">
         {/* Card header */}
         <Link to={familyHref} className="flex items-center gap-3">
@@ -238,7 +244,7 @@ function FamilyCard({
           </div>
         </Link>
 
-        {/* Living Canopy mini-tree driven by real forest species, base/deriv/quant & seeders */}
+        {/* Living 3D Canopy mini-tree driven by real forest species, rotates smoothly on card hover */}
         <Link
           to={forestHref}
           className={`block rounded border border-edge hover:border-primary/60 transition-colors overflow-hidden ${
@@ -246,7 +252,7 @@ function FamilyCard({
           }`}
           title={t("browse.families.openForestAria", { name: family.name })}
         >
-          <FamilyCanopyMini item={item} modeOverride={canopyMode} />
+          <FamilyCanopyMini item={item} modeOverride={canopyMode} spinning={hovered} />
         </Link>
 
         {/* 1-line blurb */}
@@ -292,6 +298,7 @@ function FamilyCard({
         </div>
       </div>
     </Panel>
+    </div>
   );
 }
 

@@ -1,13 +1,13 @@
 /**
- * Procedural Pandora Night botanical canopy renderer for /families.
+ * Procedural 3D-projected botanical canopy renderer for /families.
  *
  * Uses the exact same `familySpecies()` + `canopyTreatment(..., "pandora-night")`
  * definitions from `../lib/forestSpecies` that power the 3D Model Forest
- * (`/discover/3d`), so every family's silhouette (cedar, acacia, willow,
- * cherry, poplar, palm, oak), branching geometry, and Pandora Night foliage
- * pigment match what users see when walking the 3D forest.
+ * (`/discover/3d`). Automatically renders Sunlit Forest in Light Mode and
+ * Pandora Night in Dark Mode (with a 1-click toggle), and smoothly rotates
+ * each tree around its vertical trunk axis in true 3D when hovered.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Moon, Sparkles, Sun } from "lucide-react";
 import { type FamilyId, type FamilyTelemetry } from "../lib/families";
@@ -97,15 +97,69 @@ function hash32(seed: string): number {
   return h >>> 0;
 }
 
-interface BranchPath {
-  d: string;
+/** Smoothly spins a tree in 3D while hovered, with gentle spin-up and coast-down. */
+function useTurntableYaw(spinning: boolean, speedRadPerSec = 1.08): number {
+  const [yaw, setYaw] = useState(0);
+  const stateRef = useRef({ yaw: 0, vel: 0, spinning });
+  stateRef.current.spinning = spinning;
+
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
+    if (!spinning && stateRef.current.vel < 0.005) return;
+
+    let raf = 0;
+    let lastTs = performance.now();
+
+    const tick = (ts: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
+      lastTs = ts;
+      const st = stateRef.current;
+      const targetVel = st.spinning ? speedRadPerSec : 0;
+      const rate = st.spinning ? 6.5 : 4.2;
+      st.vel += (targetVel - st.vel) * Math.min(1, dt * rate);
+
+      if (!st.spinning && Math.abs(st.vel) < 0.004) {
+        st.vel = 0;
+        return;
+      }
+
+      st.yaw = (st.yaw + st.vel * dt) % (Math.PI * 2);
+      setYaw(st.yaw);
+      raf = requestAnimationFrame(tick);
+    };
+
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [spinning, speedRadPerSec]);
+
+  return yaw;
+}
+
+/* ------------------------------------------------------------------ */
+/* 3D Botanical Tree Model & Projection                               */
+/* ------------------------------------------------------------------ */
+
+interface Vec3 {
+  x: number; // right
+  y: number; // upward from ground (positive = up)
+  z: number; // toward camera (positive = front)
+}
+
+interface Branch3D {
+  start: Vec3;
+  ctrl: Vec3;
+  end: Vec3;
   width: number;
   opacity: number;
 }
 
-interface LeafTuft {
-  x: number;
-  y: number;
+interface LeafTuft3D {
+  pos: Vec3;
   rx: number;
   ry: number;
   rot: number;
@@ -113,62 +167,66 @@ interface LeafTuft {
   shade: number;
 }
 
-interface SilkArc {
-  d: string;
+interface SilkArc3D {
+  a: Vec3;
+  b: Vec3;
+  sag: number;
   opacity: number;
 }
 
-interface Tendril {
-  x: number;
-  y1: number;
-  y2: number;
+interface Tendril3D {
+  top: Vec3;
+  len: number;
   color: string;
   opacity: number;
 }
 
-interface BlossomDot {
-  x: number;
-  y: number;
+interface Blossom3D {
+  pos: Vec3;
   r: number;
   color: string;
 }
 
-interface TreeGeometry {
-  trunkPath: string;
-  trunkHighlight: string;
-  crownFork: { x: number; y: number };
-  branches: BranchPath[];
-  tufts: LeafTuft[];
-  silks: SilkArc[];
-  tendrils: Tendril[];
-  blossoms: BlossomDot[];
-  canopyBounds: { cx: number; cy: number; rx: number; ry: number };
-  mushrooms: { x: number; y: number; r: number }[];
+interface RootFlora3D {
+  pos: Vec3;
+  r: number;
+}
+
+interface TreeModel3D {
+  trunkH: number;
+  baseHalfW: number;
+  topHalfW: number;
+  lean: { x: number; z: number };
+  forkRatio: number;
+  branches: Branch3D[];
+  tufts: LeafTuft3D[];
+  silks: SilkArc3D[];
+  tendrils: Tendril3D[];
+  blossoms: Blossom3D[];
+  flora: RootFlora3D[];
+  canopyEnvelope: { cy: number; rx: number; ry: number };
 }
 
 /**
- * Generates a 2D botanical silhouette faithfully reflecting each species'
- * 3D branching grammar from `CatalogTree.tsx` + `forestSpecies.ts`.
+ * Generates a full 360° 3D procedural botanical tree faithful to
+ * `CatalogTree.tsx` + `forestSpecies.ts`, ready for real-time Y-axis turntable
+ * projection into crisp SVG.
  */
-function buildBotanicalTree(params: {
+function buildBotanicalTree3D(params: {
   id: string;
   form: TreeSpecies;
   pigmentHex: string;
-  baseX: number;
-  groundY: number;
   scale: number;
   seedNorm: number;
   baseShare: number;
   derivShare: number;
   blossomCount: number;
   detail: "full" | "mini";
-}): TreeGeometry {
+}): TreeModel3D {
   const {
     id,
     form,
     pigmentHex,
-    baseX,
-    groundY,
     scale,
     seedNorm,
     baseShare,
@@ -176,11 +234,10 @@ function buildBotanicalTree(params: {
     blossomCount,
     detail,
   } = params;
-  const rand = mulberry32(hash32(`${id}:${form}`));
+  const rand = mulberry32(hash32(`${id}:${form}:3d`));
   const sp = familySpecies(id);
 
-  // Calibrated base trunk dimensions modulated by forestSpecies multipliers
-  const baseTrunkH = (detail === "full" ? 74 : 26) * scale * (0.76 + sp.height * 0.28);
+  const trunkH = (detail === "full" ? 74 : 26) * scale * (0.76 + sp.height * 0.28);
   const spreadPx = (detail === "full" ? 31 : 34) * scale * (0.68 + sp.spread * 0.48);
   const baseHalfW = Math.max(
     detail === "full" ? 2.5 : 2.1,
@@ -188,13 +245,17 @@ function buildBotanicalTree(params: {
   );
   const topHalfW = Math.max(1.0, baseHalfW * 0.38);
 
-  // Subtle organic trunk lean (palms & cherries curve gently)
-  const leanX =
+  const leanAngle = rand() * Math.PI * 2;
+  const leanMag =
     form === "palm"
-      ? (rand() > 0.5 ? 1 : -1) * baseTrunkH * 0.14
+      ? trunkH * 0.14
       : form === "cherry" || form === "oak"
-        ? (rand() - 0.5) * baseTrunkH * 0.1
-        : (rand() - 0.5) * baseTrunkH * 0.04;
+        ? trunkH * 0.055
+        : trunkH * 0.02;
+  const lean = {
+    x: Math.cos(leanAngle) * leanMag,
+    z: Math.sin(leanAngle) * leanMag,
+  };
 
   const forkRatio =
     form === "cedar"
@@ -211,53 +272,42 @@ function buildBotanicalTree(params: {
                 ? 0.64
                 : 0.72;
 
-  const topX = baseX + leanX;
-  const topY = groundY - baseTrunkH;
-  const forkX = baseX + leanX * forkRatio;
-  const forkY = groundY - baseTrunkH * forkRatio;
+  const trunkPoint = (frac: number): Vec3 => ({
+    x: lean.x * frac,
+    y: trunkH * frac,
+    z: lean.z * frac,
+  });
+  const fork = trunkPoint(forkRatio);
+  const top = trunkPoint(1);
 
-  // Flared root trunk polygon (matches CatalogTree's rootBump flare)
-  const flare = baseHalfW * 1.65;
-  const midX = baseX + leanX * 0.45;
-  const midY = groundY - baseTrunkH * 0.48;
-  const trunkPath = [
-    `M ${(baseX - flare).toFixed(1)} ${groundY.toFixed(1)}`,
-    `Q ${(baseX - baseHalfW * 0.95).toFixed(1)} ${(groundY - baseTrunkH * 0.14).toFixed(1)}, ${(midX - baseHalfW * 0.68).toFixed(1)} ${midY.toFixed(1)}`,
-    `Q ${(topX - topHalfW * 1.1).toFixed(1)} ${(topY + baseTrunkH * 0.18).toFixed(1)}, ${(topX - topHalfW).toFixed(1)} ${topY.toFixed(1)}`,
-    `L ${(topX + topHalfW).toFixed(1)} ${topY.toFixed(1)}`,
-    `Q ${(topX + topHalfW * 1.1).toFixed(1)} ${(topY + baseTrunkH * 0.18).toFixed(1)}, ${(midX + baseHalfW * 0.68).toFixed(1)} ${midY.toFixed(1)}`,
-    `Q ${(baseX + baseHalfW * 0.95).toFixed(1)} ${(groundY - baseTrunkH * 0.14).toFixed(1)}, ${(baseX + flare).toFixed(1)} ${groundY.toFixed(1)}`,
-    "Z",
-  ].join(" ");
+  const branches: Branch3D[] = [];
+  const tufts: LeafTuft3D[] = [];
+  const tips: Vec3[] = [];
+  const perimeterAnchors: { angle: number; pos: Vec3 }[] = [];
 
-  const trunkHighlight = `M ${(baseX - baseHalfW * 0.35).toFixed(1)} ${(groundY - 2).toFixed(1)} Q ${(midX - baseHalfW * 0.25).toFixed(1)} ${midY.toFixed(1)}, ${(topX - topHalfW * 0.2).toFixed(1)} ${(topY + 3).toFixed(1)}`;
+  const leafScale = detail === "full" ? 5.4 * scale : 3.8 * scale;
 
-  const branches: BranchPath[] = [];
-  const tufts: LeafTuft[] = [];
-  const tips: { x: number; y: number }[] = [];
-  const lowerAnchors: { x: number; y: number }[] = [];
-
-  const leafScale = detail === "full" ? 5.6 * scale : 3.9 * scale;
-  const pushCluster = (
-    cx: number,
-    cy: number,
+  const pushCluster3D = (
+    center: Vec3,
     count: number,
     rxBase: number,
     ryBase: number,
-    kind: LeafTuft["kind"] = "leaf",
+    kind: LeafTuft3D["kind"] = "leaf",
     rotBias = 0,
   ) => {
     for (let i = 0; i < count; i++) {
-      const a = (i / Math.max(1, count)) * Math.PI * 2 + rand() * 0.9;
-      const dist = (0.2 + rand() * 0.85) * rxBase;
-      const lx = cx + Math.cos(a) * dist;
-      const ly = cy + Math.sin(a) * dist * 0.62;
+      const az = (i / Math.max(1, count)) * Math.PI * 2 + rand() * 0.9;
+      const rad = (0.2 + rand() * 0.85) * rxBase;
+      const vert = (rand() - 0.5) * ryBase * 1.1;
       tufts.push({
-        x: lx,
-        y: ly,
-        rx: rxBase * (0.62 + rand() * 0.52),
-        ry: ryBase * (0.58 + rand() * 0.48),
-        rot: rotBias + (rand() - 0.5) * 44,
+        pos: {
+          x: center.x + Math.cos(az) * rad,
+          y: center.y + vert,
+          z: center.z + Math.sin(az) * rad,
+        },
+        rx: rxBase * (0.64 + rand() * 0.48),
+        ry: ryBase * (0.6 + rand() * 0.46),
+        rot: rotBias + (rand() - 0.5) * 42,
         kind,
         shade: 0.35 + rand() * 0.65,
       });
@@ -265,298 +315,366 @@ function buildBotanicalTree(params: {
   };
 
   if (form === "cedar") {
-    // Tall tiered evergreen conifer spire (Qwen)
+    // Tall tiered 360° evergreen conifer spire (Qwen)
     const tiers = detail === "full" ? 6 : 5;
     for (let t = 0; t < tiers; t++) {
       const frac = 0.24 + (t / Math.max(1, tiers - 1)) * 0.72;
-      const sy = groundY - baseTrunkH * frac;
-      const sx = baseX + leanX * frac;
-      const tierSpan = spreadPx * (1.28 - frac * 0.86);
-      // Fill central trunk foliage so conifer reads as a dense lush evergreen spire
-      pushCluster(sx, sy - 1, detail === "full" ? 3 : 2, leafScale * (1.15 - frac * 0.45), leafScale * 0.52, "leaf", 0);
-      for (const dir of [-1, 1]) {
-        const ex = sx + dir * tierSpan * (0.9 + rand() * 0.16);
-        const ey = sy + tierSpan * 0.14 - (t === tiers - 1 ? 4 : 0);
+      const origin = trunkPoint(frac);
+      const tierSpan = spreadPx * (1.26 - frac * 0.86);
+      const boughsInTier = detail === "full" ? (t < 3 ? 6 : 4) : 4;
+      pushCluster3D(origin, detail === "full" ? 3 : 2, leafScale * (1.1 - frac * 0.42), leafScale * 0.52);
+      for (let i = 0; i < boughsInTier; i++) {
+        // Start at 0 & π so silhouette is wide from every angle
+        const az = (i / boughsInTier) * Math.PI * 2 + (t % 2) * 0.45 + (rand() - 0.5) * 0.16;
+        const r = tierSpan * (0.9 + rand() * 0.15);
+        const end: Vec3 = {
+          x: origin.x + Math.cos(az) * r,
+          y: origin.y - r * 0.12 + (t === tiers - 1 ? 3 : 0),
+          z: origin.z + Math.sin(az) * r,
+        };
+        const ctrl: Vec3 = {
+          x: origin.x + Math.cos(az) * r * 0.52,
+          y: origin.y + 1.5,
+          z: origin.z + Math.sin(az) * r * 0.52,
+        };
         branches.push({
-          d: `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${(sx + dir * tierSpan * 0.5).toFixed(1)} ${(sy - 1.5).toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`,
-          width: Math.max(0.8, (2.2 - frac * 1.1) * scale),
+          start: origin,
+          ctrl,
+          end,
+          width: Math.max(0.75, (2.1 - frac * 1.05) * scale),
           opacity: 0.85,
         });
-        tips.push({ x: ex, y: ey });
-        if (t <= 2) lowerAnchors.push({ x: ex, y: ey });
-        pushCluster(
-          ex - dir * tierSpan * 0.25,
-          ey - 1.5,
-          detail === "full" ? 5 : 3,
-          leafScale * 1.2,
-          leafScale * 0.54,
+        tips.push(end);
+        if (t === 0 || t === 1) perimeterAnchors.push({ angle: az, pos: end });
+        pushCluster3D(
+          {
+            x: origin.x + Math.cos(az) * r * 0.76,
+            y: end.y + 1.5,
+            z: origin.z + Math.sin(az) * r * 0.76,
+          },
+          detail === "full" ? 3 : 2,
+          leafScale * 1.15,
+          leafScale * 0.52,
           "leaf",
-          dir * 12,
+          Math.cos(az) * 12,
         );
       }
     }
-    // Spire peak
-    tips.push({ x: topX, y: topY - leafScale * 1.4 });
-    pushCluster(topX, topY - leafScale * 0.8, detail === "full" ? 4 : 3, leafScale * 0.72, leafScale * 0.95, "leaf", 0);
+    const peak = { x: top.x, y: top.y + leafScale * 1.35, z: top.z };
+    tips.push(peak);
+    pushCluster3D({ x: top.x, y: top.y + leafScale * 0.7, z: top.z }, 3, leafScale * 0.72, leafScale * 0.95);
   } else if (form === "acacia") {
-    // Broad flat-topped savanna umbrella canopy (Llama, Hunyuan, MiniMax, Whisper)
-    const boughs = detail === "full" ? 6 : 5;
-    const canopyY = topY - baseTrunkH * 0.22;
+    // Broad flat-topped 360° savanna umbrella canopy (Llama, Hunyuan, MiniMax, Whisper)
+    const boughs = detail === "full" ? 8 : 6;
+    const canopyY = top.y + trunkH * 0.22;
     for (let i = 0; i < boughs; i++) {
-      const u = (i / (boughs - 1)) * 2 - 1; // -1 .. +1
-      const ex = forkX + u * spreadPx * 1.15;
-      const ey = canopyY + Math.abs(u) * 4.5 + (rand() - 0.5) * 2.5;
-      const cx = forkX + u * spreadPx * 0.45;
-      const cy = forkY - (forkY - ey) * 0.45;
+      const az = (i / boughs) * Math.PI * 2 + (rand() - 0.5) * 0.16;
+      const r = spreadPx * (1.06 + rand() * 0.16);
+      const end: Vec3 = {
+        x: fork.x + Math.cos(az) * r,
+        y: canopyY - 2 + (rand() - 0.5) * 3,
+        z: fork.z + Math.sin(az) * r,
+      };
+      const ctrl: Vec3 = {
+        x: fork.x + Math.cos(az) * r * 0.45,
+        y: fork.y + (end.y - fork.y) * 0.48,
+        z: fork.z + Math.sin(az) * r * 0.45,
+      };
       branches.push({
-        d: `M ${forkX.toFixed(1)} ${forkY.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`,
-        width: Math.max(1.0, (2.5 - Math.abs(u) * 0.8) * scale),
+        start: fork,
+        ctrl,
+        end,
+        width: Math.max(0.95, 2.3 * scale),
         opacity: 0.9,
       });
-      tips.push({ x: ex, y: ey });
-      lowerAnchors.push({ x: ex, y: ey });
-      pushCluster(
-        ex,
-        ey - 2,
-        detail === "full" ? 5 : 4,
-        leafScale * 1.45,
-        leafScale * 0.56,
-        "leaf",
-        u * 8,
+      tips.push(end);
+      perimeterAnchors.push({ angle: az, pos: end });
+      pushCluster3D(
+        { x: end.x, y: end.y + 2, z: end.z },
+        detail === "full" ? 4 : 3,
+        leafScale * 1.4,
+        leafScale * 0.54,
       );
     }
-    pushCluster(forkX, canopyY - 3, detail === "full" ? 5 : 3, leafScale * 1.5, leafScale * 0.55);
+    pushCluster3D({ x: fork.x, y: canopyY + 3, z: fork.z }, detail === "full" ? 4 : 3, leafScale * 1.45, leafScale * 0.52);
   } else if (form === "willow") {
-    // Arching limbs cascading into long glowing weeping curtains (DeepSeek, GLM, Nemotron)
-    const boughs = detail === "full" ? 6 : 4;
+    // Graceful 360° weeping willow dome with drooping outer boughs (DeepSeek, GLM, Nemotron)
+    const boughs = detail === "full" ? 8 : 6;
     for (let i = 0; i < boughs; i++) {
-      const u = (i / (boughs - 1)) * 2 - 1;
-      const apexX = forkX + u * spreadPx * 0.62;
-      const apexY = topY - baseTrunkH * (0.28 - Math.abs(u) * 0.1);
-      const ex = forkX + u * spreadPx * 1.02;
-      const ey = topY + baseTrunkH * (0.14 + Math.abs(u) * 0.14);
+      const az = (i / boughs) * Math.PI * 2 + (rand() - 0.5) * 0.18;
+      const r = spreadPx * (0.94 + rand() * 0.16);
+      const apex: Vec3 = {
+        x: fork.x + Math.cos(az) * r * 0.62,
+        y: top.y + trunkH * (0.24 + (rand() - 0.5) * 0.06),
+        z: fork.z + Math.sin(az) * r * 0.62,
+      };
+      const end: Vec3 = {
+        x: fork.x + Math.cos(az) * r,
+        y: top.y - trunkH * (0.16 + rand() * 0.12),
+        z: fork.z + Math.sin(az) * r,
+      };
       branches.push({
-        d: `M ${forkX.toFixed(1)} ${forkY.toFixed(1)} Q ${apexX.toFixed(1)} ${apexY.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`,
-        width: Math.max(0.9, (2.1 - Math.abs(u) * 0.6) * scale),
-        opacity: 0.85,
+        start: fork,
+        ctrl: apex,
+        end,
+        width: Math.max(0.85, 1.95 * scale),
+        opacity: 0.86,
       });
-      tips.push({ x: apexX, y: apexY + 3 });
-      tips.push({ x: ex, y: ey });
-      lowerAnchors.push({ x: ex, y: ey - 4 });
-      pushCluster(apexX, apexY + 2, detail === "full" ? 4 : 3, leafScale * 0.82, leafScale * 1.4, "curtain", u * 8);
-      pushCluster(ex, ey - 2, detail === "full" ? 3 : 2, leafScale * 0.62, leafScale * 1.55, "curtain", u * 4);
+      tips.push(apex);
+      tips.push(end);
+      perimeterAnchors.push({ angle: az, pos: { x: end.x, y: end.y + 4, z: end.z } });
+      pushCluster3D(apex, detail === "full" ? 3 : 2, leafScale * 0.78, leafScale * 1.35, "curtain");
+      pushCluster3D({ x: end.x, y: end.y + 2, z: end.z }, detail === "full" ? 2 : 2, leafScale * 0.62, leafScale * 1.5, "curtain");
     }
-    pushCluster(forkX, topY - baseTrunkH * 0.2, detail === "full" ? 4 : 3, leafScale * 0.9, leafScale * 1.2, "curtain");
+    pushCluster3D({ x: fork.x, y: top.y + trunkH * 0.2, z: fork.z }, 3, leafScale * 0.86, leafScale * 1.15, "curtain");
   } else if (form === "cherry") {
-    // Wide, lush billowing sakura crown (Gemma, Kimi)
-    const boughs = detail === "full" ? 5 : 4;
+    // Wide 360° billowing sakura crown (Gemma, Kimi)
+    const boughs = detail === "full" ? 7 : 5;
     for (let i = 0; i < boughs; i++) {
-      const u = (i / (boughs - 1)) * 2 - 1;
-      const mx = forkX + u * spreadPx * 0.55;
-      const my = forkY - baseTrunkH * (0.28 - Math.abs(u) * 0.08);
-      const ex = forkX + u * spreadPx * 1.04;
-      const ey = topY - baseTrunkH * (0.26 - Math.abs(u) * 0.2);
+      const az = (i / boughs) * Math.PI * 2 + (rand() - 0.5) * 0.2;
+      const r = spreadPx * (0.96 + rand() * 0.18);
+      const mid: Vec3 = {
+        x: fork.x + Math.cos(az) * r * 0.52,
+        y: fork.y + trunkH * (0.24 + rand() * 0.08),
+        z: fork.z + Math.sin(az) * r * 0.52,
+      };
+      const end: Vec3 = {
+        x: fork.x + Math.cos(az) * r,
+        y: top.y + trunkH * (0.12 + rand() * 0.18),
+        z: fork.z + Math.sin(az) * r,
+      };
       branches.push({
-        d: `M ${forkX.toFixed(1)} ${forkY.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`,
-        width: Math.max(1.0, (2.3 - Math.abs(u) * 0.7) * scale),
+        start: fork,
+        ctrl: mid,
+        end,
+        width: Math.max(0.95, 2.2 * scale),
         opacity: 0.9,
       });
-      // Fork sub-twig
-      const sx = ex + (u >= 0 ? 1 : -1) * spreadPx * 0.16;
-      const sy = ey - baseTrunkH * 0.12;
+      const subEnd: Vec3 = {
+        x: mid.x + Math.cos(az + 0.35) * r * 0.45,
+        y: end.y + trunkH * 0.14,
+        z: mid.z + Math.sin(az + 0.35) * r * 0.45,
+      };
       branches.push({
-        d: `M ${mx.toFixed(1)} ${my.toFixed(1)} L ${sx.toFixed(1)} ${sy.toFixed(1)}`,
-        width: Math.max(0.7, 1.3 * scale),
-        opacity: 0.75,
+        start: mid,
+        ctrl: { x: (mid.x + subEnd.x) / 2, y: (mid.y + subEnd.y) / 2 + 2, z: (mid.z + subEnd.z) / 2 },
+        end: subEnd,
+        width: Math.max(0.65, 1.25 * scale),
+        opacity: 0.78,
       });
-      tips.push({ x: ex, y: ey });
-      tips.push({ x: sx, y: sy });
-      lowerAnchors.push({ x: ex, y: ey + 2 });
-      pushCluster(ex, ey, detail === "full" ? 5 : 4, leafScale * 1.38, leafScale * 0.95);
-      pushCluster(sx, sy, detail === "full" ? 3 : 2, leafScale * 1.15, leafScale * 0.82);
+      tips.push(end);
+      tips.push(subEnd);
+      perimeterAnchors.push({ angle: az, pos: { x: end.x, y: end.y - 2, z: end.z } });
+      pushCluster3D(end, detail === "full" ? 4 : 3, leafScale * 1.32, leafScale * 0.92);
+      pushCluster3D(subEnd, detail === "full" ? 3 : 2, leafScale * 1.12, leafScale * 0.8);
     }
   } else if (form === "poplar") {
-    // Tall narrow fastigiate flame silhouette (Mistral, Flux, Muse, OLMo)
+    // Tall slender 360° upright Lombardy poplar flame (Mistral, Flux, Muse, OLMo)
     const tiers = detail === "full" ? 5 : 4;
     for (let t = 0; t < tiers; t++) {
       const frac = 0.26 + (t / Math.max(1, tiers - 1)) * 0.66;
-      const sy = groundY - baseTrunkH * frac;
-      const sx = baseX + leanX * frac;
+      const origin = trunkPoint(frac);
       const span = spreadPx * (0.68 * Math.sin(frac * Math.PI * 0.92) + 0.22);
-      pushCluster(sx, sy - baseTrunkH * 0.12, detail === "full" ? 3 : 2, leafScale * 0.92, leafScale * 1.15, "leaf", 0);
-      for (const dir of [-1, 1]) {
-        const ex = sx + dir * span;
-        const ey = sy - baseTrunkH * 0.24;
+      const count = detail === "full" ? 4 : 3;
+      pushCluster3D({ x: origin.x, y: origin.y + trunkH * 0.12, z: origin.z }, 2, leafScale * 0.9, leafScale * 1.12);
+      for (let i = 0; i < count; i++) {
+        const az = (i / count) * Math.PI * 2 + t * 0.78;
+        const end: Vec3 = {
+          x: origin.x + Math.cos(az) * span,
+          y: origin.y + trunkH * 0.24,
+          z: origin.z + Math.sin(az) * span,
+        };
+        const ctrl: Vec3 = {
+          x: origin.x + Math.cos(az) * span * 0.78,
+          y: origin.y + trunkH * 0.08,
+          z: origin.z + Math.sin(az) * span * 0.78,
+        };
         branches.push({
-          d: `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${(sx + dir * span * 0.75).toFixed(1)} ${(sy - baseTrunkH * 0.1).toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`,
-          width: Math.max(0.8, 1.5 * scale),
+          start: origin,
+          ctrl,
+          end,
+          width: Math.max(0.75, 1.45 * scale),
           opacity: 0.85,
         });
-        tips.push({ x: ex, y: ey });
-        if (t <= 1) lowerAnchors.push({ x: ex, y: ey + 4 });
-        pushCluster(ex, ey, detail === "full" ? 5 : 3, leafScale * 0.95, leafScale * 1.25, "leaf", dir * -14);
+        tips.push(end);
+        if (t <= 1) perimeterAnchors.push({ angle: az, pos: { x: end.x, y: end.y - 4, z: end.z } });
+        pushCluster3D(end, detail === "full" ? 3 : 2, leafScale * 0.92, leafScale * 1.22);
       }
     }
-    const peakY = topY - baseTrunkH * 0.24;
-    tips.push({ x: topX, y: peakY });
-    pushCluster(topX, peakY + 4, detail === "full" ? 4 : 3, leafScale * 0.82, leafScale * 1.32);
+    const peak = { x: top.x, y: top.y + trunkH * 0.24, z: top.z };
+    tips.push(peak);
+    pushCluster3D({ x: peak.x, y: peak.y - 3, z: peak.z }, 3, leafScale * 0.8, leafScale * 1.3);
   } else if (form === "palm") {
-    // Slender curved trunk with radiating arching crown fronds (Phi)
-    const fronds = detail === "full" ? 7 : 5;
+    // Slender curved trunk with 360° radiating arched palm fronds (Phi)
+    const fronds = detail === "full" ? 8 : 6;
     for (let i = 0; i < fronds; i++) {
-      const u = (i / (fronds - 1)) * 2 - 1; // -1 .. +1
-      const reach = spreadPx * (0.72 + (1 - Math.abs(u) * 0.25) * 0.45);
-      const lift = baseTrunkH * (0.36 - Math.abs(u) * 0.18);
-      const droop = baseTrunkH * (0.04 + Math.abs(u) * 0.2);
-      const ex = topX + u * reach;
-      const ey = topY - lift + droop;
-      const cx = topX + u * reach * 0.56;
-      const cy = topY - lift * 1.35;
+      const az = (i / fronds) * Math.PI * 2 + (rand() - 0.5) * 0.14;
+      const reach = spreadPx * (0.92 + rand() * 0.26);
+      const lift = trunkH * (0.28 + rand() * 0.1);
+      const droop = trunkH * (0.14 + rand() * 0.12);
+      const end: Vec3 = {
+        x: top.x + Math.cos(az) * reach,
+        y: top.y + lift - droop,
+        z: top.z + Math.sin(az) * reach,
+      };
+      const ctrl: Vec3 = {
+        x: top.x + Math.cos(az) * reach * 0.56,
+        y: top.y + lift * 1.38,
+        z: top.z + Math.sin(az) * reach * 0.56,
+      };
       branches.push({
-        d: `M ${topX.toFixed(1)} ${topY.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`,
-        width: Math.max(0.9, 1.55 * scale),
+        start: top,
+        ctrl,
+        end,
+        width: Math.max(0.85, 1.5 * scale),
         opacity: 0.88,
       });
-      tips.push({ x: ex, y: ey });
-      lowerAnchors.push({ x: ex, y: ey });
-      // Feathery frond clusters along the arch
+      tips.push(end);
+      perimeterAnchors.push({ angle: az, pos: end });
       for (const s of [0.42, 0.72, 0.96]) {
-        const fx = (1 - s) * (1 - s) * topX + 2 * (1 - s) * s * cx + s * s * ex;
-        const fy = (1 - s) * (1 - s) * topY + 2 * (1 - s) * s * cy + s * s * ey;
+        const fx = (1 - s) * (1 - s) * top.x + 2 * (1 - s) * s * ctrl.x + s * s * end.x;
+        const fy = (1 - s) * (1 - s) * top.y + 2 * (1 - s) * s * ctrl.y + s * s * end.y;
+        const fz = (1 - s) * (1 - s) * top.z + 2 * (1 - s) * s * ctrl.z + s * s * end.z;
         tufts.push({
-          x: fx,
-          y: fy,
-          rx: leafScale * (1.28 - s * 0.22),
+          pos: { x: fx, y: fy, z: fz },
+          rx: leafScale * (1.24 - s * 0.2),
           ry: leafScale * 0.44,
-          rot: u * (24 + s * 28),
+          rot: Math.cos(az) * (20 + s * 24),
           kind: "frond",
           shade: 0.5 + s * 0.45,
         });
       }
     }
   } else {
-    // Oak — stout gnarled limbs & wide billowing multi-lobed dome (GPT-OSS)
-    const boughs = detail === "full" ? 5 : 4;
+    // Oak — stout gnarled trunk & broad 360° billowing dome (GPT-OSS)
+    const boughs = detail === "full" ? 7 : 5;
     for (let i = 0; i < boughs; i++) {
-      const u = (i / (boughs - 1)) * 2 - 1;
-      const elbowX = forkX + u * spreadPx * 0.54;
-      const elbowY = forkY - baseTrunkH * (0.24 - Math.abs(u) * 0.06);
-      const ex = forkX + u * spreadPx * 1.02;
-      const ey = topY - baseTrunkH * (0.3 - Math.abs(u) * 0.22);
+      const az = (i / boughs) * Math.PI * 2 + (rand() - 0.5) * 0.2;
+      const r = spreadPx * (0.94 + rand() * 0.16);
+      const elbow: Vec3 = {
+        x: fork.x + Math.cos(az) * r * 0.52,
+        y: fork.y + trunkH * (0.22 + rand() * 0.08),
+        z: fork.z + Math.sin(az) * r * 0.52,
+      };
+      const end: Vec3 = {
+        x: fork.x + Math.cos(az) * r,
+        y: top.y + trunkH * (0.14 + rand() * 0.18),
+        z: fork.z + Math.sin(az) * r,
+      };
       branches.push({
-        d: `M ${forkX.toFixed(1)} ${forkY.toFixed(1)} Q ${elbowX.toFixed(1)} ${elbowY.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`,
-        width: Math.max(1.2, (2.8 - Math.abs(u) * 0.8) * scale),
+        start: fork,
+        ctrl: elbow,
+        end,
+        width: Math.max(1.15, 2.5 * scale),
         opacity: 0.92,
       });
-      tips.push({ x: ex, y: ey });
-      lowerAnchors.push({ x: ex, y: ey + 3 });
-      pushCluster(ex, ey, detail === "full" ? 6 : 4, leafScale * 1.32, leafScale * 1.02);
+      tips.push(end);
+      perimeterAnchors.push({ angle: az, pos: { x: end.x, y: end.y - 3, z: end.z } });
+      pushCluster3D(end, detail === "full" ? 4 : 3, leafScale * 1.28, leafScale * 0.98);
     }
-    pushCluster(forkX, topY - baseTrunkH * 0.34, detail === "full" ? 5 : 4, leafScale * 1.35, leafScale * 1.05);
+    pushCluster3D({ x: fork.x, y: top.y + trunkH * 0.34, z: fork.z }, detail === "full" ? 5 : 4, leafScale * 1.32, leafScale * 1.02);
   }
 
-  // Compute canopy envelope from placed leaf tufts
-  let minX = baseX - spreadPx;
-  let maxX = baseX + spreadPx;
-  let minY = topY - 12;
-  let maxY = forkY;
+  // Canopy envelope in local coordinates (y upward)
+  let maxR = spreadPx * 0.85;
+  let minY = fork.y;
+  let maxY = top.y + 12;
   for (const tf of tufts) {
-    if (tf.x - tf.rx < minX) minX = tf.x - tf.rx;
-    if (tf.x + tf.rx > maxX) maxX = tf.x + tf.rx;
-    if (tf.y - tf.ry < minY) minY = tf.y - tf.ry;
-    if (tf.y + tf.ry > maxY) maxY = tf.y + tf.ry;
+    const r = Math.hypot(tf.pos.x, tf.pos.z) + tf.rx;
+    if (r > maxR) maxR = r;
+    if (tf.pos.y - tf.ry < minY) minY = tf.pos.y - tf.ry;
+    if (tf.pos.y + tf.ry > maxY) maxY = tf.pos.y + tf.ry;
   }
-  const canopyBounds = {
-    cx: (minX + maxX) / 2,
+  const canopyEnvelope = {
     cy: (minY + maxY) / 2,
-    rx: Math.max(12, (maxX - minX) / 2),
+    rx: Math.max(12, maxR * 0.94),
     ry: Math.max(8, (maxY - minY) / 2),
   };
 
-  // Signature Pandora Night sweeping cyan catenary mycelium silk arcs hanging beneath the boughs!
-  const silks: SilkArc[] = [];
-  const sortedAnchors = [...lowerAnchors].sort((a, b) => a.x - b.x);
-  if (sortedAnchors.length >= 2) {
-    const leftMost = sortedAnchors[0];
-    const rightMost = sortedAnchors[sortedAnchors.length - 1];
-    const arcCount = detail === "full" ? 4 : 3;
-    for (let i = 0; i < arcCount; i++) {
-      const inset = i / Math.max(1, arcCount);
-      const ax = leftMost.x + (rightMost.x - leftMost.x) * (0.04 + inset * 0.14);
-      const bx = rightMost.x - (rightMost.x - leftMost.x) * (0.04 + inset * 0.14);
-      const ay = leftMost.y + inset * 2;
-      const by = rightMost.y + inset * 2;
-      const sag = (detail === "full" ? 13 : 7) * scale + i * (detail === "full" ? 4.5 : 2.6) * scale;
-      const cy = Math.min(groundY - 5, Math.max(ay, by) + sag);
+  // Signature Pandora sweeping cyan catenary silk hammock arcs linking perimeter boughs in 3D
+  const silks: SilkArc3D[] = [];
+  const sortedPerim = [...perimeterAnchors].sort((a, b) => a.angle - b.angle);
+  if (sortedPerim.length >= 3) {
+    const stride = sortedPerim.length >= 6 ? 2 : 1;
+    const count = Math.min(detail === "full" ? 6 : 4, sortedPerim.length);
+    for (let i = 0; i < count; i++) {
+      const a = sortedPerim[i].pos;
+      const b = sortedPerim[(i + stride) % sortedPerim.length].pos;
       silks.push({
-        d: `M ${ax.toFixed(1)} ${ay.toFixed(1)} Q ${((ax + bx) / 2).toFixed(1)} ${cy.toFixed(1)}, ${bx.toFixed(1)} ${by.toFixed(1)}`,
-        opacity: (0.22 + seedNorm * 0.34) * (1 - inset * 0.22),
+        a,
+        b,
+        sag: (detail === "full" ? 13 : 7.5) * scale + (i % 3) * (detail === "full" ? 3.5 : 2) * scale,
+        opacity: (0.2 + seedNorm * 0.32) * (0.75 + (i % 2) * 0.25),
       });
     }
   }
 
-  // Hanging glowing Tree-of-Souls tendrils drifting down from outer tips
-  const tendrils: Tendril[] = [];
-  const tendrilStep = Math.max(1, Math.floor(tips.length / (detail === "full" ? 6 : 4)));
+  // Hanging glowing Tree-of-Souls tendrils dropping from 3D tips
+  const tendrils: Tendril3D[] = [];
+  const tendrilStep = Math.max(1, Math.floor(tips.length / (detail === "full" ? 7 : 4)));
   for (let i = 0; i < tips.length; i += tendrilStep) {
     const tip = tips[i];
     const extra = form === "willow" ? 1.55 : 1;
-    const len = ((detail === "full" ? 12 : 7) + rand() * (detail === "full" ? 18 : 8)) * scale * extra;
+    const len = ((detail === "full" ? 12 : 7) + rand() * (detail === "full" ? 17 : 8)) * scale * extra;
     tendrils.push({
-      x: tip.x + (rand() - 0.5) * 3,
-      y1: tip.y + 1,
-      y2: Math.min(groundY - 4, tip.y + len),
+      top: { x: tip.x, y: tip.y - 1, z: tip.z },
+      len,
       color: i % 2 === 0 ? pigmentHex : "#ff7ae8",
-      opacity: 0.34 + seedNorm * 0.46,
+      opacity: 0.32 + seedNorm * 0.45,
     });
   }
 
-  // Role-colored glowing lineage blossoms perched across branch tips
-  const blossoms: BlossomDot[] = [];
+  // Role-colored glowing lineage blossoms on 3D branch tips
+  const blossoms: Blossom3D[] = [];
   for (let i = 0; i < blossomCount; i++) {
-    const tip = tips[i % Math.max(1, tips.length)] ?? { x: canopyBounds.cx, y: canopyBounds.cy };
-    const jx = (rand() - 0.5) * leafScale * 1.4;
-    const jy = (rand() - 0.5) * leafScale * 1.1;
+    const tip = tips[i % Math.max(1, tips.length)] ?? { x: 0, y: canopyEnvelope.cy, z: 0 };
     const frac = i / Math.max(1, blossomCount);
     const color =
       frac < baseShare ? "#39ff88" : frac < baseShare + derivShare ? "#4dd8ff" : "#ff7ae8";
     blossoms.push({
-      x: tip.x + jx,
-      y: tip.y + jy,
-      r: (detail === "full" ? 1.75 : 1.45) + rand() * 0.65,
+      pos: {
+        x: tip.x + (rand() - 0.5) * leafScale * 1.1,
+        y: tip.y + (rand() - 0.5) * leafScale * 0.9,
+        z: tip.z + (rand() - 0.5) * leafScale * 1.1,
+      },
+      r: (detail === "full" ? 1.7 : 1.4) + rand() * 0.6,
       color,
     });
   }
 
-  // Tiny glowing cyan bioluminescent Pandora mushrooms at the trunk base
-  const mushrooms =
+  // Root flora (glowing Pandora mushrooms at night / wildflowers in Sunlit) orbiting the base
+  const flare = baseHalfW * 1.65;
+  const flora: RootFlora3D[] =
     detail === "full"
       ? [
-          { x: baseX - flare * 1.25, y: groundY - 0.5, r: 2.1 * scale },
-          { x: baseX + flare * 1.35, y: groundY - 0.5, r: 1.7 * scale },
-          { x: baseX + flare * 0.55, y: groundY + 1.4, r: 1.35 * scale },
+          { pos: { x: -flare * 1.25, y: 0.5, z: flare * 0.55 }, r: 2.0 * scale },
+          { pos: { x: flare * 1.32, y: 0.5, z: -flare * 0.35 }, r: 1.65 * scale },
+          { pos: { x: flare * 0.3, y: 0.3, z: flare * 1.2 }, r: 1.4 * scale },
         ]
       : [
-          { x: baseX - flare * 1.3, y: groundY - 0.4, r: 1.9 },
-          { x: baseX + flare * 1.4, y: groundY - 0.2, r: 1.5 },
+          { pos: { x: -flare * 1.28, y: 0.4, z: flare * 0.5 }, r: 1.85 },
+          { pos: { x: flare * 1.35, y: 0.3, z: -flare * 0.4 }, r: 1.5 },
         ];
 
   return {
-    trunkPath,
-    trunkHighlight,
-    crownFork: { x: forkX, y: forkY },
+    trunkH,
+    baseHalfW,
+    topHalfW,
+    lean,
+    forkRatio,
     branches,
     tufts,
     silks,
     tendrils,
     blossoms,
-    canopyBounds,
-    mushrooms,
+    flora,
+    canopyEnvelope,
   };
 }
 
-function PandoraTreeDrawing({
-  geom,
+/** Projects a 3D tree at arbitrary `yaw` into depth-sorted back/front SVG layers. */
+function PandoraTreeDrawing3D({
+  model,
   spec,
   baseX,
   groundY,
@@ -565,8 +683,9 @@ function PandoraTreeDrawing({
   detail,
   gradPrefix,
   mode,
+  yaw,
 }: {
-  geom: TreeGeometry;
+  model: TreeModel3D;
   spec: FamilyBotanicalSpec;
   baseX: number;
   groundY: number;
@@ -575,18 +694,139 @@ function PandoraTreeDrawing({
   detail: "full" | "mini";
   gradPrefix: string;
   mode: CanopyMode;
+  yaw: number;
 }) {
   const sunlit = mode === "sunlit";
   const pigmentHex = sunlit ? spec.daylightHex : spec.pigmentHex;
   const shadowHex = sunlit ? spec.daylightShadowHex : "#0a2826";
-  const auraRx = geom.canopyBounds.rx * (detail === "full" ? 0.92 : 0.86);
+  const cosY = Math.cos(yaw);
+  const sinY = Math.sin(yaw);
+
+  // Mild 3/4 perspective tilt so orbiting branches visibly trace an elliptical 3D arc
+  const tiltY = 0.14;
+  const proj = (v: Vec3) => {
+    const rx = v.x * cosY + v.z * sinY;
+    const rz = -v.x * sinY + v.z * cosY;
+    const persp = 1 + rz * 0.0026;
+    return {
+      sx: baseX + rx * persp,
+      sy: groundY - v.y + rz * tiltY,
+      z: rz,
+      persp,
+    };
+  };
+
+  // Rotated trunk geometry
+  const topProj = proj({ x: model.lean.x, y: model.trunkH, z: model.lean.z });
+  const midProj = proj({ x: model.lean.x * 0.45, y: model.trunkH * 0.48, z: model.lean.z * 0.45 });
+  const forkProj = proj({
+    x: model.lean.x * model.forkRatio,
+    y: model.trunkH * model.forkRatio,
+    z: model.lean.z * model.forkRatio,
+  });
+
+  const flare = model.baseHalfW * 1.65;
+  const trunkPath = [
+    `M ${(baseX - flare).toFixed(1)} ${groundY.toFixed(1)}`,
+    `Q ${(baseX - model.baseHalfW * 0.95).toFixed(1)} ${(groundY - model.trunkH * 0.14).toFixed(1)}, ${(midProj.sx - model.baseHalfW * 0.68).toFixed(1)} ${midProj.sy.toFixed(1)}`,
+    `Q ${(topProj.sx - model.topHalfW * 1.1).toFixed(1)} ${(topProj.sy + model.trunkH * 0.18).toFixed(1)}, ${(topProj.sx - model.topHalfW).toFixed(1)} ${topProj.sy.toFixed(1)}`,
+    `L ${(topProj.sx + model.topHalfW).toFixed(1)} ${topProj.sy.toFixed(1)}`,
+    `Q ${(topProj.sx + model.topHalfW * 1.1).toFixed(1)} ${(topProj.sy + model.trunkH * 0.18).toFixed(1)}, ${(midProj.sx + model.baseHalfW * 0.68).toFixed(1)} ${midProj.sy.toFixed(1)}`,
+    `Q ${(baseX + model.baseHalfW * 0.95).toFixed(1)} ${(groundY - model.trunkH * 0.14).toFixed(1)}, ${(baseX + flare).toFixed(1)} ${groundY.toFixed(1)}`,
+    "Z",
+  ].join(" ");
+  const trunkHighlight = `M ${(baseX - model.baseHalfW * 0.35).toFixed(1)} ${(groundY - 2).toFixed(1)} Q ${(midProj.sx - model.baseHalfW * 0.25).toFixed(1)} ${midProj.sy.toFixed(1)}, ${(topProj.sx - model.topHalfW * 0.2).toFixed(1)} ${(topProj.sy + 3).toFixed(1)}`;
+
+  // Depth-split branches & tufts into back (behind trunk) and front (in front of trunk)
+  const backBranches: { d: string; width: number; opacity: number }[] = [];
+  const frontBranches: { d: string; width: number; opacity: number }[] = [];
+  for (const br of model.branches) {
+    const s = proj(br.start);
+    const c = proj(br.ctrl);
+    const e = proj(br.end);
+    const item = {
+      d: `M ${s.sx.toFixed(1)} ${s.sy.toFixed(1)} Q ${c.sx.toFixed(1)} ${c.sy.toFixed(1)}, ${e.sx.toFixed(1)} ${e.sy.toFixed(1)}`,
+      width: br.width * e.persp,
+      opacity: br.opacity * (e.z < 0 ? 0.78 : 1),
+    };
+    if (e.z < 0) backBranches.push(item);
+    else frontBranches.push(item);
+  }
+
+  const projectedTufts = model.tufts
+    .map((tf) => {
+      const p = proj(tf.pos);
+      return {
+        ...tf,
+        sx: p.sx,
+        sy: p.sy,
+        z: p.z,
+        rxP: tf.rx * p.persp,
+        ryP: tf.ry * p.persp,
+        depthFade: p.z < 0 ? 0.78 : 1.0,
+      };
+    })
+    .sort((a, b) => a.z - b.z);
+
+  const backTufts = projectedTufts.filter((t) => t.z < 0);
+  const frontTufts = projectedTufts.filter((t) => t.z >= 0);
+
+  const projectedBlossoms = model.blossoms
+    .map((bl) => {
+      const p = proj(bl.pos);
+      return { ...bl, sx: p.sx, sy: p.sy, z: p.z, rP: bl.r * p.persp };
+    })
+    .sort((a, b) => a.z - b.z);
+
+  const projectedFlora = model.flora
+    .map((fl) => {
+      const p = proj(fl.pos);
+      return { ...fl, sx: p.sx, sy: p.sy, z: p.z, rP: fl.r * p.persp };
+    })
+    .sort((a, b) => a.z - b.z);
+
+  const auraRx = model.canopyEnvelope.rx * (detail === "full" ? 0.92 : 0.86);
   const orbR = detail === "full" ? (isActive ? 5.0 : 3.7) : 3.4;
   const auraGradId = `${gradPrefix}-aura-${spec.form}`;
   const floorGradId = `${gradPrefix}-floor-${spec.form}`;
 
+  const renderTuft = (tf: (typeof projectedTufts)[number], key: string) => {
+    const w = tf.rxP;
+    const h = tf.ryP;
+    const leafPath =
+      tf.kind === "curtain"
+        ? `M 0 ${(-h * 0.9).toFixed(1)} Q ${(w * 1.1).toFixed(1)} 0, 0 ${(h * 1.15).toFixed(1)} Q ${(-w * 1.1).toFixed(1)} 0, 0 ${(-h * 0.9).toFixed(1)} Z`
+        : `M ${(-w * 1.15).toFixed(1)} 0 Q 0 ${(-h * 1.25).toFixed(1)}, ${(w * 1.15).toFixed(1)} 0 Q 0 ${(h * 1.1).toFixed(1)}, ${(-w * 1.15).toFixed(1)} 0 Z`;
+    return (
+      <g
+        key={key}
+        transform={`translate(${tf.sx.toFixed(1)} ${tf.sy.toFixed(1)}) rotate(${tf.rot.toFixed(1)})`}
+      >
+        <path
+          d={leafPath}
+          transform="translate(0 1.1)"
+          fill={shadowHex}
+          fillOpacity={(sunlit ? 0.72 : 0.86) * tf.depthFade}
+        />
+        <path
+          d={leafPath}
+          fill={pigmentHex}
+          fillOpacity={
+            (sunlit
+              ? 0.62 + tf.shade * (isActive ? 0.36 : 0.3)
+              : 0.26 + tf.shade * (isActive ? 0.48 : 0.36)) * tf.depthFade
+          }
+          stroke={sunlit ? "#f6ffe8" : pigmentHex}
+          strokeWidth={sunlit ? (isActive ? 0.5 : 0.3) : isActive ? 0.65 : 0.4}
+          strokeOpacity={(sunlit ? 0.28 + tf.shade * 0.25 : 0.48 + tf.shade * 0.38) * tf.depthFade}
+        />
+      </g>
+    );
+  };
+
   return (
     <g>
-      {/* Ground effect: soft dappled meadow shadow in Sunlit vs glowing bioluminescent rings in Pandora Night */}
+      {/* Ground effect: soft meadow shadow in Sunlit vs glowing bioluminescent rings in Pandora */}
       {sunlit ? (
         <ellipse
           cx={baseX + 3}
@@ -619,42 +859,77 @@ function PandoraTreeDrawing({
         </>
       )}
 
-      {/* Canopy atmospheric bloom (Pandora Night only, or gentle sunlit halo when active) */}
+      {/* Canopy atmospheric bloom */}
       {(!sunlit || isActive) && (
         <ellipse
-          cx={geom.canopyBounds.cx}
-          cy={geom.canopyBounds.cy}
-          rx={geom.canopyBounds.rx * 1.55}
-          ry={geom.canopyBounds.ry * 1.55}
+          cx={baseX + (topProj.sx - baseX) * 0.6}
+          cy={groundY - model.canopyEnvelope.cy}
+          rx={model.canopyEnvelope.rx * 1.5}
+          ry={model.canopyEnvelope.ry * 1.5}
           fill={`url(#${auraGradId})`}
           opacity={sunlit ? 0.35 : isActive ? 0.95 : 0.42 + glowOpacity * 0.45}
         />
       )}
 
-      {/* Hanging Tree-of-Souls tendrils (Pandora Night) */}
+      {/* Back-side tendrils (Pandora Night) */}
       {!sunlit &&
-        geom.tendrils.map((td, idx) => (
-          <line
-            key={`t-${idx}`}
-            x1={td.x}
-            y1={td.y1}
-            x2={td.x}
-            y2={td.y2}
-            stroke={td.color}
-            strokeWidth={isActive ? 1.0 : 0.75}
-            strokeOpacity={td.opacity}
-          />
-        ))}
+        model.tendrils.map((td, idx) => {
+          const p = proj(td.top);
+          if (p.z >= 0) return null;
+          return (
+            <line
+              key={`tb-${idx}`}
+              x1={p.sx}
+              y1={p.sy}
+              x2={p.sx}
+              y2={Math.min(groundY - 4, p.sy + td.len * p.persp)}
+              stroke={td.color}
+              strokeWidth={isActive ? 0.9 : 0.65}
+              strokeOpacity={td.opacity * 0.65}
+            />
+          );
+        })}
+
+      {/* Back-side branches & foliage (behind trunk) */}
+      {backBranches.map((br, idx) => (
+        <path
+          key={`bb-${idx}`}
+          d={br.d}
+          fill="none"
+          stroke={sunlit ? "#5a3e28" : "#64442b"}
+          strokeWidth={br.width}
+          strokeOpacity={br.opacity}
+          strokeLinecap="round"
+        />
+      ))}
+      {backTufts.map((tf, idx) => renderTuft(tf, `lb-${idx}`))}
+
+      {/* Back-side root flora */}
+      {projectedFlora
+        .filter((m) => m.z < 0)
+        .map((m, idx) =>
+          sunlit ? (
+            <circle key={`mb-${idx}`} cx={m.sx} cy={m.sy - 0.5} r={m.rP * 0.65} fill="#fef08a" fillOpacity={0.8} />
+          ) : (
+            <g key={`mb-${idx}`} opacity={0.78}>
+              <ellipse cx={m.sx} cy={m.sy + 0.5} rx={m.rP * 2.1} ry={m.rP * 0.9} fill="#41fff2" fillOpacity={0.2} />
+              <path
+                d={`M ${(m.sx - m.rP).toFixed(1)} ${m.sy.toFixed(1)} Q ${m.sx.toFixed(1)} ${(m.sy - m.rP * 1.4).toFixed(1)}, ${(m.sx + m.rP).toFixed(1)} ${m.sy.toFixed(1)} Z`}
+                fill="#9cfef5"
+              />
+            </g>
+          ),
+        )}
 
       {/* Tapered wooden trunk + flared roots */}
       <path
-        d={geom.trunkPath}
+        d={trunkPath}
         fill={sunlit ? "#6d4c33" : "#6e4a2d"}
         stroke={sunlit ? "#422b1a" : "#3c2614"}
         strokeWidth="0.6"
       />
       <path
-        d={geom.trunkHighlight}
+        d={trunkHighlight}
         fill="none"
         stroke={sunlit ? "#9e7452" : "#9f7048"}
         strokeWidth={detail === "full" ? 1.15 : 0.85}
@@ -662,10 +937,10 @@ function PandoraTreeDrawing({
         strokeLinecap="round"
       />
 
-      {/* Recursive wooden boughs */}
-      {geom.branches.map((br, idx) => (
+      {/* Front-side branches */}
+      {frontBranches.map((br, idx) => (
         <path
-          key={`b-${idx}`}
+          key={`bf-${idx}`}
           d={br.d}
           fill="none"
           stroke={sunlit ? "#6c4b31" : "#7b5435"}
@@ -675,72 +950,65 @@ function PandoraTreeDrawing({
         />
       ))}
 
-      {/* Signature Pandora sweeping cyan catenary silk hammock arcs under the boughs (Night only) */}
+      {/* Signature Pandora sweeping cyan catenary silk hammock arcs orbiting in 3D */}
       {!sunlit &&
-        geom.silks.map((sk, idx) => (
-          <path
-            key={`s-${idx}`}
-            d={sk.d}
-            fill="none"
-            stroke="#5ef5e8"
-            strokeWidth={isActive ? 0.85 : 0.62}
-            strokeOpacity={sk.opacity}
-          />
-        ))}
+        model.silks.map((sk, idx) => {
+          const pa = proj(sk.a);
+          const pb = proj(sk.b);
+          const midX = (pa.sx + pb.sx) / 2;
+          const midY = Math.min(groundY - 5, Math.max(pa.sy, pb.sy) + sk.sag);
+          return (
+            <path
+              key={`s-${idx}`}
+              d={`M ${pa.sx.toFixed(1)} ${pa.sy.toFixed(1)} Q ${midX.toFixed(1)} ${midY.toFixed(1)}, ${pb.sx.toFixed(1)} ${pb.sy.toFixed(1)}`}
+              fill="none"
+              stroke="#5ef5e8"
+              strokeWidth={isActive ? 0.85 : 0.62}
+              strokeOpacity={sk.opacity}
+            />
+          );
+        })}
 
-      {/* Organic pointed botanical leaf blades/fronds */}
-      {geom.tufts.map((tf, idx) => {
-        const w = tf.rx;
-        const h = tf.ry;
-        const leafPath =
-          tf.kind === "curtain"
-            ? `M 0 ${(-h * 0.9).toFixed(1)} Q ${(w * 1.1).toFixed(1)} 0, 0 ${(h * 1.15).toFixed(1)} Q ${(-w * 1.1).toFixed(1)} 0, 0 ${(-h * 0.9).toFixed(1)} Z`
-            : `M ${(-w * 1.15).toFixed(1)} 0 Q 0 ${(-h * 1.25).toFixed(1)}, ${(w * 1.15).toFixed(1)} 0 Q 0 ${(h * 1.1).toFixed(1)}, ${(-w * 1.15).toFixed(1)} 0 Z`;
-        return (
-          <g
-            key={`l-${idx}`}
-            transform={`translate(${tf.x.toFixed(1)} ${tf.y.toFixed(1)}) rotate(${tf.rot.toFixed(1)})`}
-          >
-            <path
-              d={leafPath}
-              transform="translate(0 1.1)"
-              fill={shadowHex}
-              fillOpacity={sunlit ? "0.72" : "0.86"}
+      {/* Front-side tendrils (Pandora Night) */}
+      {!sunlit &&
+        model.tendrils.map((td, idx) => {
+          const p = proj(td.top);
+          if (p.z < 0) return null;
+          return (
+            <line
+              key={`tf-${idx}`}
+              x1={p.sx}
+              y1={p.sy}
+              x2={p.sx}
+              y2={Math.min(groundY - 4, p.sy + td.len * p.persp)}
+              stroke={td.color}
+              strokeWidth={isActive ? 1.05 : 0.78}
+              strokeOpacity={td.opacity}
             />
-            <path
-              d={leafPath}
-              fill={pigmentHex}
-              fillOpacity={
-                sunlit
-                  ? 0.62 + tf.shade * (isActive ? 0.36 : 0.3)
-                  : 0.26 + tf.shade * (isActive ? 0.48 : 0.36)
-              }
-              stroke={sunlit ? "#f6ffe8" : pigmentHex}
-              strokeWidth={sunlit ? (isActive ? 0.5 : 0.3) : isActive ? 0.65 : 0.4}
-              strokeOpacity={sunlit ? 0.28 + tf.shade * 0.25 : 0.48 + tf.shade * 0.38}
-            />
-          </g>
-        );
-      })}
+          );
+        })}
+
+      {/* Front-side foliage (sweeps cleanly in front of trunk!) */}
+      {frontTufts.map((tf, idx) => renderTuft(tf, `lf-${idx}`))}
 
       {/* Crown fork jewel: sunlit dew crystal vs Pandora glowing spirit orb */}
       {sunlit ? (
         <>
-          <circle cx={geom.crownFork.x} cy={geom.crownFork.y} r={orbR * 1.15} fill="#ffffff" fillOpacity={0.35} />
-          <circle cx={geom.crownFork.x} cy={geom.crownFork.y} r={orbR * 0.62} fill="#fef9c3" stroke="#166534" strokeWidth="0.5" />
+          <circle cx={forkProj.sx} cy={forkProj.sy} r={orbR * 1.15} fill="#ffffff" fillOpacity={0.35} />
+          <circle cx={forkProj.sx} cy={forkProj.sy} r={orbR * 0.62} fill="#fef9c3" stroke="#166534" strokeWidth="0.5" />
         </>
       ) : (
         <>
           <circle
-            cx={geom.crownFork.x}
-            cy={geom.crownFork.y}
+            cx={forkProj.sx}
+            cy={forkProj.sy}
             r={orbR * 2.1}
             fill={pigmentHex}
             fillOpacity={isActive ? 0.45 : 0.24 + glowOpacity * 0.16}
           />
           <circle
-            cx={geom.crownFork.x}
-            cy={geom.crownFork.y}
+            cx={forkProj.sx}
+            cy={forkProj.sy}
             r={orbR * 0.9}
             fill="#ecfffb"
             fillOpacity={0.88}
@@ -748,50 +1016,154 @@ function PandoraTreeDrawing({
         </>
       )}
 
-      {/* Role-colored lineage blossoms on outer tips */}
-      {geom.blossoms.map((bl, idx) => (
-        <g key={`bl-${idx}`}>
-          {!sunlit && <circle cx={bl.x} cy={bl.y} r={bl.r * 1.9} fill={bl.color} fillOpacity={0.28} />}
+      {/* Role-colored lineage blossoms orbiting across 3D branch tips */}
+      {projectedBlossoms.map((bl, idx) => (
+        <g key={`bl-${idx}`} opacity={bl.z < 0 ? 0.68 : 1}>
+          {!sunlit && <circle cx={bl.sx} cy={bl.sy} r={bl.rP * 1.9} fill={bl.color} fillOpacity={0.28} />}
           <circle
-            cx={bl.x}
-            cy={bl.y}
-            r={sunlit ? bl.r * 0.92 : bl.r}
+            cx={bl.sx}
+            cy={bl.sy}
+            r={sunlit ? bl.rP * 0.92 : bl.rP}
             fill={bl.color}
             stroke={sunlit ? "#ffffff" : "none"}
             strokeWidth={sunlit ? "0.45" : "0"}
             fillOpacity={sunlit ? 0.95 : 0.92}
           />
-          <circle cx={bl.x} cy={bl.y} r={bl.r * 0.4} fill="#ffffff" fillOpacity={0.85} />
+          <circle cx={bl.sx} cy={bl.sy} r={bl.rP * 0.4} fill="#ffffff" fillOpacity={0.85} />
         </g>
       ))}
 
-      {/* Root flora: tiny wildflowers in Sunlit vs glowing cyan Pandora mushrooms at night */}
-      {geom.mushrooms.map((m, idx) =>
-        sunlit ? (
-          <g key={`m-${idx}`}>
-            <circle cx={m.x} cy={m.y - 0.5} r={m.r * 0.72} fill={idx % 2 === 0 ? "#fef08a" : "#fbcfe8"} fillOpacity={0.92} />
-            <circle cx={m.x} cy={m.y - 0.5} r={m.r * 0.28} fill="#ffffff" />
-          </g>
-        ) : (
-          <g key={`m-${idx}`}>
-            <ellipse cx={m.x} cy={m.y + 0.6} rx={m.r * 2.4} ry={m.r * 1.0} fill="#41fff2" fillOpacity={0.24} />
-            <path
-              d={`M ${(m.x - m.r).toFixed(1)} ${m.y.toFixed(1)} Q ${m.x.toFixed(1)} ${(m.y - m.r * 1.45).toFixed(1)}, ${(m.x + m.r).toFixed(1)} ${m.y.toFixed(1)} Z`}
-              fill="#9cfef5"
-              fillOpacity={0.92}
-            />
-          </g>
-        ),
-      )}
+      {/* Front-side root flora orbiting trunk roots */}
+      {projectedFlora
+        .filter((m) => m.z >= 0)
+        .map((m, idx) =>
+          sunlit ? (
+            <g key={`mf-${idx}`}>
+              <circle cx={m.sx} cy={m.sy - 0.5} r={m.rP * 0.72} fill={idx % 2 === 0 ? "#fef08a" : "#fbcfe8"} fillOpacity={0.94} />
+              <circle cx={m.sx} cy={m.sy - 0.5} r={m.rP * 0.28} fill="#ffffff" />
+            </g>
+          ) : (
+            <g key={`mf-${idx}`}>
+              <ellipse cx={m.sx} cy={m.sy + 0.6} rx={m.rP * 2.4} ry={m.rP * 1.0} fill="#41fff2" fillOpacity={0.26} />
+              <path
+                d={`M ${(m.sx - m.rP).toFixed(1)} ${m.sy.toFixed(1)} Q ${m.sx.toFixed(1)} ${(m.sy - m.rP * 1.45).toFixed(1)}, ${(m.sx + m.rP).toFixed(1)} ${m.sy.toFixed(1)} Z`}
+                fill="#9cfef5"
+                fillOpacity={0.94}
+              />
+            </g>
+          ),
+        )}
     </g>
+  );
+}
+
+/** Single interactive tree slot inside the 16-family skyline with independent 3D hover spin. */
+function AtlasTreeSlot({
+  item,
+  spec,
+  x,
+  groundY,
+  seedNorm,
+  model,
+  isActive,
+  isDimmed,
+  mode,
+  sunlit,
+  onHover,
+  onLeave,
+}: {
+  item: FamilyTelemetry;
+  spec: FamilyBotanicalSpec;
+  x: number;
+  groundY: number;
+  seedNorm: number;
+  model: TreeModel3D;
+  isActive: boolean;
+  isDimmed: boolean;
+  mode: CanopyMode;
+  sunlit: boolean;
+  onHover: () => void;
+  onLeave: () => void;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const yaw = useTurntableYaw(hovered, 1.05);
+  const glowOpacity = 0.25 + seedNorm * 0.75;
+
+  return (
+    <Link
+      to={`/families/${encodeURIComponent(item.family.id)}`}
+      onMouseEnter={() => {
+        setHovered(true);
+        onHover();
+      }}
+      onMouseLeave={() => {
+        setHovered(false);
+        onLeave();
+      }}
+      onFocus={() => {
+        setHovered(true);
+        onHover();
+      }}
+      onBlur={() => {
+        setHovered(false);
+        onLeave();
+      }}
+      className="cursor-pointer outline-none"
+    >
+      <g opacity={isDimmed ? 0.56 : 1}>
+        <PandoraTreeDrawing3D
+          model={model}
+          spec={spec}
+          baseX={x}
+          groundY={groundY}
+          glowOpacity={glowOpacity}
+          isActive={isActive}
+          detail="full"
+          gradPrefix="atlas"
+          mode={mode}
+          yaw={yaw}
+        />
+
+        {/* Family label below ground */}
+        <text
+          x={x}
+          y={groundY + 21}
+          textAnchor="middle"
+          fill={
+            sunlit
+              ? isActive
+                ? "#ffffff"
+                : "#edf7ea"
+              : isActive
+                ? spec.pigmentHex
+                : "#cbd5e1"
+          }
+          fontSize={isActive ? "10.5" : "9.5"}
+          fontFamily="var(--font-mono)"
+          fontWeight={isActive ? "700" : "500"}
+        >
+          {item.family.name}
+        </text>
+        <text
+          x={x}
+          y={groundY + 33}
+          textAnchor="middle"
+          fill={sunlit ? "#cbe0c6" : "#64748b"}
+          fontSize="8.2"
+          fontFamily="var(--font-mono)"
+        >
+          {item.count}
+        </text>
+      </g>
+    </Link>
   );
 }
 
 /**
  * Interactive botanical canopy panoramic showcase across all 16 families.
  * Automatically renders Sunlit Forest in Light Mode and Pandora Night in Dark
- * Mode (with a quick 1-click toggle right in the header), using each family's
- * real 3D Model Forest species & colors.
+ * Mode (with a quick 1-click toggle right in the header). Hovering any tree
+ * smoothly rotates it in true 3D around its trunk axis.
  */
 export function PandoraCanopyAtlas({
   families,
@@ -856,18 +1228,17 @@ export function PandoraCanopyAtlas({
     [activeItem],
   );
 
-  // Deterministic Pandora starfield + faint violet/cyan nebula sparks
   const stars = useMemo(() => {
     const out: { x: number; y: number; r: number; o: number; fill: string }[] = [];
     for (let i = 0; i < 84; i++) {
       const h = hash32(`pandora-star-${i}`);
-      const isNebula = (h % 19) === 0;
+      const isNebula = h % 19 === 0;
       out.push({
         x: (h % 1240) + 10,
         y: ((h >>> 10) % 150) + 6,
         r: isNebula ? 2.1 : ((h >>> 20) % 10) > 7 ? 1.35 : 0.85,
         o: isNebula ? 0.72 : 0.25 + ((h >>> 24) % 10) / 15,
-        fill: isNebula ? ((h & 1) ? "#e879f9" : "#41fff2") : "#f8fafc",
+        fill: isNebula ? (h & 1 ? "#e879f9" : "#41fff2") : "#f8fafc",
       });
     }
     return out;
@@ -875,7 +1246,7 @@ export function PandoraCanopyAtlas({
 
   const groundY = 232;
 
-  // Precompute procedural botanical trees so hover state changes stay instant
+  // Precompute 3D botanical tree models once per telemetry update
   const trees = useMemo(() => {
     return skyline.map((item, idx) => {
       const x = 48 + idx * ((1260 - 96) / Math.max(1, skyline.length - 1));
@@ -884,12 +1255,10 @@ export function PandoraCanopyAtlas({
       const spec = getFamilyBotanicalSpec(item.family.forestQuery);
       const totalRoles = Math.max(1, item.baseCount + item.derivCount + item.quantCount);
       const scale = 0.86 + sizeNorm * 0.56;
-      const geom = buildBotanicalTree({
+      const model = buildBotanicalTree3D({
         id: item.family.forestQuery,
         form: spec.form,
         pigmentHex: spec.pigmentHex,
-        baseX: x,
-        groundY,
         scale,
         seedNorm,
         baseShare: item.baseCount / totalRoles,
@@ -897,7 +1266,7 @@ export function PandoraCanopyAtlas({
         blossomCount: Math.min(12, Math.max(4, Math.round(4 + sizeNorm * 8))),
         detail: "full",
       });
-      return { item, spec, x, seedNorm, geom };
+      return { item, spec, x, seedNorm, model };
     });
   }, [skyline, maxCount, maxSeeders]);
 
@@ -1025,7 +1394,6 @@ export function PandoraCanopyAtlas({
 
           <rect width="1260" height="274" fill="url(#nf-pandora-sky)" />
 
-          {/* Sunlit daytime sun & rolling distant hills vs Pandora starfield */}
           {sunlit ? (
             <g>
               <circle cx="1075" cy="54" r="68" fill="url(#nf-day-sun)" />
@@ -1047,7 +1415,6 @@ export function PandoraCanopyAtlas({
 
           <rect x="0" y={groundY - 4} width="1260" height={274 - (groundY - 4)} fill="url(#nf-pandora-ground)" />
 
-          {/* Horizon line & mycelial / meadow path */}
           <line
             x1="0"
             y1={groundY - 4}
@@ -1065,64 +1432,25 @@ export function PandoraCanopyAtlas({
             />
           )}
 
-          {/* 16 Species-accurate forest trees */}
-          {trees.map(({ item, spec, x, seedNorm, geom }) => {
+          {/* 16 Species-accurate forest trees with independent 3D hover rotation */}
+          {trees.map(({ item, spec, x, seedNorm, model }) => {
             const isActive = activeItem?.family.id === item.family.id;
-            const glowOpacity = 0.25 + seedNorm * 0.75;
-
             return (
-              <Link
+              <AtlasTreeSlot
                 key={item.family.id}
-                to={`/families/${encodeURIComponent(item.family.id)}`}
-                onMouseEnter={() => setActiveId(item.family.id)}
-                onFocus={() => setActiveId(item.family.id)}
-                className="cursor-pointer outline-none"
-              >
-                <g opacity={activeId && !isActive ? 0.56 : 1}>
-                  <PandoraTreeDrawing
-                    geom={geom}
-                    spec={spec}
-                    baseX={x}
-                    groundY={groundY}
-                    glowOpacity={glowOpacity}
-                    isActive={isActive}
-                    detail="full"
-                    gradPrefix="atlas"
-                    mode={mode}
-                  />
-
-                  {/* Family label below ground */}
-                  <text
-                    x={x}
-                    y={groundY + 21}
-                    textAnchor="middle"
-                    fill={
-                      sunlit
-                        ? isActive
-                          ? "#ffffff"
-                          : "#edf7ea"
-                        : isActive
-                          ? spec.pigmentHex
-                          : "#cbd5e1"
-                    }
-                    fontSize={isActive ? "10.5" : "9.5"}
-                    fontFamily="var(--font-mono)"
-                    fontWeight={isActive ? "700" : "500"}
-                  >
-                    {item.family.name}
-                  </text>
-                  <text
-                    x={x}
-                    y={groundY + 33}
-                    textAnchor="middle"
-                    fill={sunlit ? "#cbe0c6" : "#64748b"}
-                    fontSize="8.2"
-                    fontFamily="var(--font-mono)"
-                  >
-                    {item.count}
-                  </text>
-                </g>
-              </Link>
+                item={item}
+                spec={spec}
+                x={x}
+                groundY={groundY}
+                seedNorm={seedNorm}
+                model={model}
+                isActive={isActive}
+                isDimmed={Boolean(activeId && !isActive)}
+                mode={mode}
+                sunlit={sunlit}
+                onHover={() => setActiveId(item.family.id)}
+                onLeave={() => setActiveId((prev) => (prev === item.family.id ? null : prev))}
+              />
             );
           })}
         </svg>
@@ -1186,19 +1514,24 @@ export function PandoraCanopyAtlas({
 }
 
 /**
- * Miniature species-accurate Canopy portrait inside each FamilyCard.
- * Automatically matches Sunlit Forest in Light Mode and Pandora Night in Dark Mode.
+ * Miniature species-accurate 3D Canopy portrait inside each FamilyCard.
+ * Smoothly rotates in 3D when the card or canopy preview is hovered.
  */
 export function FamilyCanopyMini({
   item,
   modeOverride,
+  spinning = false,
 }: {
   item: FamilyTelemetry;
   modeOverride?: CanopyMode | null;
+  spinning?: boolean;
 }) {
   const { resolved: siteTheme } = useTheme();
   const mode: CanopyMode = modeOverride ?? (siteTheme === "light" ? "sunlit" : "pandora");
   const sunlit = mode === "sunlit";
+  const [localHover, setLocalHover] = useState(false);
+  const yaw = useTurntableYaw(spinning || localHover, 1.15);
+
   const spec = useMemo(
     () => getFamilyBotanicalSpec(item.family.forestQuery),
     [item.family.forestQuery],
@@ -1206,14 +1539,12 @@ export function FamilyCanopyMini({
   const seedHash = useMemo(() => hash32(item.family.id), [item.family.id]);
   const seedNorm = Math.min(1, Math.log1p(item.seeders) / 6);
   const totalRoles = Math.max(1, item.baseCount + item.derivCount + item.quantCount);
-  const geom = useMemo(
+  const model = useMemo(
     () =>
-      buildBotanicalTree({
+      buildBotanicalTree3D({
         id: item.family.forestQuery,
         form: spec.form,
         pigmentHex: spec.pigmentHex,
-        baseX: 120,
-        groundY: 62,
         scale: 1.22,
         seedNorm,
         baseShare: item.baseCount / totalRoles,
@@ -1232,6 +1563,8 @@ export function FamilyCanopyMini({
       preserveAspectRatio="xMidYMid meet"
       className="w-full h-[76px] block select-none overflow-visible"
       aria-hidden="true"
+      onMouseEnter={() => setLocalHover(true)}
+      onMouseLeave={() => setLocalHover(false)}
     >
       <defs>
         <linearGradient id={`${miniPrefix}-sky`} x1="0" y1="0" x2="0" y2="1">
@@ -1253,7 +1586,6 @@ export function FamilyCanopyMini({
       <rect x="-120" y="0" width="480" height="76" fill={`url(#${miniPrefix}-sky)`} />
       {sunlit && <rect x="-120" y="59" width="480" height="17" fill="#4f703f" />}
 
-      {/* Sunlit tiny sun + cloud vs night stars */}
       {sunlit ? (
         <g>
           <circle cx="206" cy="14" r="7" fill="#fffbeb" fillOpacity="0.72" />
@@ -1281,16 +1613,17 @@ export function FamilyCanopyMini({
         strokeWidth="0.8"
       />
 
-      <PandoraTreeDrawing
-        geom={geom}
+      <PandoraTreeDrawing3D
+        model={model}
         spec={spec}
         baseX={120}
         groundY={62}
         glowOpacity={0.35 + seedNorm * 0.65}
-        isActive={false}
+        isActive={spinning || localHover}
         detail="mini"
         gradPrefix={miniPrefix}
         mode={mode}
+        yaw={yaw}
       />
 
       {/* Left: real forest species · Right: live seeders */}
