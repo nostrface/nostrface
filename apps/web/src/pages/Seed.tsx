@@ -20,6 +20,7 @@ import {
   Copy,
   Database,
   HardDrive,
+  Heart,
   HeartHandshake,
   Pause,
   Play,
@@ -417,6 +418,13 @@ export default function Seed() {
                 </>
               )}
             </button>
+            <Link
+              to="/donate"
+              className="inline-flex items-center gap-1.5 rounded border border-warn/45 bg-warn-tint/50 px-3 py-1.5 font-mono text-[11px] font-semibold text-warn hover:bg-warn hover:text-on-primary transition-colors"
+            >
+              <Heart className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Sponsor Infra</span>
+            </Link>
             <Link
               to="/swarm"
               className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel-subtle px-3 py-1.5 font-mono text-[11px] font-semibold text-ink hover:border-primary hover:text-primary transition-colors"

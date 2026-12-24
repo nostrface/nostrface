@@ -13,6 +13,7 @@ import {
   Flame,
   GitBranch,
   Globe,
+  Heart,
   HeartHandshake,
   Layers,
   Menu,
@@ -147,6 +148,13 @@ const NAV_DROPDOWNS: NavDropdownGroup[] = [
         descKey: "shell.nav.desc.publish",
         icon: <Upload className="w-3.5 h-3.5 text-info shrink-0" aria-hidden="true" />,
         match: (p) => p === "/publish",
+      },
+      {
+        to: "/donate",
+        labelKey: "shell.footer.donate",
+        descKey: "shell.nav.desc.donate",
+        icon: <Heart className="w-3.5 h-3.5 text-warn shrink-0" aria-hidden="true" />,
+        match: (p) => p === "/donate" || p === "/donation",
       },
     ],
   },
@@ -462,6 +470,19 @@ export default function TopNavBar() {
               /
             </kbd>
           </button>
+
+          <Link
+            to="/donate"
+            className={`hidden xl:inline-flex items-center gap-1.5 rounded border px-2 py-1.5 font-mono text-[11px] transition-colors ${
+              location.pathname === "/donate" || location.pathname === "/donation"
+                ? "border-warn bg-warn-tint text-warn"
+                : "border-edge bg-panel-subtle text-ink-dim hover:border-warn/60 hover:text-warn"
+            }`}
+            title={t("shell.nav.desc.donate")}
+          >
+            <Heart className="w-3.5 h-3.5 text-warn" aria-hidden="true" />
+            <span>{t("shell.footer.donate")}</span>
+          </Link>
 
           <button
             type="button"
