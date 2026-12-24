@@ -315,6 +315,8 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
   let position: [number, number, number] = [0, 0, 0];
   let scene: CoopSceneId = "forest";
   let squadGroupId: string | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let livePool: RelayPool | null = null;
 
   const peers = new Map<string, CoopPeer>();
   const marks = new Map<string, Set<string>>(); // infoHash → set of sids (self included)
@@ -378,6 +380,12 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
 
   function tick(): void {
     if (!isTabActive()) return;
+    // Auto-reconnect if all sockets dropped while co-explore is active
+    if (livePool && livePool.connectedRelays.length === 0) {
+      stop();
+      if (enabled) void startSession();
+      return;
+    }
     const t = now();
     let dropped = false;
     for (const [sid, peer] of peers) {
@@ -404,6 +412,10 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
   }
 
   function stop(): void {
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
     if (interval !== null) {
       clearTimer(interval);
       interval = null;
@@ -415,6 +427,7 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
     presenceSub = markSub = pulseSub = squadSub = null;
     transport?.close();
     transport = null;
+    livePool = null;
     connectPromise = null;
     peers.clear();
     notifyPeers();
@@ -493,10 +506,13 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
  // the injected factory always receives the
  // resolved relay pool (app-configured relays, falling back to the
  // store.ts DEFAULT_RELAYS production pool) — never an empty list.
+      livePool = null;
       transport = factory(options.relays ?? defaultRelays());
     } else {
       const relays = options.relays ?? defaultRelays();
-      const pool = new RelayPool(relays, { timeoutMs: 4000 });
+      // 6s connect window + auto-reconnect so heavy WebGL init never stalls co-explore
+      const pool = new RelayPool(relays, { timeoutMs: 6_000 });
+      livePool = pool;
       transport = {
         connect: () => pool.connect().catch(() => undefined),
         publish: (event) => pool.publish(event),
@@ -511,9 +527,25 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
 
    /** Await relay connection, then open subscriptions + start the 2s ticker. */
   async function startSession(): Promise<void> {
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
     const tr = ensureTransport();
     await connectPromise;
     if (!enabled || transport !== tr) return; // disabled/disposed while connecting
+    // If all relays timed out (e.g. main thread blocked during WebGL init), retry cleanly
+    if (livePool && livePool.connectedRelays.length === 0) {
+      transport.close();
+      transport = null;
+      livePool = null;
+      connectPromise = null;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (enabled && !transport) void startSession();
+      }, 2_500);
+      return;
+    }
     start();
   }
 

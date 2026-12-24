@@ -122,18 +122,30 @@ export class RelayPool {
               reject(err as Error);
               return;
             }
-            const timer = setTimeout(() => {
-              ws.terminate?.();
-              ws.close();
-              reject(new Error(`relay connect timeout: ${url}`));
-            }, this.timeoutMs);
-            ws.onopen = () => {
+            let settled = false;
+            const acceptOpen = () => {
+              if (settled) return;
+              settled = true;
               clearTimeout(timer);
               this.sockets.set(url, ws);
               this.attach(url, ws);
               resolve();
             };
+            const timer = setTimeout(() => {
+              if ((ws as { readyState?: number }).readyState === 1) {
+                acceptOpen();
+                return;
+              }
+              if (settled) return;
+              settled = true;
+              ws.terminate?.();
+              ws.close();
+              reject(new Error(`relay connect timeout: ${url}`));
+            }, this.timeoutMs);
+            ws.onopen = acceptOpen;
             ws.onerror = (err) => {
+              if (settled) return;
+              settled = true;
               clearTimeout(timer);
               reject(err instanceof Error ? err : new Error(`relay connect error: ${url}`));
             };
