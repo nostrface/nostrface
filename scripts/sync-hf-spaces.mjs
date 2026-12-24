@@ -859,10 +859,20 @@ export function extractStaticCrawlRefs(text, currentPath = "/", contentType = "t
       add(m[1] || m[2] || m[3], { allowExtensionless: false });
     }
     // 5. Root-relative or `./`-relative static asset strings inside inline scripts or HTML-escaped JSON props (`&#34;./data/foo.csv&#34;`)
+    let sawDataDir = false;
     for (const m of text.matchAll(
       /(?:["']|&#34;|&quot;)(\.?\/(?:_astro|_next\/static|assets|scripts|static|data|images|img|fonts|media|chunks|js|css|pdf)\/[A-Za-z0-9._/@%+-]+\.(?:js|mjs|css|json|csv|tsv|svg|png|jpe?g|webp|gif|avif|ico|woff2?|ttf|otf|wasm|txt|xml|pdf))(?:["']|&#34;|&quot;)/gi,
     )) {
+      if (/^\.?\/data\//i.test(m[1])) sawDataDir = true;
       add(m[1], { allowExtensionless: false });
+    }
+    // 5b. Bare data filenames (`'aggregated-loss-data.csv'`) when the page references `/data/`
+    if (sawDataDir) {
+      for (const m of text.matchAll(
+        /(?:["']|&#34;|&quot;)([A-Za-z0-9._-]{2,120}\.(?:csv|tsv|json))(?:["']|&#34;|&quot;)/gi,
+      )) {
+        add(`/data/${m[1]}`, { allowExtensionless: false });
+      }
     }
     // 6. Local <a href="..."> pointing to explicit .html or static downloadable assets (e.g. .pdf/.csv)
     for (const m of text.matchAll(/<a\b[^>]{0,500}\bhref\s*=\s*(?:"([^"]{1,300})"|'([^']{1,300})')/gi)) {
