@@ -68,34 +68,26 @@ const SPONSOR_TIERS: readonly SponsorTier[] = [
   },
 ];
 
-const MONTHLY_FUNDED_USD = 0;
-const MONTHLY_CORE_USD = 45;
-const MONTHLY_TARGET_USD = 140;
-
-const INFRA_BILL_ITEMS = [
+const INFRA_PILLARS = [
   {
-    label: "3× Nostr Relays + Tor .onion (UK · US · DE)",
-    detail: "Primary relay, 15m swarm tracker scraper, Tor v3 mirror & Nsite publisher",
-    cost: 18,
-    tone: "info" as const,
+    label: "3× Global Nostr Relays + Tor .onion",
+    detail: "Geographically distributed relays (EU · US · DE), 15m swarm tracker scraper, vanity Tor v3 mirror & Nsite gateway",
+    tag: "RELAY FLEET",
   },
   {
-    label: "4-Lane Zero-Disk Archiver + Weight X-Ray (FR)",
-    detail: "3 vCPU · 8 GB RAM · 400 GB SSD · 32 TB egress hashing 780 GB GLM-5.4 & 4,000+ repos",
-    cost: 10,
-    tone: "ok" as const,
+    label: "4-Lane Zero-Disk Archiver + Weight X-Ray",
+    detail: "Continuous streaming SHA-256 hashing of 70B–780B checkpoints (including GLM-5.4) + automated tensor forensic scans",
+    tag: "ARCHIVER",
   },
   {
-    label: "Edge Workers + Domain + Weekly Bitcoin Anchoring",
-    detail: "Cloudflare Edge, WebSeed bridge & Bitcoin mainnet OP_RETURN genesis checkpoints",
-    cost: 17,
-    tone: "warn" as const,
+    label: "Dedicated 1 Gbit/s Endangered Seedboxes",
+    detail: "High-bandwidth SSD storage pinning endangered (<3 seeder), uncensored, and massive open-weight swarms 24/7",
+    tag: "SEEDING",
   },
   {
-    label: "Expansion: 2× 1.4 TB 1 Gbit/s Endangered Seedboxes",
-    detail: "Dedicated SSD boxes (~$48/mo ea) pinning <3 seeder 70B–671B open weights 24/7",
-    cost: 95,
-    tone: "primary" as const,
+    label: "Edge Workers + Weekly Bitcoin Anchoring",
+    detail: "Zero-tracking edge delivery, BEP-19 WebSeed bridge & mainnet Bitcoin OP_RETURN genesis checkpoints",
+    tag: "IMMUTABILITY",
   },
 ];
 
@@ -243,8 +235,6 @@ export default function Donate() {
   }, [memo]);
 
   const lnQrValue = invoice ? `lightning:${invoice}`.toUpperCase() : `lightning:${LIGHTNING_ADDRESS}`;
-  const fundedPct = Math.min(100, Math.round((MONTHLY_FUNDED_USD / MONTHLY_TARGET_USD) * 100));
-  const coreMarkerPct = Math.round((MONTHLY_CORE_USD / MONTHLY_TARGET_USD) * 100);
 
   return (
     <main className="mx-auto max-w-[960px] px-4 sm:px-6 py-8 sm:py-10 space-y-6">
@@ -252,85 +242,51 @@ export default function Donate() {
       <div className="space-y-2.5">
         <div className="inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-widest text-primary">
           <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>0 VC · 0 TOKEN · 0 KYC · JUST SERVER BILLS</span>
+          <span>0 VC · 0 TOKEN · 0 KYC · 100% COMMUNITY INFRASTRUCTURE</span>
         </div>
         <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-ink">
           {t("home.donate.title")}
         </h1>
         <p className="text-sm sm:text-base text-ink-dim leading-relaxed max-w-2xl">
           NostrFace is independent, MIT-licensed, and runs with zero ads, zero paywalls, and zero
-          fiat KYC rails. Every satoshi and piconero goes directly to keeping our 4 cloud servers,
+          fiat KYC rails. Every satoshi and piconero goes directly to keeping our global relays,
           Tor <code className="text-ink">.onion</code> mirror, 4-lane zero-disk archiver, and
           endangered-weight seedboxes online.
         </p>
       </div>
 
-      {/* Transparent Monthly Server Bill Bar */}
+      {/* Live Infrastructure Fleet Breakdown (no awkward $0 counter) */}
       <Panel className="p-5 sm:p-6 space-y-4">
-        <div className="flex items-end justify-between gap-4 flex-wrap">
-          <div className="space-y-1">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="space-y-0.5">
             <div className="font-mono text-[10px] font-semibold uppercase tracking-widest text-info">
-              TRANSPARENT MONTHLY INFRASTRUCTURE BILL
+              WHAT YOUR SUPPORT KEEPS ONLINE
             </div>
-            <h2 className="font-display text-xl font-bold text-ink">
-              <span className="text-primary tabular-nums">${MONTHLY_FUNDED_USD}</span>
-              <span className="text-ink-faint font-normal"> / </span>
-              <span className="tabular-nums">${MONTHLY_TARGET_USD}</span>
-              <span className="font-mono text-xs font-normal text-ink-dim ml-2">per month</span>
+            <h2 className="font-display text-lg sm:text-xl font-bold text-ink">
+              Independent Swarm Infrastructure
             </h2>
           </div>
-          <div className="flex items-center gap-3 font-mono text-[11px] text-ink-dim">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-ok" aria-hidden="true" />
-              Core baseline: <strong className="text-ink">${MONTHLY_CORE_USD}/mo</strong>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-primary" aria-hidden="true" />
-              +2× 1.4 TB seedboxes: <strong className="text-ink">$95/mo</strong>
-            </span>
-          </div>
+          <span className="rounded border border-primary/35 bg-primary-tint px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-primary">
+            100% Infra & Open-Source
+          </span>
         </div>
 
-        {/* Segmented progress bar with core baseline tick */}
-        <div className="relative">
-          <div className="h-3 w-full rounded-full bg-panel-elevated border border-edge overflow-hidden">
-            <div
-              className="h-full bg-primary transition-all duration-500"
-              style={{ width: `${Math.max(fundedPct, 1.5)}%` }}
-            />
-          </div>
-          <div
-            className="absolute top-0 bottom-0 w-[2px] bg-warn/85"
-            style={{ left: `${coreMarkerPct}%` }}
-            title={`Core 4-server baseline: $${MONTHLY_CORE_USD}/mo`}
-          />
-          <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-ink-faint">
-            <span>$0 (100% self-funded today)</span>
-            <span className="text-warn">↑ ${MONTHLY_CORE_USD}/mo core fleet</span>
-            <span>${MONTHLY_TARGET_USD}/mo w/ 2.8 TB 1 Gbit/s seedboxes</span>
-          </div>
-        </div>
-
-        {/* Line-item breakdown */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-          {INFRA_BILL_ITEMS.map((row) => (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {INFRA_PILLARS.map((row) => (
             <div
               key={row.label}
-              className="rounded border border-edge bg-panel-subtle px-3.5 py-2.5 flex items-start justify-between gap-3"
+              className="rounded border border-edge bg-panel-subtle px-3.5 py-3 space-y-1"
             >
-              <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center justify-between gap-2">
                 <div className="font-mono text-xs font-semibold text-ink">{row.label}</div>
-                <div className="font-mono text-[10px] text-ink-dim leading-snug">{row.detail}</div>
+                <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-primary shrink-0">
+                  {row.tag}
+                </span>
               </div>
-              <span className="font-mono text-xs font-bold text-primary tabular-nums shrink-0">
-                ${row.cost}/mo
-              </span>
+              <div className="font-mono text-[11px] text-ink-dim leading-relaxed">{row.detail}</div>
             </div>
           ))}
         </div>
-        <p className="font-mono text-[10px] text-ink-faint">
-          Plus local DGX Spark homelab power & NVMe donated by maintainer for seeding 400B–780B checkpoints.
-        </p>
       </Panel>
 
       {/* Preset Sponsorship Claim Tiers */}
