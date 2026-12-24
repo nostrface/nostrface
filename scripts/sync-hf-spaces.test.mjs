@@ -9,12 +9,16 @@ import {
   DEFAULT_HF_ORIGIN,
   NAMED_NSITE_KIND,
   STATIC_SPACE_ALLOWLIST,
+  assertSpaceMeta,
   assertStaticSpaceMeta,
+  extractStaticCrawlRefs,
   findSpaceRecipe,
   injectNostrFaceMirrorBar,
   injectReadonlySnapshotShim,
+  isDynamicAppHtml,
   isValidNsiteDTag,
   namedNsiteUrl,
+  probeDockerStaticSpace,
   pubkeyHexToBase36,
   resolveSpaceHost,
   sha256Hex,
@@ -365,4 +369,163 @@ test("injectNostrFaceMirrorBar and injectReadonlySnapshotShim are idempotent", (
   assert.ok(once.includes("#39ff88"));
   assert.ok(once.includes("hf:OpenEvals/local-llm-leaderboard"));
   assert.equal(injectNostrFaceMirrorBar(once, { repoId: "OpenEvals/local-llm-leaderboard" }), once);
+});
+
+test("isDynamicAppHtml rejects Gradio/Streamlit/sleeping apps and accepts static HTML", () => {
+  assert.equal(isDynamicAppHtml("<!doctype html><html><body><h1>Smol Playbook</h1></body></html>"), null);
+  assert.match(
+    isDynamicAppHtml("<!doctype html><html><body><gradio-app src='/'></gradio-app></body></html>") || "",
+    /Gradio/,
+  );
+  assert.match(
+    isDynamicAppHtml("<!doctype html><html><head><script src='/_stcore/static/js/main.js'></script></head><body></body></html>") || "",
+    /Streamlit/,
+  );
+  assert.match(
+    isDynamicAppHtml("<html><body>Your space is sleeping</body></html>") || "",
+    /sleeping/,
+  );
+});
+
+test("extractStaticCrawlRefs parses HTML, CSS, and JS ES imports while skipping templates & external URLs", () => {
+  const html = `
+    <!doctype html><html><head>
+      <link rel="stylesheet" href="/_astro/index.css">
+      <script type="module" src="/_astro/page.js"></script>
+      <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+    </head><body>
+      <img src="/_astro/hero.png" srcset="/_astro/hero.webp 1x, /_astro/hero@2x.webp 2x">
+      <script>
+        const p = "/data/aime25_perf.csv";
+        const dyn = \`/data/\${model.logo}-logo.svg\`;
+      </script>
+    </body></html>`;
+  const htmlRefs = extractStaticCrawlRefs(html, "/", "text/html");
+  assert.ok(htmlRefs.includes("/_astro/index.css"));
+  assert.ok(htmlRefs.includes("/_astro/page.js"));
+  assert.ok(htmlRefs.includes("/_astro/hero.png"));
+  assert.ok(htmlRefs.includes("/_astro/hero.webp"));
+  assert.ok(htmlRefs.includes("/_astro/hero@2x.webp"));
+  assert.ok(htmlRefs.includes("/data/aime25_perf.csv"));
+  assert.ok(!htmlRefs.some((r) => r.includes("cdn.jsdelivr")));
+  assert.ok(!htmlRefs.some((r) => r.includes("${")));
+
+  const js = `
+    import"./mermaid-zoom.BOvgh_Y0.js";
+    import{_ as h}from"./preload-helper.CLcXU_4U.js";
+    const deps=["_astro/mermaid.core.p8RhKO_W.js"];
+    import("./lazy-chunk.js");
+  `;
+  const jsRefs = extractStaticCrawlRefs(js, "/_astro/page.js", "application/javascript");
+  assert.ok(jsRefs.includes("/_astro/mermaid-zoom.BOvgh_Y0.js"));
+  assert.ok(jsRefs.includes("/_astro/preload-helper.CLcXU_4U.js"));
+  assert.ok(jsRefs.includes("/_astro/mermaid.core.p8RhKO_W.js"));
+  assert.ok(jsRefs.includes("/_astro/lazy-chunk.js"));
+});
+
+test("syncOneSpace auto-crawls static-built sdk=docker Spaces and rejects Gradio docker Spaces", async () => {
+  const sk = generateSecretKey();
+  const host = "https://" + "huggingfacetb-smol-training-playbook.hf.space";
+  const indexHtml =
+    '<!doctype html><html><head><link rel="stylesheet" href="/_astro/app.css"><script type="module" src="/_astro/main.js"></script></head><body><h1>Smol Training Playbook</h1><img src="/thumb.png"><iframe src="/embeds/fake.html"></iframe><script>fetch("/data/loss.csv");fetch("/missing.js");</script></body></html>';
+  const assets = new Map([
+    [`${host}/`, { status: 200, ct: "text/html; charset=utf-8", body: indexHtml, lm: "Wed, 16 Dec 2026 10:32:22 GMT" }],
+    [`${host}/_astro/app.css`, { status: 200, ct: "text/css", body: "body{background:url('../fonts/inter.woff2')}" }],
+    [`${host}/fonts/inter.woff2`, { status: 200, ct: "font/woff2", body: "WOFF2DATA" }],
+    [`${host}/_astro/main.js`, { status: 200, ct: "application/javascript", body: 'import "./chunk.js";console.log(1);' }],
+    [`${host}/_astro/chunk.js`, { status: 200, ct: "application/javascript", body: "export const x=42;" }],
+    [`${host}/thumb.png`, { status: 200, ct: "image/png", body: "PNGDATA" }],
+    [`${host}/data/loss.csv`, { status: 200, ct: "text/csv", body: "step,loss\n1,2.3\n" }],
+    // SPA HTML fallback for nonexistent JS or fake `.html` routes should be skipped cleanly!
+    [`${host}/missing.js`, { status: 200, ct: "text/html; charset=utf-8", body: indexHtml }],
+    [`${host}/embeds/fake.html`, { status: 200, ct: "text/html; charset=utf-8", body: indexHtml }],
+  ]);
+
+  const uploadedBodies = new Map();
+  let publishedEvent = null;
+
+  const fakeFetch = async (url, init = {}) => {
+    const method = (init.method || "GET").toUpperCase();
+    if (url === `${DEFAULT_HF_ORIGIN}/api/spaces/HuggingFaceTB/smol-training-playbook`) {
+      return new Response(
+        JSON.stringify({
+          sdk: "docker",
+          sha: "deadbeef1234",
+          lastModified: "2026-12-16T10:32:22.000Z",
+          cardData: { title: "The Smol Training Playbook" },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url === `${DEFAULT_HF_ORIGIN}/api/spaces/org/gradio-docker`) {
+      return new Response(
+        JSON.stringify({ sdk: "docker", sha: "1111", lastModified: "2026-12-20T00:00:00Z" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url === "https://org-gradio-docker.hf.space/") {
+      return new Response(
+        "<!doctype html><html><body><gradio-app></gradio-app></body></html>",
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }
+    if (assets.has(url)) {
+      const a = assets.get(url);
+      const headers = { "content-type": a.ct };
+      if (a.lm) headers["last-modified"] = a.lm;
+      return new Response(a.body, { status: a.status, headers });
+    }
+    if (url.startsWith(`${DEFAULT_BLOSSOM_SERVER}/`) && method === "HEAD") {
+      return new Response(null, { status: 404 });
+    }
+    if (url === `${DEFAULT_BLOSSOM_SERVER}/upload` && method === "PUT") {
+      const buf = Buffer.from(init.body);
+      uploadedBodies.set(sha256Hex(buf), buf.toString("utf8"));
+      return new Response(JSON.stringify({ sha256: sha256Hex(buf) }), { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  assert.equal(
+    assertSpaceMeta({ sdk: "docker", sha: "abc" }, "HuggingFaceTB/smol-training-playbook", "auto").resolvedMode,
+    "docker-static-crawl",
+  );
+
+  const res = await syncOneSpace(
+    { repoId: "HuggingFaceTB/smol-training-playbook", dTag: "smol-play", mode: "auto" },
+    {
+      hfOrigin: DEFAULT_HF_ORIGIN,
+      blossomServer: DEFAULT_BLOSSOM_SERVER,
+      sk,
+      enforcePublicCaps: true,
+      fetchImpl: fakeFetch,
+      publishEvent: async (ev) => {
+        publishedEvent = ev;
+      },
+    },
+  );
+
+  assert.equal(res.status, "synced");
+  assert.equal(res.mode, "docker-static-crawl");
+  assert.equal(res.filesCount, 7); // index.html + app.css + inter.woff2 + main.js + chunk.js + thumb.png + loss.csv (missing.js skipped!)
+  assert.ok(publishedEvent && verifyEvent(publishedEvent));
+  assert.equal(publishedEvent.tags.find((t) => t[0] === "snapshot_mode")?.[1], "docker-readonly");
+  const paths = publishedEvent.tags.filter((t) => t[0] === "path").map((t) => t[1]);
+  assert.ok(paths.includes("/index.html"));
+  assert.ok(paths.includes("/_astro/chunk.js"));
+  assert.ok(paths.includes("/fonts/inter.woff2"));
+  assert.ok(!paths.includes("/missing.js"));
+
+  await assert.rejects(
+    () =>
+      syncOneSpace(
+        { repoId: "org/gradio-docker", dTag: "gradio-doc", mode: "auto" },
+        { hfOrigin: DEFAULT_HF_ORIGIN, sk, fetchImpl: fakeFetch },
+      ),
+    /Gradio runtime requires a live Python backend/,
+  );
+  await assert.rejects(
+    () => probeDockerStaticSpace("org/gradio-docker", fakeFetch),
+    /Gradio runtime/,
+  );
 });

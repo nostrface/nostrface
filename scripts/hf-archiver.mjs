@@ -72,6 +72,7 @@ const {
   fetchHfSpaceMeta,
   findSpaceRecipe,
   isValidNsiteDTag,
+  probeDockerStaticSpace,
   suggestSpaceDTag,
   syncOneSpace,
 } = await import(pathToFileURL(path.join(__dirname, "sync-hf-spaces.mjs")).href);
@@ -1856,9 +1857,12 @@ async function enqueueSpace({ spaceId, dTag = "", revision = "main", source = "u
       `Invalid NIP-5A d-tag "${resolvedDTag}" (must be 1–13 lowercase alphanumeric/hyphen chars, no trailing hyphen)`,
     );
   }
-  const mode = recipe?.mode === "docker-snapshot" ? "docker-snapshot" : "static";
-  // Pre-validate public visibility & SDK (rejects private, 404, or unsupported Gradio/Docker Spaces upfront)
+  const mode = recipe?.mode || "auto";
+  // Pre-validate public visibility & SDK (accepts sdk="static" and static-built sdk="docker" Spaces; rejects Gradio/Streamlit/GPU upfront)
   const meta = await fetchHfSpaceMeta(spaceId, fetch, undefined, mode);
+  if (!recipe && meta.resolvedMode === "docker-static-crawl") {
+    await probeDockerStaticSpace(spaceId, fetch);
+  }
 
   const dup = state.jobs.find(
     (j) =>
@@ -1883,6 +1887,7 @@ async function enqueueSpace({ spaceId, dTag = "", revision = "main", source = "u
     subpath: null,
     type: "space",
     dTag: resolvedDTag,
+    spaceMode: recipe?.mode || meta.resolvedMode || "static",
     revision: revision || "main",
     commitSha: (meta.sha || revision || "main").slice(0, 12),
     source,
@@ -2428,7 +2433,7 @@ async function processSpaceJob(job, sk) {
     : {
         repoId: job.repoId,
         dTag: job.dTag || suggestSpaceDTag(job.repoId),
-        mode: "static",
+        mode: job.spaceMode || "auto",
       };
 
   const res = await syncOneSpace(entry, {

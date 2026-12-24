@@ -40,8 +40,11 @@ export const DEFAULT_RELAYS = (
   .map((s) => s.trim())
   .filter(Boolean);
 
-export const PUBLIC_SPACE_MAX_FILES = 200;
+export const PUBLIC_SPACE_MAX_FILES = 350;
 export const PUBLIC_SPACE_MAX_BYTES = 100 * 1024 * 1024; // 100 MiB
+const DOCKER_CRAWL_MAX_HTML_PAGES = 20;
+const DOCKER_CRAWL_CONCURRENCY = 6;
+const DOCKER_CRAWL_MAX_SINGLE_FILE_BYTES = 20 * 1024 * 1024; // 20 MiB per crawled asset (skips huge PDF books)
 
 const USER_AGENT = "nostrface-spaces-mirror/1.1";
 const HF_SPACE_HOST_RE = /^https:\/\/[a-z0-9][a-z0-9-]{0,120}\.hf\.space$/i;
@@ -349,6 +352,8 @@ function hfHeaders() {
  * Validate Hugging Face Space metadata against the entry's expected mode:
  * - `"static"`: strictly requires `sdk === "static"`
  * - `"docker-snapshot"`: requires `sdk === "docker"` (or `"static"`) and public access
+ * - `"docker-static-crawl"`: requires `sdk === "docker"` (or `"static"`) and public access
+ * - `"auto"`: accepts `sdk === "static"` or `sdk === "docker"` (which falls back to static-HTML crawl)
  */
 export function assertSpaceMeta(meta, repoId, mode = "static") {
   if (!meta || typeof meta !== "object") {
@@ -358,16 +363,29 @@ export function assertSpaceMeta(meta, repoId, mode = "static") {
     throw new Error(`Space ${repoId} is private or gated`);
   }
   const sdk = String(meta.sdk || "").trim().toLowerCase();
-  if (mode === "docker-snapshot") {
+  if (mode === "auto") {
+    if (sdk !== "static" && sdk !== "docker") {
+      throw new Error(
+        `Space ${repoId} uses sdk="${sdk || "unknown"}" (only sdk="static" and static-built sdk="docker" Spaces are supported; skipping Gradio/Streamlit/GPU)`,
+      );
+    }
+  } else if (mode === "docker-snapshot" || mode === "docker-static-crawl") {
     if (sdk !== "docker" && sdk !== "static") {
-      throw new Error(`Space ${repoId} uses sdk="${sdk || "unknown"}" (docker-snapshot requires sdk="docker" or "static")`);
+      throw new Error(`Space ${repoId} uses sdk="${sdk || "unknown"}" (${mode} requires sdk="docker" or "static")`);
     }
   } else if (sdk !== "static") {
     throw new Error(`Space ${repoId} uses sdk="${sdk || "unknown"}" (only sdk="static" is allowed; skipping Gradio/Docker/GPU)`);
   }
+  const resolvedMode =
+    mode === "auto"
+      ? sdk === "docker"
+        ? "docker-static-crawl"
+        : "static"
+      : mode;
   return {
     repoId,
     sdk: sdk || "static",
+    resolvedMode,
     sha: String(meta.sha || "").trim(),
     lastModified: String(meta.lastModified || "").trim(),
     title: String(meta.cardData?.title || "").trim(),
@@ -429,11 +447,19 @@ export function guessContentType(filePath) {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".avif": "image/avif",
     ".ico": "image/x-icon",
+    ".woff": "font/woff",
     ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
     ".wasm": "application/wasm",
     ".txt": "text/plain; charset=utf-8",
     ".csv": "text/csv; charset=utf-8",
+    ".tsv": "text/tab-separated-values; charset=utf-8",
+    ".xml": "application/xml; charset=utf-8",
+    ".pdf": "application/pdf",
   };
   if (map[ext]) return map[ext];
   // Extensionless API snapshot paths like `/api/latest` or `/api/index` are JSON
@@ -663,6 +689,323 @@ async function fetchApiSnapshots(entry, fetchImpl) {
   return { snapshots, generatedAt, spaceHost };
 }
 
+const STATIC_ASSET_EXT_RE =
+  /\.(?:js|mjs|cjs|css|json|csv|tsv|svg|png|jpe?g|webp|gif|avif|ico|woff2?|ttf|otf|wasm|txt|xml|pdf)$/i;
+
+/**
+ * Detect interactive runtime/backend app shells or HF sleeping/error pages that
+ * cannot function as a static NIP-5A Nsite mirror. Returns a rejection reason or `null`.
+ */
+export function isDynamicAppHtml(html) {
+  if (typeof html !== "string" || !html.trim()) {
+    return "empty HTML response";
+  }
+  const sample = html.slice(0, 200_000);
+  if (!/<(?:!doctype\s+html|html|head|body)\b/i.test(sample)) {
+    return "response is not an HTML document";
+  }
+  if (/<gradio-app\b|window\.gradio_config\s*=|\/gradio_api\/|gradio_client/i.test(sample)) {
+    return "Gradio runtime requires a live Python backend";
+  }
+  if (/\/_stcore\/|window\.__streamlit|streamlit-container|<title>\s*Streamlit\s*<\/title>/i.test(sample)) {
+    return "Streamlit runtime requires a live Python backend";
+  }
+  if (/__chainlit__|\/project\/settings["'][^>]*chainlit/i.test(sample)) {
+    return "Chainlit runtime requires a live backend";
+  }
+  if (/_dash-loading|id=["']react-entry-point["'][^>]*_dash|bokeh-root|jupyter-config-data/i.test(sample)) {
+    return "interactive Python notebook/dashboard requires a live backend";
+  }
+  if (
+    /Your space is sleeping|This Space has been paused|Building your Space|Runtime error/i.test(sample) &&
+    html.length < 40_000
+  ) {
+    return "Hugging Face Space is sleeping, building, or in runtime error";
+  }
+  return null;
+}
+
+function normalizeCrawlPath(rawRef, currentPath = "/") {
+  if (typeof rawRef !== "string") return null;
+  let ref = rawRef.trim();
+  if (!ref) return null;
+  if (
+    ref.startsWith("#") ||
+    ref.startsWith("data:") ||
+    ref.startsWith("mailto:") ||
+    ref.startsWith("tel:") ||
+    ref.startsWith("javascript:") ||
+    ref.startsWith("blob:") ||
+    ref.startsWith("//")
+  ) {
+    return null;
+  }
+  // Reject template literal placeholders, HTML/JS junk, or whitespace
+  if (/[\s`${}<>\\"'|]/.test(ref)) return null;
+  if (/^https?:\/\//i.test(ref)) return null;
+
+  try {
+    const base = `https://space.invalid${currentPath.startsWith("/") ? currentPath : `/${currentPath}`}`;
+    const u = new URL(ref, base);
+    if (u.origin !== "https://space.invalid") return null;
+    const pathname = u.pathname;
+    if (!pathname.startsWith("/") || pathname.includes("..")) return null;
+    // Block infinite relative-link crawler traps like `/embeds/embeds/foo.html`
+    if (/(?:^|\/)([^/]+)\/\1(?:\/|$)/.test(pathname)) return null;
+    if (EXCLUDE_RE.test(pathname.replace(/^\/+/, ""))) return null;
+    return pathname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extract same-origin static asset paths (and optionally shallow local HTML links)
+ * referenced by an HTML, CSS, or JS file from a static-built Docker Space.
+ */
+export function extractStaticCrawlRefs(text, currentPath = "/", contentType = "text/html") {
+  if (typeof text !== "string" || !text) return [];
+  const ct = String(contentType || "").toLowerCase();
+  const out = new Set();
+
+  const add = (raw, { allowExtensionless = false } = {}) => {
+    const norm = normalizeCrawlPath(raw, currentPath);
+    if (!norm || norm === "/") return;
+    if (!allowExtensionless && !STATIC_ASSET_EXT_RE.test(norm) && !HTML_FILE_RE.test(norm)) {
+      return;
+    }
+    out.add(norm);
+  };
+
+  if (ct.includes("html")) {
+    // 1. Standard asset attributes: src, poster, data-src
+    for (const m of text.matchAll(/\b(?:src|poster|data-src)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)) {
+      add(m[1] || m[2], { allowExtensionless: false });
+    }
+    // 2. <link href="..."> (stylesheets, icons, modulepreload, manifest)
+    for (const m of text.matchAll(/<link\b[^>]{0,500}\bhref\s*=\s*(?:"([^"]{1,300})"|'([^']{1,300})')/gi)) {
+      add(m[1] || m[2], { allowExtensionless: false });
+    }
+    // 3. srcset="url 1x, url2 2x"
+    for (const m of text.matchAll(/\bsrcset\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)) {
+      const val = m[1] || m[2] || "";
+      for (const part of val.split(",")) {
+        const token = part.trim().split(/\s+/)[0];
+        if (token) add(token, { allowExtensionless: false });
+      }
+    }
+    // 4. Inline CSS url(...)
+    for (const m of text.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)'"\s]+))\s*\)/gi)) {
+      add(m[1] || m[2] || m[3], { allowExtensionless: false });
+    }
+    // 5. Root-relative static asset strings inside inline scripts/JSON (e.g. "/data/foo.csv", "/_astro/chunk.js")
+    for (const m of text.matchAll(
+      /["'](\/(?:_astro|_next\/static|assets|scripts|static|data|images|img|fonts|media|chunks|js|css|pdf)\/[A-Za-z0-9._/@%+-]+\.(?:js|mjs|css|json|csv|tsv|svg|png|jpe?g|webp|gif|avif|ico|woff2?|ttf|otf|wasm|txt|xml|pdf))["']/gi,
+    )) {
+      add(m[1], { allowExtensionless: false });
+    }
+    // 6. Local <a href="..."> pointing to explicit .html or static downloadable assets (e.g. .pdf/.csv)
+    for (const m of text.matchAll(/<a\b[^>]{0,500}\bhref\s*=\s*(?:"([^"]{1,300})"|'([^']{1,300})')/gi)) {
+      const target = m[1] || m[2] || "";
+      if (STATIC_ASSET_EXT_RE.test(target) || HTML_FILE_RE.test(target)) {
+        add(target, { allowExtensionless: false });
+      }
+    }
+  } else if (ct.includes("css")) {
+    for (const m of text.matchAll(/url\(\s*(?:"([^"]{1,300})"|'([^']{1,300})'|([^)'"\s]{1,300}))\s*\)/gi)) {
+      add(m[1] || m[2] || m[3], { allowExtensionless: false });
+    }
+    for (const m of text.matchAll(/@import\s+(?:url\(\s*)?(?:"([^"]{1,300})"|'([^']{1,300})')/gi)) {
+      add(m[1] || m[2], { allowExtensionless: false });
+    }
+  } else if (ct.includes("javascript") || ct.includes("ecmascript") || /\.m?js$/i.test(currentPath)) {
+    // Strictly linear-time O(n) patterns (safe on multi-MB single-line minified bundles like Mermaid):
+    // 1. Bare side-effect ES imports: `import"./foo.js"`
+    for (const m of text.matchAll(/\bimport\s*["']((?:\.\.?\/|\/)[^"'\s]{1,240})["']/g)) {
+      add(m[1], { allowExtensionless: false });
+    }
+    // 2. Named/default ES imports & re-exports: `import{a}from"./foo.js"`, `export*from"./bar.js"`
+    for (const m of text.matchAll(/\bfrom\s*["']((?:\.\.?\/|\/)[^"'\s]{1,240})["']/g)) {
+      add(m[1], { allowExtensionless: false });
+    }
+    // 3. Dynamic import("./chunk.js")
+    for (const m of text.matchAll(/\bimport\(\s*["']((?:\.\.?\/|\/)[^"'\s]{1,240})["']\s*\)/g)) {
+      add(m[1], { allowExtensionless: false });
+    }
+    // 4. Vite __vite__mapDeps / bundler relative asset manifests (e.g. "_astro/mermaid.core.xyz.js")
+    for (const m of text.matchAll(
+      /["'](\/?(?:_astro|_next\/static|assets|scripts|static|data|images|fonts|chunks)\/[A-Za-z0-9._/@%+-]{1,240}\.(?:js|mjs|css|json|csv|svg|png|jpe?g|webp|woff2?|wasm))["']/gi,
+    )) {
+      const raw = m[1];
+      add(raw.startsWith("/") ? raw : `/${raw}`, { allowExtensionless: false });
+    }
+  }
+
+  return Array.from(out);
+}
+
+/**
+ * Probe a Docker Space's live `https://<slug>.hf.space/` endpoint to confirm it
+ * serves a real static-built HTML site (Astro, Vite, Docusaurus, MkDocs, nginx, etc.)
+ * rather than a live Python/Gradio/Streamlit backend.
+ */
+export async function probeDockerStaticSpace(entryOrRepoId, fetchImpl = fetch) {
+  const entry = typeof entryOrRepoId === "string" ? { repoId: entryOrRepoId } : entryOrRepoId;
+  const spaceHost = resolveSpaceHost(entry);
+  const res = await fetchImpl(`${spaceHost}/`, {
+    headers: {
+      "User-Agent": USER_AGENT,
+      Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+    },
+    redirect: "follow",
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!res.ok) {
+    throw new Error(`Docker Space ${entry.repoId} runtime (${spaceHost}/) returned HTTP ${res.status}`);
+  }
+  const finalUrl = String(res.url || `${spaceHost}/`);
+  try {
+    const parsedFinal = new URL(finalUrl);
+    if (!HF_SPACE_HOST_RE.test(parsedFinal.origin)) {
+      throw new Error(`Docker Space ${entry.repoId} redirected outside *.hf.space (${parsedFinal.origin})`);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("redirected outside")) throw err;
+  }
+  const contentType = String(res.headers?.get?.("content-type") || "").toLowerCase();
+  if (!contentType.includes("text/html")) {
+    throw new Error(
+      `Docker Space ${entry.repoId} root returned "${contentType || "unknown"}" instead of text/html (cannot mirror as static Nsite)`,
+    );
+  }
+  const bytes = Buffer.from(await res.arrayBuffer());
+  const html = bytes.toString("utf8");
+  const dynamicReason = isDynamicAppHtml(html);
+  if (dynamicReason) {
+    throw new Error(`Docker Space ${entry.repoId} cannot be mirrored as a static Nsite: ${dynamicReason}`);
+  }
+  const lastModifiedHeader = String(res.headers?.get?.("last-modified") || "").trim();
+  const lastModifiedIso = lastModifiedHeader && !Number.isNaN(Date.parse(lastModifiedHeader))
+    ? new Date(lastModifiedHeader).toISOString()
+    : "";
+  return {
+    spaceHost,
+    bytes,
+    html,
+    contentType,
+    lastModified: lastModifiedIso,
+  };
+}
+
+/**
+ * Crawl a static-built `sdk="docker"` Space directly from its live `*.hf.space`
+ * nginx/static runtime, collecting `/index.html` plus all reachable same-origin
+ * static assets (JS/CSS/images/fonts/data) bounded by `maxFiles` and `maxBytes`.
+ */
+export async function crawlDockerStaticSpace(
+  entry,
+  {
+    fetchImpl = fetch,
+    maxFiles = PUBLIC_SPACE_MAX_FILES,
+    maxBytes = PUBLIC_SPACE_MAX_BYTES,
+    enforcePublicCaps = true,
+    rootProbe = null,
+  } = {},
+) {
+  const probe = rootProbe || (await probeDockerStaticSpace(entry, fetchImpl));
+  const { spaceHost } = probe;
+  const rootHtmlSha = sha256Hex(probe.bytes);
+  const crawled = [];
+  const seen = new Set(["/", "/index.html"]);
+  let totalBytes = probe.bytes.byteLength;
+  let htmlPages = 1;
+
+  if (enforcePublicCaps && totalBytes > maxBytes) {
+    throw new Error(
+      `Space ${entry.repoId} exceeds ${(maxBytes / (1024 * 1024)).toFixed(0)} MiB static Space size cap`,
+    );
+  }
+
+  crawled.push({ destPath: "index.html", bytes: probe.bytes });
+
+  const queue = [];
+  for (const ref of extractStaticCrawlRefs(probe.html, "/", probe.contentType)) {
+    if (!seen.has(ref)) {
+      seen.add(ref);
+      queue.push(ref);
+    }
+  }
+
+  const fetchOne = async (relPath) => {
+    const isHtmlTarget = HTML_FILE_RE.test(relPath);
+    if (isHtmlTarget && htmlPages >= DOCKER_CRAWL_MAX_HTML_PAGES) return;
+    if (crawled.length >= maxFiles) return;
+
+    const url = `${spaceHost}${relPath}`;
+    let res;
+    let bytes;
+    let ct = "";
+    try {
+      res = await fetchImpl(url, {
+        headers: { "User-Agent": USER_AGENT, Accept: "*/*" },
+        redirect: "follow",
+        signal: AbortSignal.timeout(45_000),
+      });
+      if (!res.ok) return;
+      ct = String(res.headers?.get?.("content-type") || "").toLowerCase();
+      // Skip SPA index.html fallback when fetching a non-HTML asset (JS/CSS/image/JSON/CSV)
+      if (!isHtmlTarget && ct.includes("text/html")) return;
+      const cl = Number(res.headers?.get?.("content-length") || 0);
+      if (cl > DOCKER_CRAWL_MAX_SINGLE_FILE_BYTES) return;
+      bytes = Buffer.from(await res.arrayBuffer());
+    } catch {
+      return;
+    }
+    if (!bytes || bytes.byteLength === 0) return;
+    if (bytes.byteLength > DOCKER_CRAWL_MAX_SINGLE_FILE_BYTES) return;
+    // Skip nginx SPA `try_files ... /index.html` fallback copies (identical bytes to root `/`)
+    if (isHtmlTarget && sha256Hex(bytes) === rootHtmlSha) return;
+    if (enforcePublicCaps && totalBytes + bytes.byteLength > maxBytes) {
+      throw new Error(
+        `Space ${entry.repoId} exceeds ${(maxBytes / (1024 * 1024)).toFixed(0)} MiB static Space size cap`,
+      );
+    }
+    if (crawled.length >= maxFiles) return;
+
+    const destPath = relPath.replace(/^\/+/, "");
+    totalBytes += bytes.byteLength;
+    if (isHtmlTarget) htmlPages++;
+    crawled.push({ destPath, bytes });
+
+    if (
+      ct.includes("html") ||
+      ct.includes("css") ||
+      ct.includes("javascript") ||
+      ct.includes("ecmascript") ||
+      /\.m?js$|\.css$/i.test(relPath)
+    ) {
+      const text = bytes.toString("utf8");
+      for (const nextRef of extractStaticCrawlRefs(text, relPath, ct)) {
+        if (!seen.has(nextRef) && seen.size < maxFiles * 4) {
+          seen.add(nextRef);
+          queue.push(nextRef);
+        }
+      }
+    }
+  };
+
+  while (queue.length > 0 && crawled.length < maxFiles) {
+    const batch = queue.splice(0, DOCKER_CRAWL_CONCURRENCY);
+    await Promise.all(batch.map((p) => fetchOne(p)));
+  }
+
+  return {
+    files: crawled,
+    generatedAt: probe.lastModified || new Date().toISOString(),
+    spaceHost,
+  };
+}
+
 export async function syncOneSpace(entry, opts = {}) {
   const {
     blossomServer = DEFAULT_BLOSSOM_SERVER,
@@ -682,15 +1025,29 @@ export async function syncOneSpace(entry, opts = {}) {
     throw new Error(`Invalid dTag "${entry.dTag}" for ${entry.repoId}`);
   }
 
-  const mode = entry.mode === "docker-snapshot" ? "docker-snapshot" : "static";
-  const meta = await fetchHfSpaceMeta(entry.repoId, fetchImpl, hfOrigin, mode);
+  const requestedMode =
+    entry.mode === "docker-snapshot" || entry.mode === "docker-static-crawl" || entry.mode === "auto"
+      ? entry.mode
+      : "static";
+  const meta = await fetchHfSpaceMeta(entry.repoId, fetchImpl, hfOrigin, requestedMode);
+  const mode = meta.resolvedMode || requestedMode;
 
   let apiSnapshots = [];
+  let crawledFiles = null;
   let generatedAt = "";
   if (mode === "docker-snapshot") {
     const snap = await fetchApiSnapshots(entry, fetchImpl);
     apiSnapshots = snap.snapshots;
     generatedAt = snap.generatedAt;
+  } else if (mode === "docker-static-crawl") {
+    const crawl = await crawlDockerStaticSpace(entry, {
+      fetchImpl,
+      maxFiles,
+      maxBytes,
+      enforcePublicCaps,
+    });
+    crawledFiles = crawl.files;
+    generatedAt = crawl.generatedAt;
   }
 
   const effectiveLastModified = generatedAt || meta.lastModified;
@@ -713,15 +1070,25 @@ export async function syncOneSpace(entry, opts = {}) {
     };
   }
 
-  const allFiles = await fetchHfSpaceTree(entry.repoId, meta.sha || "main", fetchImpl, hfOrigin);
-  const filesToFetch =
-    mode === "docker-snapshot"
-      ? mapRepoAssets(allFiles, entry.repoAssets)
-      : allFiles
-          .filter((f) => shouldIncludeSpaceFile(f.path, entry.allowFiles))
-          .map((f) => ({ srcPath: f.path, destPath: f.path, size: f.size }));
+  let filesToFetch = [];
+  if (mode === "docker-static-crawl") {
+    if (!crawledFiles || crawledFiles.length === 0) {
+      throw new Error(`No static files crawled for ${entry.repoId}`);
+    }
+  } else {
+    const allFiles = await fetchHfSpaceTree(entry.repoId, meta.sha || "main", fetchImpl, hfOrigin);
+    filesToFetch =
+      mode === "docker-snapshot"
+        ? mapRepoAssets(allFiles, entry.repoAssets)
+        : allFiles
+            .filter((f) => shouldIncludeSpaceFile(f.path, entry.allowFiles))
+            .map((f) => ({ srcPath: f.path, destPath: f.path, size: f.size }));
+  }
 
-  const totalCount = filesToFetch.length + apiSnapshots.length;
+  const totalCount =
+    mode === "docker-static-crawl"
+      ? crawledFiles.length
+      : filesToFetch.length + apiSnapshots.length;
   if (totalCount === 0) {
     throw new Error(`No static files found for ${entry.repoId}`);
   }
@@ -733,6 +1100,7 @@ export async function syncOneSpace(entry, opts = {}) {
   let dedupedCount = 0;
   let uploadedCount = 0;
   let totalBytes = 0;
+  const isDockerReadonly = mode === "docker-snapshot" || mode === "docker-static-crawl";
 
   const pushAndUpload = async (destPath, rawBytes) => {
     let bytes = rawBytes;
@@ -741,11 +1109,14 @@ export async function syncOneSpace(entry, opts = {}) {
       if (mode === "docker-snapshot" && entry.readonlyShim) {
         html = injectReadonlySnapshotShim(html, entry.readonlyShim);
       }
-      html = injectNostrFaceMirrorBar(html, {
-        repoId: entry.repoId,
-        generatedAt,
-        snapshotMode: mode === "docker-snapshot" ? "docker-readonly" : "",
-      });
+      const isEmbedFrame = /(^|\/)embeds?\//i.test(destPath);
+      if (!isEmbedFrame) {
+        html = injectNostrFaceMirrorBar(html, {
+          repoId: entry.repoId,
+          generatedAt,
+          snapshotMode: isDockerReadonly ? "docker-readonly" : "",
+        });
+      }
       bytes = Buffer.from(html, "utf8");
     }
     totalBytes += bytes.byteLength;
@@ -767,16 +1138,22 @@ export async function syncOneSpace(entry, opts = {}) {
     uploadedFiles.push({ path: destPath, sha256: up.sha256, size: bytes.byteLength });
   };
 
-  for (const f of filesToFetch) {
-    const encPath = f.srcPath.split("/").map(encodeURIComponent).join("/");
-    const rawUrl = `${hfOrigin}/spaces/${entry.repoId}/resolve/${encodeURIComponent(meta.sha || "main")}/${encPath}`;
-    const res = await fetchImpl(rawUrl, { headers: hfHeaders(), signal: AbortSignal.timeout(60_000) });
-    if (!res.ok) throw new Error(`Failed to fetch ${f.srcPath} (HTTP ${res.status})`);
-    await pushAndUpload(f.destPath, Buffer.from(await res.arrayBuffer()));
-  }
+  if (mode === "docker-static-crawl") {
+    for (const f of crawledFiles) {
+      await pushAndUpload(f.destPath, f.bytes);
+    }
+  } else {
+    for (const f of filesToFetch) {
+      const encPath = f.srcPath.split("/").map(encodeURIComponent).join("/");
+      const rawUrl = `${hfOrigin}/spaces/${entry.repoId}/resolve/${encodeURIComponent(meta.sha || "main")}/${encPath}`;
+      const res = await fetchImpl(rawUrl, { headers: hfHeaders(), signal: AbortSignal.timeout(60_000) });
+      if (!res.ok) throw new Error(`Failed to fetch ${f.srcPath} (HTTP ${res.status})`);
+      await pushAndUpload(f.destPath, Buffer.from(await res.arrayBuffer()));
+    }
 
-  for (const snap of apiSnapshots) {
-    await pushAndUpload(snap.destPath, snap.bytes);
+    for (const snap of apiSnapshots) {
+      await pushAndUpload(snap.destPath, snap.bytes);
+    }
   }
 
   let event = null;
@@ -790,7 +1167,7 @@ export async function syncOneSpace(entry, opts = {}) {
         description: entry.description || meta.shortDescription || "",
         lastModified: effectiveLastModified,
         commitSha: meta.sha,
-        snapshotMode: mode === "docker-snapshot" ? "docker-readonly" : "",
+        snapshotMode: isDockerReadonly ? "docker-readonly" : "",
         blossomServers: [blossomServer],
         files: uploadedFiles,
         mirror: true,
@@ -889,13 +1266,17 @@ async function main() {
   }
 
   const state = loadState(statePath);
-  const targets = filterSpace
-    ? STATIC_SPACE_ALLOWLIST.filter((s) => s.repoId.toLowerCase() === filterSpace.toLowerCase())
-    : STATIC_SPACE_ALLOWLIST;
-
-  if (targets.length === 0) {
-    console.error(`[sync-hf-spaces] Space "${filterSpace}" is not in STATIC_SPACE_ALLOWLIST`);
-    process.exit(1);
+  let targets;
+  if (filterSpace) {
+    const allowMatch = STATIC_SPACE_ALLOWLIST.filter(
+      (s) => s.repoId.toLowerCase() === filterSpace.toLowerCase(),
+    );
+    targets =
+      allowMatch.length > 0
+        ? allowMatch
+        : [{ repoId: filterSpace, dTag: suggestSpaceDTag(filterSpace), mode: "auto" }];
+  } else {
+    targets = STATIC_SPACE_ALLOWLIST;
   }
 
   const summary = [];
