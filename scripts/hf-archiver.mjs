@@ -117,8 +117,8 @@ const HASH_WORKER_COUNT = Math.max(
   Math.min(8, Number(process.env.ARCHIVER_WORKERS || String(Math.min(4, os.cpus().length)))),
 );
 const FAST_LANE_MAX_BYTES = Number(
-  process.env.ARCHIVER_FAST_MAX_BYTES || String(125 * 1024 ** 3),
-); // 125 GiB (lets 50–110 GB models run in parallel alongside 480 GB heavy jobs)
+  process.env.ARCHIVER_FAST_MAX_BYTES || String(200 * 1024 ** 3),
+); // 200 GiB (lets 130–200 GB quant repos run in parallel alongside 400–750 GB heavy jobs)
 const ARCHIVER_SECRET = (process.env.ARCHIVER_SECRET || "").trim();
 
 const MAX_USER_REPO_BYTES = Number(process.env.ARCHIVER_MAX_BYTES || String(4 * 1024 ** 4)); // 4 TiB
