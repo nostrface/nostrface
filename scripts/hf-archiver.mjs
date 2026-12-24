@@ -2552,11 +2552,11 @@ async function runWeightXraySidecar(item) {
     if (item.commitSha && /^[0-9a-f]{7,40}$/i.test(item.commitSha)) {
       args.push("--revision", item.commitSha);
     }
-    const exitCode = await new Promise((resolve, reject) => {
+    const { exitCode, stderr } = await new Promise((resolve, reject) => {
       const child = spawn(XRAY_BIN, args, { stdio: ["ignore", "ignore", "pipe"], env: process.env });
-      let stderr = "";
+      let errBuf = "";
       child.stderr?.on("data", (d) => {
-        if (stderr.length < 2048) stderr += String(d);
+        if (errBuf.length < 2048) errBuf += String(d);
       });
       const timer = setTimeout(() => {
         child.kill("SIGTERM");
@@ -2568,12 +2568,19 @@ async function runWeightXraySidecar(item) {
       });
       child.on("close", (code) => {
         clearTimeout(timer);
-        if (code === 0 || code === 1 || code === 2) resolve(code);
-        else reject(new Error(`weight-xray exit ${code}: ${stderr.trim().slice(0, 200)}`));
+        if (code === 0 || code === 1 || code === 2) resolve({ exitCode: code, stderr: errBuf });
+        else reject(new Error(`weight-xray exit ${code}: ${errBuf.trim().slice(0, 200)}`));
       });
     });
     const summaryPath = path.join(tmpOut, "health_summary.json");
     const summary = existsSync(summaryPath) ? JSON.parse(readFileSync(summaryPath, "utf8")) : null;
+    if (!summary || typeof summary !== "object" || !summary.checks) {
+      xrayStats.failed += 1;
+      console.error(
+        `[archiver:xray] SKIP ${item.hfRepoId} (no health_summary.json, exit=${exitCode}): ${stderr.trim().slice(0, 180)}`,
+      );
+      return;
+    }
     const sidecar = {
       version: 1,
       tool: "weight-xray",
@@ -2955,7 +2962,12 @@ function startServer() {
         return;
       }
       try {
-        sendJson(res, 200, { ok: true, xray: JSON.parse(readFileSync(p, "utf8")) });
+        const parsed = JSON.parse(readFileSync(p, "utf8"));
+        if (!parsed?.summary?.checks) {
+          sendJson(res, 404, { ok: false, error: "not_found" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, xray: parsed });
       } catch {
         sendJson(res, 500, { ok: false, error: "corrupt_sidecar" });
       }

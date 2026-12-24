@@ -582,7 +582,8 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     fetch(`/api/archive/xray/${hash}`, { signal: AbortSignal.timeout(5000) })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { ok?: boolean; xray?: WeightXrayReport } | null) => {
-        if (!cancelled && data?.ok && data.xray) {
+        const checks = data?.xray?.summary?.checks;
+        if (!cancelled && data?.ok && data.xray && checks && Object.keys(checks).length > 0) {
           setXrayReport(data.xray);
         }
       })
@@ -3311,9 +3312,13 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                   ))}
                 </div>
               </div>
-            ) : (
+            ) : xrayReport.status === "healthy" ? (
               <div className="rounded border border-ok/35 bg-ok-tint/25 px-3 py-2.5 font-mono text-xs text-ok">
                 All sampled tensor projections passed forensic health checks with no outlier, norm, or quantization anomalies.
+              </div>
+            ) : (
+              <div className="rounded border border-warn/35 bg-warn-tint/25 px-3 py-2.5 font-mono text-xs text-warn">
+                Weight X-Ray flagged this checkpoint as {xrayReport.status.toUpperCase()} — inspect individual check rows above or reproduce locally for full layer details.
               </div>
             )}
 
