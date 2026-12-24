@@ -106,10 +106,17 @@ export function computeGuardianLeaderboard(
   }
 
   let indexer: GuardianStats | null = null;
-  const community: GuardianStats[] = [];
+  let community: GuardianStats[] = [];
   for (const stat of byPubkey.values()) {
     if (stat.isOfficialIndexer) indexer = stat;
     else community.push(stat);
+  }
+
+  // Keep Rescuers & Disk Live tabs earned-only (no 0-point dead rows)
+  if (opts.tab === "rescuers") {
+    community = community.filter((s) => s.rescueScore > 0);
+  } else if (opts.tab === "disk") {
+    community = community.filter((s) => s.liveBytes > 0);
   }
 
   const compare = (a: GuardianStats, b: GuardianStats): number => {
