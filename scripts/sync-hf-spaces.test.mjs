@@ -11,6 +11,7 @@ import {
   STATIC_SPACE_ALLOWLIST,
   assertSpaceMeta,
   assertStaticSpaceMeta,
+  escapeJsControlBytes,
   extractStaticCrawlRefs,
   findSpaceRecipe,
   injectNostrFaceMirrorBar,
@@ -557,4 +558,12 @@ test("uploadBlobDeduped fails over to fallback Blossom server on 415 unsupported
   assert.equal(res.server, "https://cdn.hzrd149.com");
   assert.ok(seenUrls.includes("PUT https://blossom.primal.net/upload"));
   assert.ok(seenUrls.includes("PUT https://cdn.hzrd149.com/upload"));
+});
+
+test("escapeJsControlBytes escapes raw control chars in minified JS without changing runtime values", () => {
+  const raw = Buffer.from('const a="\\0",b="\x01",z="PK\x03\x04";', "utf8");
+  const clean = escapeJsControlBytes(raw);
+  const str = clean.toString("utf8");
+  assert.equal(str, 'const a="\\0",b="\\x01",z="PK\\x03\\x04";');
+  assert.equal(new Function(`${str} return [b, z];`)().join("|"), "\x01|PK\x03\x04");
 });

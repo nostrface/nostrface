@@ -159,6 +159,24 @@ export function findSpaceRecipe(repoId) {
 const EXCLUDE_RE = /(^|\/)(\.|__pycache__\/|id_rsa)|\.(pem|key|tmp|lock|part)$/;
 const D_TAG_RE = /^[a-z0-9-]{1,13}$/;
 const HTML_FILE_RE = /\.html?$/i;
+const JS_FILE_RE = /\.(?:m|c)?js$/i;
+
+/**
+ * Minifiers (esbuild/Vite) sometimes emit literal ASCII control bytes like 0x01 or
+ * 0x03..0x06 inside JS string literals (e.g. Mermaid dagre `"\x01"`, JSZip `"PK\x03\x04"`).
+ * Strict Blossom MIME sniffers (like Primal) classify any payload containing raw
+ * control bytes as `application/octet-stream` and reject with HTTP 415.
+ * Escaping those bytes to `\xNN` preserves exact JS runtime semantics while keeping
+ * the bundle 100% printable UTF-8.
+ */
+export function escapeJsControlBytes(bytes) {
+  const text = Buffer.isBuffer(bytes) ? bytes.toString("utf8") : String(bytes || "");
+  const escaped = text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, (ch) =>
+    "\\x" + ch.charCodeAt(0).toString(16).padStart(2, "0"),
+  );
+  if (escaped === text) return Buffer.isBuffer(bytes) ? bytes : Buffer.from(text, "utf8");
+  return Buffer.from(escaped, "utf8");
+}
 
 function escapeHtmlAttr(str) {
   return String(str || "")
@@ -559,8 +577,17 @@ export async function uploadBlobDeduped({
       }
       const bodyText = await putRes.text().catch(() => "");
       lastErr = new Error(`Blossom upload failed (${putRes.status}) on ${base} for ${filePath}: ${bodyText.slice(0, 200)}`);
-      // Retry on fallback server for 415/413/403/429/5xx
-      if (hasNext && (putRes.status === 415 || putRes.status === 413 || putRes.status === 403 || putRes.status === 429 || putRes.status >= 500)) {
+      // Retry on fallback server for 401/402/403/413/415/429/5xx
+      if (
+        hasNext &&
+        (putRes.status === 401 ||
+          putRes.status === 402 ||
+          putRes.status === 403 ||
+          putRes.status === 413 ||
+          putRes.status === 415 ||
+          putRes.status === 429 ||
+          putRes.status >= 500)
+      ) {
         continue;
       }
       throw lastErr;
@@ -1153,6 +1180,8 @@ export async function syncOneSpace(entry, opts = {}) {
         });
       }
       bytes = Buffer.from(html, "utf8");
+    } else if (JS_FILE_RE.test(destPath)) {
+      bytes = escapeJsControlBytes(bytes);
     }
     totalBytes += bytes.byteLength;
     if (enforcePublicCaps && totalBytes > maxBytes) {
