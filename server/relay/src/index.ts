@@ -451,16 +451,20 @@ const ALLOWED_STORED_KINDS = new Set<number>([
   40, // NIP-28 public chat channel creation
   41, // NIP-28 public chat channel metadata (replaceable per channel)
   42, // NIP-28 public chat channel message
+  1059, // NIP-59 gift wrap (used by NKIP-0002 encrypted kind:9043 Xap payment proofs)
   1984, // NIP-56 reports
   2003, // NIP-35 open-weight model/dataset manifest
   2004, // model comments
   2005, // seeding status & swarm health
   WEIGHT_PATCH_EVENT_KIND, // inline safetensors weight patches & QR micro-adapters (kind 2006)
   OAP_MANIFEST_EVENT_KIND, // OAP oap.nostr@1.0 append-only catalog record (kind 3420)
+  9042, // NKIP-0002 Monero Xap receipt
+  9044, // NKIP-0002 Monero Xap recipient confirmation
   9734, // NIP-57 zap request
   9735, // NIP-57 zap receipt
   10002, // NIP-65 relay list (replaceable)
   10063, // BUD-03 Blossom server list (replaceable)
+  10133, // NIP-A3 payment address list (replaceable — Monero/BTC Xaps)
   OAP_LEGACY_MANIFEST_EVENT_KIND, // legacy OAP v0.5 catalog record (kind 13420, append-only override)
   15128, // Nsite root site manifest (replaceable)
   OAP_LOCATION_EVENT_KIND, // OAP oap.nostr@1.0 addressable location heartbeat (kind 33420)
