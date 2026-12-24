@@ -43,6 +43,8 @@ import { isTabActive } from "./tabActivity";
 export const COOP_PRESENCE_KIND = 20013;
 /** Ephemeral custom kind for "mark interesting model" events. */
 export const COOP_MARK_KIND = 20014;
+/** Ephemeral custom kind for "wave / light ripple" pulse beacons. */
+export const COOP_PULSE_KIND = 20015;
 /** Broadcast cadence for presence (plan: 每 2s 广播). */
 export const PRESENCE_BROADCAST_MS = 2_000;
 /** Peer fade-out TTL — 5 s without an update drops the light point. */
@@ -69,9 +71,18 @@ export interface CoopTransport {
 export type CoopTransportFactory = (relays: string[]) => CoopTransport;
 export type TimerHandle = ReturnType<typeof setInterval>;
 
+export interface CoopPulse {
+  sid: string;
+  pos: [number, number, number];
+  scene: CoopSceneId;
+  ts: number;
+}
+
 export interface CoopOptions {
   /** Persistence for openweights:coop (null = in-memory). Default: localStorage. */
   storage?: Storage | null;
+  /** Default enabled state when no saved preference exists yet (default: false). */
+  defaultEnabled?: boolean;
   /** Injected clock in ms (offline tests use a controllable clock). */
   now?: () => number;
   /** Transport factory; default builds a RelayPool over loadRelays(). */
@@ -86,6 +97,7 @@ export interface CoopOptions {
   onPeers?: (peers: readonly CoopPeer[]) => void;
   onMarks?: (infoHash: string, count: number) => void;
   onSquad?: (squad: CoopSquad | null) => void;
+  onPulse?: (pulse: CoopPulse) => void;
 }
 
 export interface CoopPeer {
@@ -139,6 +151,13 @@ export function buildPresencePayload(
 
 export function buildMarkPayload(sid: string, infoHash: string, ts: number): CoopMarkPayload {
   return { t: "mark", sid, infoHash, ts };
+}
+
+/** Deterministic anonymous callsign for a session id (e.g. `wisp-7c2a`). */
+export function peerCallsign(sid: string): string {
+  const clean = sid.replace(/[^a-z0-9]/gi, "").toLowerCase();
+  const suffix = (clean.slice(0, 4) || hashSid(sid).toString(16).slice(0, 4)).padEnd(4, "0");
+  return `wisp-${suffix}`;
 }
 
 /** Deterministic 32-bit string hash → stable per-sid hue. */
@@ -209,14 +228,15 @@ function defaultStorage(): Storage | null {
   }
 }
 
-function loadEnabled(storage: Storage | null): boolean {
+function loadEnabled(storage: Storage | null, defaultEnabled = false): boolean {
   try {
     const raw = storage?.getItem(COOP_STORAGE_KEY);
-    if (!raw) return false; // 默认关闭 (opt-in)
+    if (!raw) return defaultEnabled;
     const parsed = JSON.parse(raw) as Partial<CoopPersistedState>;
-    return parsed?.enabled === true;
+    if (typeof parsed?.enabled === "boolean") return parsed.enabled;
+    return defaultEnabled;
   } catch {
-    return false;
+    return defaultEnabled;
   }
 }
 
@@ -261,6 +281,10 @@ export interface CoopClient {
   squad(): CoopSquad | null;
   /** Centroid of squad members' positions (rally target); null when <2 members. */
   rallyCentroid(): [number, number, number] | null;
+  /** Emit an ephemeral light-ripple wave pulse at the viewer's current position. */
+  sendPulse(): void;
+  /** Subscribe to live presence/peer/squad/enabled changes (returns unsubscribe fn). */
+  subscribe(listener: () => void): () => void;
   dispose(): void;
 }
 
@@ -279,11 +303,12 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
     sid: randomHex(16),
   };
 
-  let enabled = loadEnabled(storage);
+  let enabled = loadEnabled(storage, options.defaultEnabled === true);
   let transport: CoopTransport | null = null;
   let connectPromise: Promise<void> | null = null;
   let presenceSub: { close(): void } | null = null;
   let markSub: { close(): void } | null = null;
+  let pulseSub: { close(): void } | null = null;
   let squadSub: { close(): void } | null = null;
   let interval: TimerHandle | null = null;
 
@@ -293,6 +318,17 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
 
   const peers = new Map<string, CoopPeer>();
   const marks = new Map<string, Set<string>>(); // infoHash → set of sids (self included)
+  const listeners = new Set<() => void>();
+
+  function emitChange(): void {
+    for (const fn of listeners) {
+      try {
+        fn();
+      } catch {
+        /* isolate subscriber errors */
+      }
+    }
+  }
 
   // 刷新恢复 (): when the opt-in preference was enabled=true before a
   // page refresh, resume the session immediately — otherwise co-explore dies
@@ -301,10 +337,12 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
 
   function notifyPeers(): void {
     options.onPeers?.(listPeers(now()));
+    emitChange();
   }
 
   function notifySquad(): void {
     options.onSquad?.(squadState());
+    emitChange();
   }
 
   const identitySecretBytes = new Uint8Array(
@@ -359,6 +397,7 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
       { onEvent: (e) => handleEvent(e) },
     );
     markSub = transport.subscribe({ kinds: [COOP_MARK_KIND] }, { onEvent: (e) => handleEvent(e) });
+    pulseSub = transport.subscribe({ kinds: [COOP_PULSE_KIND] }, { onEvent: (e) => handleEvent(e) });
     if (squadGroupId) squadSub = transport.subscribe(groupIdFilter(squadGroupId), { onEvent: (e) => handleEvent(e) });
     interval = setTimer(tick, PRESENCE_BROADCAST_MS);
     broadcastPresence();
@@ -371,8 +410,9 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
     }
     presenceSub?.close();
     markSub?.close();
+    pulseSub?.close();
     squadSub?.close();
-    presenceSub = markSub = squadSub = null;
+    presenceSub = markSub = pulseSub = squadSub = null;
     transport?.close();
     transport = null;
     connectPromise = null;
@@ -421,6 +461,17 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
       set.add(sid);
       marks.set(infoHash, set);
       options.onMarks?.(infoHash, set.size);
+      return;
+    }
+
+    if (event.kind === COOP_PULSE_KIND && payload.t === "pulse" && isNum3(payload.pos)) {
+      const sceneId: CoopSceneId = payload.scene === "galaxy" ? "galaxy" : "forest";
+      options.onPulse?.({
+        sid,
+        pos: [payload.pos[0], payload.pos[1], payload.pos[2]],
+        scene: sceneId,
+        ts: typeof payload.ts === "number" ? payload.ts : t,
+      });
       return;
     }
   }
@@ -487,6 +538,7 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
       } else {
         stop();
       }
+      emitChange();
     },
 
     updatePosition(pos, nextScene) {
@@ -561,7 +613,27 @@ export function createCoop(options: CoopOptions = {}): CoopClient {
       return [sum[0] / n, sum[1] / n, sum[2] / n];
     },
 
+    sendPulse(): void {
+      if (!enabled || !transport) return;
+      const payload = {
+        t: "pulse",
+        sid: identity.sid,
+        pos: [position[0], position[1], position[2]],
+        scene,
+        ts: now(),
+      };
+      void publish(COOP_PULSE_KIND, JSON.stringify(payload));
+    },
+
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
     dispose(): void {
+      listeners.clear();
       stop();
     },
   };

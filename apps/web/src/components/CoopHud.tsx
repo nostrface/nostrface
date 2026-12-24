@@ -12,14 +12,18 @@
  * eases the camera to the centroid. No scene logic changes required.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { t, useLocale } from "../lib/i18n";
-import type { CoopClient } from "../lib/multiplayer";
+import type { CoopClient, CoopPeer } from "../lib/multiplayer";
 
 export interface CoopHudProps {
   client: CoopClient;
  /** Called with the squad centroid when 集合 is pressed (scene eases camera there). */
   onRally?: (centroid: [number, number, number]) => void;
+ /** Called when the viewer clicks the live peer badge to fly over to another explorer. */
+  onVisitPeer?: (peer: CoopPeer) => void;
+ /** Called when the viewer emits a Journey-style light ripple wave. */
+  onWave?: () => void;
  /** §3.3 有趣标记 — infohash of the currently focused model, if any. */
   focusedHash?: string | null;
  /** Position the light-theme variant like the CatalogTree HUD. */
@@ -27,15 +31,49 @@ export interface CoopHudProps {
   className?: string;
 }
 
-export function CoopHud({ client, onRally, focusedHash, daylight = false, className = "absolute bottom-16 right-3 z-30" }: CoopHudProps) {
+export function CoopHud({
+  client,
+  onRally,
+  onVisitPeer,
+  onWave,
+  focusedHash,
+  daylight = false,
+  className = "absolute bottom-16 right-3 z-30",
+}: CoopHudProps) {
   useLocale(); // re-render on locale switch
   const [enabled, setEnabled] = useState(client.isEnabled());
   const [, setTick] = useState(0);
   const [joinId, setJoinId] = useState("");
+  const [visitCursor, setVisitCursor] = useState(0);
+
+  useEffect(() => {
+    setEnabled(client.isEnabled());
+    const unsub = client.subscribe?.(() => {
+      setEnabled(client.isEnabled());
+      setTick((x) => x + 1);
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [client]);
+
   const enabledNow = enabled;
   const squad = enabledNow ? client.squad() : null;
-  const peerCount = enabledNow ? client.peers().length : 0;
+  const livePeers = enabledNow ? client.peers() : [];
+  const peerCount = livePeers.length;
   const canRally = !!squad && squad.members.length >= 1 && client.rallyCentroid() !== null;
+
+  const visitNextPeer = () => {
+    if (livePeers.length === 0 || !onVisitPeer) return;
+    const target = livePeers[visitCursor % livePeers.length];
+    setVisitCursor((c) => c + 1);
+    onVisitPeer(target);
+  };
+
+  const wave = () => {
+    client.sendPulse?.();
+    onWave?.();
+  };
 
   const toggle = () => {
     const next = !enabledNow;
@@ -95,9 +133,34 @@ export function CoopHud({ client, onRally, focusedHash, daylight = false, classN
           {enabledNow ? t("coop.disable") : t("coop.enable")}
         </button>
         {enabledNow && (
-          <span className="text-slate-300" title={t("coop.peerCountTitle")}>
-            👥 {peerCount}
-          </span>
+          peerCount > 0 && onVisitPeer ? (
+            <button
+              type="button"
+              onClick={visitNextPeer}
+              aria-label="Fly to another explorer"
+              title="Click to fly over to another live explorer in the forest"
+              className="inline-flex items-center gap-1 rounded border border-emerald-400/50 bg-emerald-500/15 px-2 py-1 text-emerald-200 hover:bg-emerald-500/30 transition-colors cursor-pointer"
+            >
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
+              <span>{peerCount + 1} live</span>
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-slate-300" title={t("coop.peerCountTitle")}>
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400/80" aria-hidden="true" />
+              👥 {peerCount}
+            </span>
+          )
+        )}
+        {enabledNow && onWave && (
+          <button
+            type="button"
+            onClick={wave}
+            aria-label="Send light ripple wave"
+            title="Emit a glowing light ripple across the forest (shortcut: G)"
+            className="rounded border border-white/20 px-2 py-1 hover:border-cyan-300 hover:text-cyan-200 transition-colors cursor-pointer"
+          >
+            ✨ Wave
+          </button>
         )}
         {enabledNow && (
           <button

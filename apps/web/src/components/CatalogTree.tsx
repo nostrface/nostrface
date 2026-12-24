@@ -105,8 +105,9 @@ import {
   type NodeVisualView,
 } from "../lib/history";
 import { TimelineHud } from "./TimelineHud";
-// §3.13 multiplayer co-explore
-import { type CoopClient } from "../lib/multiplayer";
+// §3.13 multiplayer co-explore + live 3D forest travelers
+import { peerColor, type CoopClient, type CoopPeer } from "../lib/multiplayer";
+import { createForestPeersFx, type ForestPeersFx } from "../lib/forestPeersFx";
 import { useCoopClient } from "../lib/useCoopClient";
 import { CoopHud } from "./CoopHud";
 // §3.5 flight race (canopy collision) — forest branch
@@ -1478,11 +1479,22 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
   const replaySnapshot = useRef<HistorySnapshot | null>(null);
   useEffect(() => { replaySnapshot.current = historyFrame; }, [historyFrame]);
 
- // §3.13 coop client + §3.5 race controller. the
- // coop client is created inside an effect (useCoopClient) instead of the
- // render body, so StrictMode's double render can no longer leak a session;
- // the scene loop and HUD still reach it via coopRef/coop (non-null after mount).
-  const coop = useCoopClient({});
+  const forestPeersFxRef = useRef<ForestPeersFx | null>(null);
+  const viewerCamPosRef = useRef<[number, number, number]>([0, 4, 24]);
+
+  // §3.13 coop client + §3.5 race controller.
+  // Clearnet defaults ON with a throwaway per-tab ephemeral key (zero npub,
+  // zero relay persistence) so visitors organically see fellow travelers in
+  // the 3D forest; Tor `.onion` stays OFF by default; 1-click Ghost toggle persists.
+  const defaultCoopOn =
+    typeof window !== "undefined" && !window.location.hostname.toLowerCase().endsWith(".onion");
+  const coop = useCoopClient({
+    defaultEnabled: defaultCoopOn,
+    onPulse: (pulse) => {
+      if (pulse.scene !== "forest") return;
+      forestPeersFxRef.current?.triggerPulse(pulse.pos, peerColor(pulse.sid));
+    },
+  });
   const coopRef = useRef<CoopClient | null>(coop);
   coopRef.current = coop;
   const [race] = useState(() => new ForestRace());
@@ -1690,6 +1702,13 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       } else if (e.key === "h" || e.key === "H") {
         e.preventDefault();
         setZenMode((v) => !v);
+      } else if (e.key === "g" || e.key === "G") {
+        const c = coopRef.current;
+        if (c?.isEnabled()) {
+          e.preventDefault();
+          c.sendPulse();
+          forestPeersFxRef.current?.triggerPulse(viewerCamPosRef.current, peerColor(c.sid));
+        }
       } else if (e.key === "Escape") {
         setTourActive(false);
         setSelectedHash(null);
@@ -2983,6 +3002,10 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     identityFx.setViewer(viewerPubkeyRef.current);
     identityFx.setMine(mineRef.current);
 
+ // §3.13 live 3D forest travelers (luminous wisps + trails + wave ripples)
+    const forestPeersFx = createForestPeersFx({ scene, daylight });
+    forestPeersFxRef.current = forestPeersFx;
+
  // §3.2 hybrid beacon group (spawned when two trees are dragged together)
     const hybridGroup = new THREE.Group();
     hybridGroup.name = "hybrids";
@@ -3343,14 +3366,19 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       // §3.3/§3.10 identity FX: firefly avatar steering + contribution glows
       identityFx.update(dt);
 
-      // §3.13 co-explore: broadcast our camera position while enabled
+      // §3.13 co-explore: broadcast camera pos + render live fellow travelers
+      viewerCamPosRef.current = [camera.position.x, camera.position.y, camera.position.z];
       const coop = coopRef.current;
       if (coop?.isEnabled()) {
         coop.updatePosition(
-          [camera.position.x, camera.position.y, camera.position.z],
+          [camera.position.x, Math.max(1.5, camera.position.y), camera.position.z],
           "forest",
         );
+        forestPeersFx.syncPeers(coop.peers());
+      } else {
+        forestPeersFx.syncPeers([]);
       }
+      forestPeersFx.update(dt);
 
       // §3.7 scene audio: drive the drone from the focused tree (or the tree
       // nearest the camera) and the ambience from the whole-forest seeder
@@ -3390,11 +3418,13 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
            // §3.4/§3.9/§3.3/§3.2 module FX release (no leaks on scene teardown)
       rescueFxRef.current = null;
       identityFxRef.current = null;
+      forestPeersFxRef.current = null;
       forestSkinApplyRef.current = null; // §3.12 cleanup
       mineDimRef.current = null; // §3.10 cleanup
       nodePosByHashRef.current = new Map();
       rescueFx.dispose();
       identityFx.dispose();
+      forestPeersFx.dispose();
       weatherFx.dispose();
       holidayFx.dispose();
       controls.dispose();
@@ -3690,6 +3720,21 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
             client={coop}
             daylight={daylight}
             focusedHash={selectedHash}
+            onWave={() => {
+              forestPeersFxRef.current?.triggerPulse(
+                viewerCamPosRef.current,
+                peerColor(coop.sid),
+              );
+            }}
+            onVisitPeer={(peer: CoopPeer) => {
+              const p = forestPeersFxRef.current?.peerPosition(peer.sid) ?? peer.pos;
+              flyTargetRef.current = new THREE.Vector3(p[0], Math.max(1.8, p[1]), p[2]);
+              flyCamPosRef.current = new THREE.Vector3(
+                p[0] + 10,
+                Math.max(4.5, p[1] + 3.5),
+                p[2] + 14,
+              );
+            }}
             onRally={(c) => {
               flyTargetRef.current = new THREE.Vector3(c[0], c[1], c[2]);
               flyCamPosRef.current = null;
