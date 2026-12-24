@@ -36,6 +36,12 @@ import { getSocialRelation, shouldHideAuthor, useSocialGraph } from "../lib/soci
 import { GIB } from "../lib/facets";
 import { downloadCommandFor, humanSize, relativeTime, toNpub, truncHex } from "../lib/format";
 import { coolName } from "../lib/coolName";
+import {
+  computeGuardianLeaderboard,
+  type GuardianStats,
+  type LeaderboardTab,
+  type LeaderboardWindow,
+} from "../lib/leaderboard";
 import { useProfile } from "../lib/profiles";
 import UserAvatar from "../components/UserAvatar";
 import SocialDistanceBadge from "../components/SocialDistanceBadge";
@@ -86,32 +92,59 @@ const ECG_PATH =
 const STEP_PX = 96; // Horizontal spacing per detent on the rotary dial drum
 
 interface GuardianRowProps {
-  rank: number;
-  pubkey: string;
-  liveSwarms: number;
-  archives: number;
-  bytes: number;
+  rank: number | null;
+  stat: GuardianStats;
+  tab: LeaderboardTab;
+  badgeLabel?: string;
 }
 
-function GuardianRow({ rank, pubkey, liveSwarms, archives, bytes }: GuardianRowProps) {
-  const profile = useProfile(pubkey);
-  const relation = getSocialRelation(pubkey);
-  const npub = toNpub(pubkey);
+function GuardianRow({ rank, stat, tab, badgeLabel }: GuardianRowProps) {
+  const profile = useProfile(stat.pubkey);
+  const relation = getSocialRelation(stat.pubkey);
+  const npub = toNpub(stat.pubkey);
   const explicitName = profile?.name ?? null;
-  const displayName = explicitName || coolName(pubkey);
+  const displayName = explicitName || coolName(stat.pubkey);
   const subtitle = profile?.nip05 || truncHex(npub, 10, 6);
+
+  const primaryMetric =
+    tab === "disk"
+      ? `${humanSize(stat.liveBytes)} live`
+      : tab === "publishers"
+        ? `${stat.totalSeeders.toLocaleString()} swarm seeders`
+        : `${Math.round(stat.rescueScore).toLocaleString()} rescue pts`;
+
+  const secondaryMetric =
+    tab === "disk"
+      ? `${stat.liveSwarms.toLocaleString()} live swarms · ${stat.archives.toLocaleString()} total`
+      : tab === "publishers"
+        ? `${stat.archives.toLocaleString()} archives · ${humanSize(stat.totalBytes)}`
+        : `${stat.endangeredSaved > 0 ? `${stat.endangeredSaved} endangered · ` : ""}${humanSize(stat.liveBytes)} live`;
 
   return (
     <Link
       to={`/p/${npub}`}
-      className="flex items-center justify-between gap-3 rounded border border-edge bg-panel-subtle px-3 py-2.5 hover:border-primary transition-colors"
+      className={`flex items-center justify-between gap-3 rounded border px-3 py-2.5 hover:border-primary transition-colors ${
+        rank === 1
+          ? "border-primary/45 bg-primary-tint/25"
+          : "border-edge bg-panel-subtle"
+      }`}
     >
       <div className="flex items-center gap-2.5 min-w-0">
-        <span className="font-mono text-xs font-bold text-primary w-5 tabular-nums shrink-0">
-          #{rank}
-        </span>
+        {rank !== null ? (
+          <span
+            className={`font-mono text-xs font-bold w-6 tabular-nums shrink-0 ${
+              rank === 1 ? "text-warn" : "text-primary"
+            }`}
+          >
+            #{rank}
+          </span>
+        ) : (
+          <span className="rounded border border-info/40 bg-info-tint px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-info shrink-0">
+            {badgeLabel ?? "IDX"}
+          </span>
+        )}
         <UserAvatar
-          pubkey={pubkey}
+          pubkey={stat.pubkey}
           picture={profile?.picture}
           name={displayName}
           size={26}
@@ -133,12 +166,8 @@ function GuardianRow({ rank, pubkey, liveSwarms, archives, bytes }: GuardianRowP
         </div>
       </div>
       <div className="text-right font-mono text-[11px] tabular-nums shrink-0">
-        <div className="font-semibold text-primary">
-          {liveSwarms.toLocaleString()} live swarms
-        </div>
-        <div className="text-ink-faint">
-          {archives.toLocaleString()} archives · {humanSize(bytes)}
-        </div>
+        <div className="font-semibold text-primary">{primaryMetric}</div>
+        <div className="text-ink-faint">{secondaryMetric}</div>
       </div>
     </Link>
   );
@@ -157,6 +186,8 @@ export default function Seed() {
   const [uploadCap, setUploadCap] = useState<UploadCap>("5M");
   const [includeCrossSeed, setIncludeCrossSeed] = useState<boolean>(true);
   const [queueTab, setQueueTab] = useState<QueueTab>("budget");
+  const [boardTab, setBoardTab] = useState<LeaderboardTab>("rescuers");
+  const [boardWindow, setBoardWindow] = useState<LeaderboardWindow>("30d");
   const [motionOn, setMotionOn] = useState<boolean>(true);
   const [archiver, setArchiver] = useState<{
     running: ArchiverJobLite[];
@@ -303,6 +334,11 @@ export default function Seed() {
       topContributors,
     };
   }, [rows]);
+
+  const leaderboard = useMemo(
+    () => computeGuardianLeaderboard(rows, { tab: boardTab, window: boardWindow, limit: 8 }),
+    [rows, boardTab, boardWindow],
+  );
 
   // Priority rescue pool: 1-2 seeder endangered models first (closest to dying),
   // then WebSeed-only (0 seeders) models with active leechers / newest first.
@@ -988,40 +1024,119 @@ export default function Seed() {
           )}
         </Panel>
 
-        {/* Top Archival Publishers & Contributors */}
+        {/* Community Guardians Leaderboard (Official Indexer separated so Community #1 is real!) */}
         <Panel className="p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <Database className="w-4 h-4 text-primary" aria-hidden="true" />
-              <h2 className="font-display text-base font-bold text-ink">Top Catalog Guardians</h2>
+              <h2 className="font-display text-base font-bold text-ink">Community Guardians</h2>
             </div>
-            <span className="font-mono text-[10px] uppercase tracking-wider text-ink-faint">
-              SIGNED KIND:2003
-            </span>
+            <div className="inline-flex rounded border border-edge bg-panel-subtle p-0.5 font-mono text-[10px]">
+              {(["30d", "all"] as const).map((win) => (
+                <button
+                  key={win}
+                  type="button"
+                  onClick={() => setBoardWindow(win)}
+                  className={`rounded px-2 py-0.5 uppercase tracking-wider cursor-pointer transition-colors ${
+                    boardWindow === win
+                      ? "bg-primary text-on-primary font-bold"
+                      : "text-ink-faint hover:text-ink"
+                  }`}
+                >
+                  {win === "30d" ? "30d" : "All-time"}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="space-y-2">
-            {summary.topContributors.map((c, idx) => (
-              <GuardianRow
-                key={c.pubkey}
-                rank={idx + 1}
-                pubkey={c.pubkey}
-                liveSwarms={c.liveSwarms}
-                archives={c.archives}
-                bytes={c.bytes}
-              />
+          {/* 3-Tab Mode Switcher */}
+          <div className="grid grid-cols-3 gap-1 rounded border border-edge bg-panel-subtle p-1 font-mono text-[11px]">
+            {(
+              [
+                ["rescuers", "Rescuers"],
+                ["disk", "Disk Live"],
+                ["publishers", "Publishers"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setBoardTab(id)}
+                className={`rounded py-1.5 font-semibold transition-colors cursor-pointer ${
+                  boardTab === id
+                    ? "bg-panel text-primary border border-primary/40"
+                    : "text-ink-dim hover:text-ink"
+                }`}
+              >
+                {label}
+              </button>
             ))}
           </div>
 
-          <div className="pt-2 border-t border-edge/60 font-mono text-[11px] text-ink-dim space-y-1.5">
-            <div className="font-semibold text-ink">Already have weights on disk?</div>
-            <p className="leading-relaxed">
-              Run <code className="text-primary">nf cross-seed --auto</code> to zero-copy hardlink
-              your existing Hugging Face or Ollama weights straight into live BitTorrent swarms.
-            </p>
-            <Link to="/guides/cross-seeding" className="inline-flex items-center gap-1 text-primary hover:underline">
-              <span>Read the zero-copy cross-seeding guide →</span>
-            </Link>
+          {/* Pinned Official Protocol Indexer */}
+          {leaderboard.indexer && (
+            <div className="space-y-1">
+              <div className="font-mono text-[9px] font-semibold uppercase tracking-widest text-info">
+                Protocol Indexer (Pinned Separate)
+              </div>
+              <GuardianRow
+                rank={null}
+                stat={leaderboard.indexer}
+                tab={boardTab}
+                badgeLabel="INDEXER"
+              />
+            </div>
+          )}
+
+          {/* Community Rankings (#1 starts with real community labs & seeders!) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between font-mono text-[9px] font-semibold uppercase tracking-widest text-ink-faint">
+              <span>Community Rankings</span>
+              <span>
+                {boardTab === "rescuers"
+                  ? "√GB × rarity (1S ×5 · 2S ×3)"
+                  : boardTab === "disk"
+                    ? "Live P2P bytes"
+                    : "Verified swarms"}
+              </span>
+            </div>
+            {leaderboard.community.length === 0 ? (
+              <p className="font-mono text-xs text-ink-faint py-2">
+                No community guardians in this window yet — switch to All-time or publish/seed via{" "}
+                <code className="text-primary">nf</code>.
+              </p>
+            ) : (
+              leaderboard.community.map((stat, idx) => (
+                <GuardianRow
+                  key={stat.pubkey}
+                  rank={idx + 1}
+                  stat={stat}
+                  tab={boardTab}
+                />
+              ))
+            )}
+          </div>
+
+          <div className="pt-2.5 border-t border-edge/60 font-mono text-[11px] text-ink-dim space-y-2">
+            <div>
+              <div className="font-semibold text-ink">Show your real name & receive Zaps / Xaps</div>
+              <p className="leading-relaxed mt-0.5">
+                Set your <code className="text-ink">kind:0</code> name, Lightning{" "}
+                <code className="text-ink">lud16</code>, and Monero{" "}
+                <code className="text-ink">NKIP-0002</code> address in one command:
+              </p>
+              <code className="mt-1.5 block rounded border border-edge bg-panel-subtle px-2.5 py-1.5 text-[10px] text-primary overflow-x-auto whitespace-nowrap">
+                nf profile --name &quot;Your Lab&quot; --lud16 you@cake.cash --xmr 8...
+              </code>
+            </div>
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+              <Link to="/guides/cross-seeding" className="text-primary hover:underline">
+                Zero-copy cross-seeding guide →
+              </Link>
+              <Link to="/donate" className="text-warn hover:underline">
+                Sponsor seedboxes →
+              </Link>
+            </div>
           </div>
         </Panel>
       </div>

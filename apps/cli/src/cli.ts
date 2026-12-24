@@ -53,6 +53,7 @@ import { parseDiskSize, runPledge } from "./pledge.js";
 import { runModel, type RuntimeChoice } from "./run.js";
 import { runScrape } from "./scrape.js";
 import { runImport, type ImportSource } from "./import.js";
+import { runProfile } from "./profile.js";
 import {
   runPatchApply,
   runPatchExport,
@@ -870,6 +871,56 @@ export async function main(argv: string[]): Promise<number> {
       throw new Error(
         "patch: usage: nf patch <inspect|list|publish|export|apply> ...",
       );
+    }
+    case "profile": {
+      const relays = relayList(args);
+      const effectiveRelays =
+        relays.length > 0
+          ? relays
+          : [
+              "wss://relay.nostrface.co",
+              "wss://relay2.nostrface.co",
+              "wss://relay3.nostrface.co",
+            ];
+      const result = await runProfile({
+        nsec: flag(args, "nsec") ?? envNsec(),
+        keyFile: flag(args, "key-file"),
+        relays: effectiveRelays,
+        show: hasFlag(args, "show"),
+        name: flag(args, "name"),
+        about: flag(args, "about"),
+        lud16: flag(args, "lud16"),
+        xmr: flag(args, "xmr") ?? flag(args, "monero"),
+        website: flag(args, "website"),
+        picture: flag(args, "picture"),
+      });
+      if (hasFlag(args, "json")) {
+        process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+      } else {
+        const lines = [
+          `NostrFace Guardian Profile (${result.updated ? "updated" : "current"})`,
+          `  npub:     ${result.npub}`,
+          `  card:     ${result.profileUrl}`,
+          `  name:     ${String(result.metadata.name ?? "(unset)")}`,
+          `  lud16:    ${String(result.metadata.lud16 ?? "(unset)")}  (Lightning NIP-57 Zaps)`,
+          `  xmr:      ${result.xmrNipA3 ?? String(result.metadata.monero ?? "(unset)")}  (Monero NKIP-0002 Xaps)`,
+        ];
+        if (result.keyPath) {
+          lines.push(`  keyfile:  ${result.keyPath}${result.keyCreated ? " (created)" : ""}`);
+        }
+        if (result.published.kind0) {
+          lines.push(
+            `  kind:0:   ${result.published.kind0.eventId.slice(0, 16)}… (${result.published.kind0.acceptedBy.length} relays)`,
+          );
+        }
+        if (result.published.kind10133) {
+          lines.push(
+            `  kind:10133: ${result.published.kind10133.eventId.slice(0, 16)}… (${result.published.kind10133.acceptedBy.length} relays, NIP-A3)`,
+          );
+        }
+        process.stdout.write(lines.join("\n") + "\n");
+      }
+      return 0;
     }
     default:
       process.stderr.write(USAGE + "\n");

@@ -110,6 +110,7 @@ import {
 import ArchivePendingCard from "../components/ArchivePendingCard";
 import ModelLineageGraph from "../components/ModelLineageGraph";
 import { SeederZap, useZap, ZapButton } from "../components/ZapButton";
+import { SeederXap, useXap, XapButton } from "../components/XapButton";
 import { rankSeeders } from "../lib/seeders";
 import { resolveHealth } from "../lib/health";
 import { buildModelLineage } from "../lib/lineage";
@@ -563,6 +564,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     };
   }, [activeModel]);
   const zap = useZap(activeModel?.event, lightning?.lud16);
+  const xap = useXap(activeModel?.event.pubkey, activeModel?.event.id);
 
   // Optional async weight-xray forensic sidecar report (hidden silently if unscanned)
   const [xrayReport, setXrayReport] = useState<WeightXrayReport | null>(null);
@@ -1651,6 +1653,17 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                         onZapped={zap.refreshTally}
                       />
                     )}
+                    {xap.address && (
+                      <XapButton
+                        size="sm"
+                        recipientPubkey={m.event.pubkey}
+                        noteId={m.event.id}
+                        address={xap.address}
+                        tally={xap.tally}
+                        onXapped={xap.refreshTally}
+                        recipientLabel={lightning?.displayName || lightning?.name || undefined}
+                      />
+                    )}
                   </div>
                 </div>
               </div>
@@ -1699,6 +1712,16 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                   endpoint={zap.endpoint}
                   tally={zap.tally}
                   onZapped={zap.refreshTally}
+                />
+              )}
+              {xap.address && (
+                <XapButton
+                  recipientPubkey={m.event.pubkey}
+                  noteId={m.event.id}
+                  address={xap.address}
+                  tally={xap.tally}
+                  onXapped={xap.refreshTally}
+                  recipientLabel={lightning?.displayName || lightning?.name || undefined}
                 />
               )}
             </div>
@@ -2495,6 +2518,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                               <span className="inline-flex items-center gap-2">
                                 <span className="text-ink-faint">{relativeTime(s.event.created_at)}</span>
                                 <SeederZap status={s.event} trusted={trusted} />
+                                <SeederXap status={s.event} />
                               </span>
                             </li>
                           );

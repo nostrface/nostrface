@@ -1,0 +1,145 @@
+/**
+ * Community Seeder & Publisher Leaderboard scoring for `/seed`.
+ *
+ * Design principles (anti-gaming, newcomer-friendly, zero-token):
+ *  - Separates the official NostrFace Protocol Indexer into its own pinned row
+ *    so community labs & seeders compete cleanly for Community #1.
+ *  - Only live tracker-confirmed swarms (`seeders > 0`) earn rescue score.
+ *  - Rarity weighting (`1 seeder ×5`, `2 ×3`, `3 ×1.5`, `4+ ×0.5`) multiplied
+ *    by `sqrt(size_gb)` rewards rescuing endangered open weights rather than
+ *    spamming tiny files or piling onto already-saturated swarms.
+ *  - Supports `30d` rolling window (default) and `all` time.
+ */
+import type { ParsedModelEvent } from "@nostrface/core";
+import type { ModelHealth } from "./health";
+
+export const OFFICIAL_INDEXER_PUBKEYS = new Set<string>([
+  "abab7fb1838a7aa61cedb1398107651aba219b79c5835eb0c70b58a676d46742",
+]);
+
+export type LeaderboardTab = "rescuers" | "disk" | "publishers";
+export type LeaderboardWindow = "30d" | "all";
+
+export interface LeaderboardRowInput {
+  m: ParsedModelEvent;
+  health: ModelHealth;
+}
+
+export interface GuardianStats {
+  pubkey: string;
+  isOfficialIndexer: boolean;
+  archives: number;
+  liveSwarms: number;
+  endangeredSaved: number;
+  totalBytes: number;
+  liveBytes: number;
+  totalSeeders: number;
+  rescueScore: number;
+}
+
+export interface LeaderboardResult {
+  indexer: GuardianStats | null;
+  community: GuardianStats[];
+}
+
+export function rarityWeight(seeders: number): number {
+  if (seeders <= 0) return 0;
+  if (seeders === 1) return 5;
+  if (seeders === 2) return 3;
+  if (seeders === 3) return 1.5;
+  return 0.5;
+}
+
+export function swarmRescuePoints(sizeBytes: number, seeders: number): number {
+  if (seeders <= 0 || sizeBytes <= 0) return 0;
+  const sizeGb = Math.max(0.01, sizeBytes / 1_000_000_000);
+  return Math.sqrt(sizeGb) * rarityWeight(seeders);
+}
+
+export function computeGuardianLeaderboard(
+  rows: readonly LeaderboardRowInput[],
+  opts: {
+    tab: LeaderboardTab;
+    window: LeaderboardWindow;
+    nowSec?: number;
+    limit?: number;
+  },
+): LeaderboardResult {
+  const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  const cutoffSec = opts.window === "30d" ? nowSec - 30 * 86400 : 0;
+  const limit = opts.limit ?? 8;
+
+  const byPubkey = new Map<string, GuardianStats>();
+
+  for (const { m, health } of rows) {
+    if (cutoffSec > 0 && m.event.created_at < cutoffSec) continue;
+    const pk = m.event.pubkey.toLowerCase();
+    if (!pk) continue;
+    let cur = byPubkey.get(pk);
+    if (!cur) {
+      cur = {
+        pubkey: pk,
+        isOfficialIndexer: OFFICIAL_INDEXER_PUBKEYS.has(pk),
+        archives: 0,
+        liveSwarms: 0,
+        endangeredSaved: 0,
+        totalBytes: 0,
+        liveBytes: 0,
+        totalSeeders: 0,
+        rescueScore: 0,
+      };
+      byPubkey.set(pk, cur);
+    }
+
+    cur.archives += 1;
+    cur.totalBytes += m.totalSize;
+    cur.totalSeeders += health.seeders;
+
+    if (health.seeders > 0) {
+      cur.liveSwarms += 1;
+      cur.liveBytes += m.totalSize;
+      cur.rescueScore += swarmRescuePoints(m.totalSize, health.seeders);
+      if (health.seeders <= 2) {
+        cur.endangeredSaved += 1;
+      }
+    }
+  }
+
+  let indexer: GuardianStats | null = null;
+  const community: GuardianStats[] = [];
+  for (const stat of byPubkey.values()) {
+    if (stat.isOfficialIndexer) indexer = stat;
+    else community.push(stat);
+  }
+
+  const compare = (a: GuardianStats, b: GuardianStats): number => {
+    if (opts.tab === "disk") {
+      return (
+        b.liveBytes - a.liveBytes ||
+        b.totalBytes - a.totalBytes ||
+        b.liveSwarms - a.liveSwarms
+      );
+    }
+    if (opts.tab === "publishers") {
+      return (
+        b.totalSeeders - a.totalSeeders ||
+        b.archives - a.archives ||
+        b.totalBytes - a.totalBytes
+      );
+    }
+    // Default: "rescuers" — rarity-weighted rescue score
+    return (
+      b.rescueScore - a.rescueScore ||
+      b.endangeredSaved - a.endangeredSaved ||
+      b.liveBytes - a.liveBytes ||
+      b.archives - a.archives
+    );
+  };
+
+  community.sort(compare);
+
+  return {
+    indexer,
+    community: community.slice(0, limit),
+  };
+}

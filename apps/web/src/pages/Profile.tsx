@@ -17,6 +17,7 @@ import {
   LayoutGrid,
   Network,
   Search as SearchIcon,
+  Share2,
   Table2,
   UserCheck,
   UserPlus,
@@ -25,6 +26,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { useXap, XapButton } from "../components/XapButton";
 import {
   fetchPublisherLightning,
   useModelFeed,
@@ -305,6 +307,18 @@ export default function Profile() {
   };
 
   const npub = pubkey ? toNpub(pubkey) : "";
+  const xap = useXap(pubkey);
+  const shareGuardianUrl = useMemo(() => {
+    if (!npub) return "";
+    const profileUrl = `https://nostrface.co/p/${npub}`;
+    const sizeText = stats.totalBytes > 0 ? humanSize(stats.totalBytes) : "open-weight AI models";
+    const totalCount = stats.modelsCount + stats.datasetsCount;
+    const text =
+      totalCount > 0
+        ? `Keeping ${sizeText} (${totalCount.toLocaleString()} uncensorable open-weight archives) alive on @nostrface — signed on Nostr & seeded over BitTorrent.\n${profileUrl}`
+        : `Supporting uncensorable open-weight AI on @nostrface — signed on Nostr & seeded over BitTorrent.\n${profileUrl}`;
+    return `https://x.com/intent/tweet?text=${encodeURIComponent(text)}`;
+  }, [npub, stats.totalBytes, stats.modelsCount, stats.datasetsCount]);
   const copyNpub = async () => {
     if (!npub) return;
     try {
@@ -500,6 +514,27 @@ export default function Profile() {
               >
                 <Zap className="w-3.5 h-3.5" aria-hidden="true" />
                 {t("account.profile.zap")}
+              </a>
+            )}
+            {pubkey && xap.address && (
+              <XapButton
+                recipientPubkey={pubkey}
+                address={xap.address}
+                tally={xap.tally}
+                onXapped={xap.refreshTally}
+                recipientLabel={displayTitle}
+              />
+            )}
+            {shareGuardianUrl && (
+              <a
+                href={shareGuardianUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded border border-primary/50 bg-primary-tint/50 px-3 py-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-primary hover:bg-primary hover:text-on-primary transition-colors"
+                title="Share this live Guardian Card on X (auto-generates OG stats card)"
+              >
+                <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Share Card</span>
               </a>
             )}
             <a
