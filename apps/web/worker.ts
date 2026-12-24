@@ -2169,6 +2169,71 @@ export default {
       return resp;
     }
 
+    if (pathname === "/api/rates.json" && (request.method === "GET" || request.method === "OPTIONS")) {
+      if (request.method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, OPTIONS",
+          },
+        });
+      }
+      const cache = (caches as unknown as { default: Cache }).default;
+      const cacheKey = new Request("https://nostrface.co/api/rates.json", { method: "GET" });
+      const cached = await cache.match(cacheKey);
+      if (cached) return cached;
+
+      try {
+        const res = await fetch(
+          "https://api.kraken.com/0/public/Ticker?pair=XBTUSD,XMRUSD",
+          {
+            headers: { "User-Agent": "nostrface-web/1.0" },
+            signal: AbortSignal.timeout(5000),
+          },
+        );
+        if (!res.ok) throw new Error(`kraken ${res.status}`);
+        const data = (await res.json()) as {
+          result?: {
+            XXBTZUSD?: { c?: [string, string] };
+            XXMRZUSD?: { c?: [string, string] };
+          };
+        };
+        const btcUsd = Number(data?.result?.XXBTZUSD?.c?.[0]);
+        const xmrUsd = Number(data?.result?.XXMRZUSD?.c?.[0]);
+        if (!(btcUsd > 1000) || !(xmrUsd > 1)) throw new Error("invalid rates");
+        const payload = JSON.stringify({
+          ok: true,
+          btcUsd: Math.round(btcUsd * 100) / 100,
+          xmrUsd: Math.round(xmrUsd * 100) / 100,
+          source: "kraken",
+          updatedAt: new Date().toISOString(),
+        });
+        const resp = new Response(payload, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "public, max-age=300",
+          },
+        });
+        ctx.waitUntil(cache.put(cacheKey, resp.clone()));
+        return resp;
+      } catch {
+        return new Response(
+          JSON.stringify({ ok: false, error: "rates_unavailable" }),
+          {
+            status: 503,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "*",
+              "Cache-Control": "no-store",
+            },
+          },
+        );
+      }
+    }
+
     const xrayMatch = pathname.match(/^\/api\/archive\/xray\/([0-9a-f]{40})(?:\.json)?$/i);
     if (xrayMatch && (request.method === "GET" || request.method === "OPTIONS")) {
       if (request.method === "OPTIONS") {

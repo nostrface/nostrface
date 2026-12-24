@@ -35,7 +35,6 @@ type RailId = "lightning" | "monero" | "bitcoin";
 interface SponsorTier {
   id: string;
   usd: number;
-  sats: number;
   title: string;
   desc: string;
   badge: string;
@@ -45,7 +44,6 @@ const SPONSOR_TIERS: readonly SponsorTier[] = [
   {
     id: "relay",
     usd: 10,
-    sats: 10_000,
     title: "Relay + .onion Node",
     desc: "Keeps a geographic Nostr relay & Tor v3 hidden service online for the swarm.",
     badge: "INFRA",
@@ -53,7 +51,6 @@ const SPONSOR_TIERS: readonly SponsorTier[] = [
   {
     id: "seedbox",
     usd: 25,
-    sats: 25_000,
     title: "Seedbox Hashing Lane",
     desc: "Funds 1 TB of 600 Mbit/s SSD storage & zero-disk hashing bandwidth.",
     badge: "POPULAR",
@@ -61,12 +58,35 @@ const SPONSOR_TIERS: readonly SponsorTier[] = [
   {
     id: "priority",
     usd: 50,
-    sats: 50_000,
     title: "1.4 TB 1 Gbit/s Box + Priority Queue",
     desc: "Funds a full 1 Gbit/s seedbox node — add any HF model ID in the memo to priority-queue it.",
     badge: "PRIORITY",
   },
 ];
+
+interface SpotRates {
+  btcUsd: number;
+  xmrUsd: number;
+  live: boolean;
+}
+
+const FALLBACK_RATES: SpotRates = {
+  btcUsd: 47_122,
+  xmrUsd: 371.55,
+  live: false,
+};
+
+function usdToSats(usd: number, btcUsd: number): number {
+  return Math.max(100, Math.round((usd / btcUsd) * 1e8));
+}
+
+function usdToXmr(usd: number, xmrUsd: number): string {
+  return (usd / xmrUsd).toFixed(4);
+}
+
+function usdToBtc(usd: number, btcUsd: number): string {
+  return (usd / btcUsd).toFixed(6);
+}
 
 const INFRA_PILLARS = [
   {
@@ -91,7 +111,7 @@ const INFRA_PILLARS = [
   },
 ];
 
-const LN_PRESETS = [5_000, 10_000, 25_000, 50_000, 100_000];
+const LN_PRESETS = [5_000, 21_000, 50_000, 100_000, 210_000];
 
 /** Inline SVG QR code rendered locally via uqr (zero external QR image requests). */
 function PaymentQr({ value, label }: { value: string; label: string }) {
@@ -130,8 +150,11 @@ export default function Donate() {
   usePageTitle(t("home.donate.metaTitle"));
   const [searchParams] = useSearchParams();
   const [rail, setRail] = useState<RailId>("lightning");
-  const [selectedTier, setSelectedTier] = useState<string>("seedbox");
-  const [sats, setSats] = useState<number>(25_000);
+  const [rates, setRates] = useState<SpotRates>(FALLBACK_RATES);
+  const [selectedTier, setSelectedTier] = useState<string | null>("seedbox");
+  const [sats, setSats] = useState<number>(() => usdToSats(25, FALLBACK_RATES.btcUsd));
+  const [xmrAmount, setXmrAmount] = useState<string>(() => usdToXmr(25, FALLBACK_RATES.xmrUsd));
+  const [btcAmount, setBtcAmount] = useState<string>(() => usdToBtc(25, FALLBACK_RATES.btcUsd));
   const [memo, setMemo] = useState(() => (searchParams.get("memo") ?? "").slice(0, 200));
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -140,6 +163,34 @@ export default function Donate() {
   const [invoiceSats, setInvoiceSats] = useState<number | null>(null);
   const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [invoiceError, setInvoiceError] = useState<string | null>(null);
+
+  // Fetch edge-cached live BTC/XMR spot rates from our own Worker (zero 3rd-party browser requests)
+  useEffect(() => {
+    if (isOnionHost()) return;
+    let cancelled = false;
+    fetch("/api/rates.json", { signal: AbortSignal.timeout(5000) })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { ok?: boolean; btcUsd?: number; xmrUsd?: number } | null) => {
+        if (cancelled || !d?.ok || !(d.btcUsd && d.btcUsd > 1000) || !(d.xmrUsd && d.xmrUsd > 1)) {
+          return;
+        }
+        const liveRates: SpotRates = { btcUsd: d.btcUsd, xmrUsd: d.xmrUsd, live: true };
+        setRates(liveRates);
+        const curTier = SPONSOR_TIERS.find((ti) => ti.id === selectedTier);
+        if (curTier) {
+          setSats(usdToSats(curTier.usd, liveRates.btcUsd));
+          setXmrAmount(usdToXmr(curTier.usd, liveRates.xmrUsd));
+          setBtcAmount(usdToBtc(curTier.usd, liveRates.btcUsd));
+        }
+      })
+      .catch(() => {
+        /* non-fatal: keep fallback rates */
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Clear stale invoice when amount or memo changes
   useEffect(() => {
@@ -208,9 +259,12 @@ export default function Donate() {
 
   const selectTier = (tier: SponsorTier) => {
     setSelectedTier(tier.id);
-    setSats(tier.sats);
+    const nextSats = usdToSats(tier.usd, rates.btcUsd);
+    setSats(nextSats);
+    setXmrAmount(usdToXmr(tier.usd, rates.xmrUsd));
+    setBtcAmount(usdToBtc(tier.usd, rates.btcUsd));
     if (rail === "lightning") {
-      void mintLightningInvoice(tier.sats);
+      void mintLightningInvoice(nextSats);
     }
   };
 
@@ -222,17 +276,27 @@ export default function Donate() {
   }, [memo]);
 
   const xmrUri = useMemo(() => {
+    const params = new URLSearchParams();
+    const num = Number(xmrAmount);
+    if (xmrAmount.trim() && Number.isFinite(num) && num > 0) {
+      params.set("tx_amount", xmrAmount.trim());
+    }
     const trimmed = memo.trim();
-    if (!trimmed) return `monero:${XMR_ADDRESS}`;
-    return `monero:${XMR_ADDRESS}?tx_description=${encodeURIComponent(`NostrFace: ${trimmed}`)}`;
-  }, [memo]);
+    if (trimmed) params.set("tx_description", `NostrFace: ${trimmed}`);
+    const qs = params.toString();
+    return qs ? `monero:${XMR_ADDRESS}?${qs}` : `monero:${XMR_ADDRESS}`;
+  }, [xmrAmount, memo]);
 
   const btcUri = useMemo(() => {
     const params = new URLSearchParams({ label: "NostrFace" });
+    const num = Number(btcAmount);
+    if (btcAmount.trim() && Number.isFinite(num) && num > 0) {
+      params.set("amount", btcAmount.trim());
+    }
     const trimmed = memo.trim();
     if (trimmed) params.set("message", trimmed);
     return `bitcoin:${BTC_ADDRESS}?${params.toString()}`;
-  }, [memo]);
+  }, [btcAmount, memo]);
 
   const lnQrValue = invoice ? `lightning:${invoice}`.toUpperCase() : `lightning:${LIGHTNING_ADDRESS}`;
 
@@ -293,6 +357,12 @@ export default function Donate() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {SPONSOR_TIERS.map((tier) => {
           const active = selectedTier === tier.id;
+          const tierCoinText =
+            rail === "monero"
+              ? `${usdToXmr(tier.usd, rates.xmrUsd)} XMR`
+              : rail === "bitcoin"
+                ? `${usdToBtc(tier.usd, rates.btcUsd)} BTC`
+                : `${usdToSats(tier.usd, rates.btcUsd).toLocaleString()} sats`;
           return (
             <button
               key={tier.id}
@@ -321,7 +391,7 @@ export default function Donate() {
               <div className="font-mono text-xs font-semibold text-ink">{tier.title}</div>
               <p className="font-mono text-[11px] text-ink-dim leading-relaxed">{tier.desc}</p>
               <div className="font-mono text-[10px] text-primary tabular-nums pt-0.5">
-                ≈ {tier.sats.toLocaleString()} sats · Click to load QR →
+                ≈ {tierCoinText} · Click to set QR →
               </div>
             </button>
           );
@@ -548,8 +618,10 @@ export default function Donate() {
           <div className="flex flex-col md:flex-row items-center md:items-start gap-6 pt-1">
             <div className="flex flex-col items-center gap-2 shrink-0">
               <PaymentQr value={xmrUri} label="Monero (XMR) donation QR code" />
-              <span className="font-mono text-[10px] uppercase tracking-wider text-primary">
-                MONERO SUBADDRESS · PRIVATE
+              <span className="font-mono text-[10px] uppercase tracking-wider text-primary tabular-nums">
+                {xmrAmount.trim() && Number(xmrAmount) > 0
+                  ? `${xmrAmount.trim()} XMR · PRIVATE`
+                  : "MONERO SUBADDRESS · ANY AMOUNT"}
               </span>
             </div>
 
@@ -562,6 +634,59 @@ export default function Donate() {
                   Private by default with zero on-chain surveillance or KYC. Works with Cake Wallet,
                   Feather, Monero GUI, and Ripley Terminal.
                 </p>
+              </div>
+
+              {/* XMR amount linked to QR tx_amount */}
+              <div className="space-y-1.5">
+                <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                  QR prefilled amount (XMR · encoded in monero: URI)
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {SPONSOR_TIERS.map((tier) => {
+                    const val = usdToXmr(tier.usd, rates.xmrUsd);
+                    return (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedTier(tier.id);
+                          setXmrAmount(val);
+                        }}
+                        className={`rounded border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
+                          xmrAmount === val
+                            ? "border-primary bg-primary-tint text-primary"
+                            : "border-edge bg-panel-subtle text-ink-dim hover:border-primary/60 hover:text-ink"
+                        }`}
+                      >
+                        ${tier.usd} ({val} XMR)
+                      </button>
+                    );
+                  })}
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={xmrAmount}
+                    onChange={(e) => {
+                      setSelectedTier(null);
+                      setXmrAmount(e.target.value.replace(/[^0-9.]/g, "").slice(0, 12));
+                    }}
+                    placeholder="Any"
+                    aria-label="Custom XMR amount"
+                    className="w-24 rounded border border-edge-strong bg-panel-subtle px-2 py-1 font-mono text-xs text-ink tabular-nums focus:outline-none focus:border-primary"
+                  />
+                  {xmrAmount && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedTier(null);
+                        setXmrAmount("");
+                      }}
+                      className="font-mono text-[11px] text-ink-faint hover:text-ink cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="rounded border border-edge-strong bg-panel-subtle p-3 font-mono text-xs text-ink break-all select-all leading-relaxed">
@@ -594,8 +719,10 @@ export default function Donate() {
           <div className="flex flex-col md:flex-row items-center md:items-start gap-6 pt-1">
             <div className="flex flex-col items-center gap-2 shrink-0">
               <PaymentQr value={btcUri} label="Bitcoin (BTC) on-chain donation QR code" />
-              <span className="font-mono text-[10px] uppercase tracking-wider text-info">
-                BITCOIN BECH32 · ON-CHAIN
+              <span className="font-mono text-[10px] uppercase tracking-wider text-info tabular-nums">
+                {btcAmount.trim() && Number(btcAmount) > 0
+                  ? `${btcAmount.trim()} BTC · ON-CHAIN`
+                  : "BITCOIN BECH32 · ANY AMOUNT"}
               </span>
             </div>
 
@@ -608,6 +735,59 @@ export default function Donate() {
                   Best for larger hardware/seedbox sponsorships or multi-month infrastructure grants.
                   Zero intermediaries.
                 </p>
+              </div>
+
+              {/* BTC amount linked to BIP-21 QR amount */}
+              <div className="space-y-1.5">
+                <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                  QR prefilled amount (BTC · encoded in BIP-21 bitcoin: URI)
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {SPONSOR_TIERS.map((tier) => {
+                    const val = usdToBtc(tier.usd, rates.btcUsd);
+                    return (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedTier(tier.id);
+                          setBtcAmount(val);
+                        }}
+                        className={`rounded border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
+                          btcAmount === val
+                            ? "border-info bg-info-tint text-info"
+                            : "border-edge bg-panel-subtle text-ink-dim hover:border-info/60 hover:text-ink"
+                        }`}
+                      >
+                        ${tier.usd} ({val} BTC)
+                      </button>
+                    );
+                  })}
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={btcAmount}
+                    onChange={(e) => {
+                      setSelectedTier(null);
+                      setBtcAmount(e.target.value.replace(/[^0-9.]/g, "").slice(0, 12));
+                    }}
+                    placeholder="Any"
+                    aria-label="Custom BTC amount"
+                    className="w-28 rounded border border-edge-strong bg-panel-subtle px-2 py-1 font-mono text-xs text-ink tabular-nums focus:outline-none focus:border-info"
+                  />
+                  {btcAmount && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedTier(null);
+                        setBtcAmount("");
+                      }}
+                      className="font-mono text-[11px] text-ink-faint hover:text-ink cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="rounded border border-edge-strong bg-panel-subtle p-3 font-mono text-xs sm:text-sm text-ink break-all select-all">
@@ -635,8 +815,14 @@ export default function Donate() {
           </div>
         )}
 
-        {/* Compact Secondary Multi-Coin Rail (pwa.cash) */}
-        <div className="pt-4 border-t border-edge flex items-center justify-between gap-3 flex-wrap">
+        {/* Live spot conversion reference + Compact Secondary Multi-Coin Rail (pwa.cash) */}
+        <div className="pt-4 border-t border-edge space-y-3">
+          <div className="font-mono text-[10px] text-ink-faint tabular-nums">
+            {rates.live ? "Live edge spot rate" : "Reference spot rate"}: 1 BTC = $
+            {Math.round(rates.btcUsd).toLocaleString()} · 1 XMR = ${rates.xmrUsd.toFixed(2)} (via
+            first-party <code>/api/rates.json</code>, zero third-party client tracking)
+          </div>
+          <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="space-y-0.5 font-mono text-[11px]">
             <div className="text-ink font-semibold">
               Need another coin or hosted crypto checkout?
@@ -663,6 +849,7 @@ export default function Donate() {
               <span>pwa.cash</span>
               <ExternalLink className="w-3 h-3" aria-hidden="true" />
             </a>
+          </div>
           </div>
         </div>
 
