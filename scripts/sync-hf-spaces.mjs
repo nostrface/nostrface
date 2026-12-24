@@ -30,6 +30,13 @@ const { finalizeEvent, getPublicKey, nip19 } = coreRequire("nostr-tools");
 export const NAMED_NSITE_KIND = 35128;
 export const BLOSSOM_AUTH_KIND = 24242;
 export const DEFAULT_BLOSSOM_SERVER = process.env.SPACES_BLOSSOM_URL || "https://blossom.primal.net";
+export const FALLBACK_BLOSSOM_SERVERS = (
+  process.env.SPACES_BLOSSOM_FALLBACKS ||
+  "https://cdn.hzrd149.com,https://blossom.band"
+)
+  .split(",")
+  .map((s) => s.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
 export const DEFAULT_HF_ORIGIN = (process.env.HF_ENDPOINT || "https://" + "huggingface.co").replace(/\/+$/, "");
 export const DEFAULT_RELAYS = (
   process.env.SPACES_RELAYS ||
@@ -491,55 +498,81 @@ export function buildBlossomUploadAuth(sha256, sk, nowSec = Math.floor(Date.now(
 
 /**
  * Upload a buffer to Blossom with SHA-256 deduplication (`HEAD /<sha256>` first).
+ * When `fallbackServers` are supplied and the primary server rejects with 415/413/5xx
+ * (e.g. Primal's strict MIME sniffer rejecting minified JS / woff2 / wasm as
+ * `application/octet-stream`), transparently fails over to the next Blossom server.
  */
 export async function uploadBlobDeduped({
   bytes,
   filePath,
   blossomServer = DEFAULT_BLOSSOM_SERVER,
+  fallbackServers = [],
   sk,
   dryRun = false,
   fetchImpl = fetch,
 }) {
   const hash = sha256Hex(bytes);
-  const base = blossomServer.replace(/\/+$/, "");
+  const candidates = Array.from(
+    new Set([blossomServer, ...(Array.isArray(fallbackServers) ? fallbackServers : [])].filter(Boolean).map((s) => s.replace(/\/+$/, ""))),
+  );
 
   if (dryRun) {
-    return { sha256: hash, uploaded: false, deduped: false, dryRun: true };
+    return { sha256: hash, uploaded: false, deduped: false, dryRun: true, server: candidates[0] || blossomServer };
   }
 
-  // 1. Check if blob already exists on Blossom server (SHA-256 dedup)
-  try {
-    const headRes = await fetchImpl(`${base}/${hash}`, {
-      method: "HEAD",
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (headRes.ok) {
-      return { sha256: hash, uploaded: false, deduped: true };
+  let lastErr = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const base = candidates[i];
+    const hasNext = i + 1 < candidates.length;
+
+    // 1. Check if blob already exists on this Blossom server (SHA-256 dedup)
+    try {
+      const headRes = await fetchImpl(`${base}/${hash}`, {
+        method: "HEAD",
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (headRes.ok) {
+        return { sha256: hash, uploaded: false, deduped: true, server: base };
+      }
+    } catch {
+      // proceed to upload
     }
-  } catch {
-    // proceed to upload
-  }
 
-  if (!sk) {
-    throw new Error("Signing key required to upload to Blossom (set SPACES_NSEC / ARCHIVER_NSEC / NF_NSEC)");
-  }
+    if (!sk) {
+      throw new Error("Signing key required to upload to Blossom (set SPACES_NSEC / ARCHIVER_NSEC / NF_NSEC)");
+    }
 
-  // 2. PUT /upload with BUD-02 auth
-  const auth = buildBlossomUploadAuth(hash, sk);
-  const putRes = await fetchImpl(`${base}/upload`, {
-    method: "PUT",
-    headers: {
-      Authorization: auth,
-      "Content-Type": guessContentType(filePath),
-    },
-    body: bytes,
-    signal: AbortSignal.timeout(60_000),
-  });
-  if (!putRes.ok) {
-    const bodyText = await putRes.text().catch(() => "");
-    throw new Error(`Blossom upload failed (${putRes.status}) for ${filePath}: ${bodyText.slice(0, 200)}`);
+    // 2. PUT /upload with BUD-02 auth
+    const auth = buildBlossomUploadAuth(hash, sk);
+    try {
+      const putRes = await fetchImpl(`${base}/upload`, {
+        method: "PUT",
+        headers: {
+          Authorization: auth,
+          "Content-Type": guessContentType(filePath),
+        },
+        body: bytes,
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (putRes.ok) {
+        return { sha256: hash, uploaded: true, deduped: false, server: base };
+      }
+      const bodyText = await putRes.text().catch(() => "");
+      lastErr = new Error(`Blossom upload failed (${putRes.status}) on ${base} for ${filePath}: ${bodyText.slice(0, 200)}`);
+      // Retry on fallback server for 415/413/403/429/5xx
+      if (hasNext && (putRes.status === 415 || putRes.status === 413 || putRes.status === 403 || putRes.status === 429 || putRes.status >= 500)) {
+        continue;
+      }
+      throw lastErr;
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+      if (hasNext && !lastErr.message.startsWith("Blossom upload failed (400)")) {
+        continue;
+      }
+      throw lastErr;
+    }
   }
-  return { sha256: hash, uploaded: true, deduped: false };
+  throw lastErr || new Error(`Blossom upload failed for ${filePath}`);
 }
 
 /**
@@ -1009,6 +1042,7 @@ export async function crawlDockerStaticSpace(
 export async function syncOneSpace(entry, opts = {}) {
   const {
     blossomServer = DEFAULT_BLOSSOM_SERVER,
+    fallbackBlossomServers = FALLBACK_BLOSSOM_SERVERS,
     hfOrigin = DEFAULT_HF_ORIGIN,
     sk = null,
     dryRun = false,
@@ -1097,6 +1131,7 @@ export async function syncOneSpace(entry, opts = {}) {
   }
 
   const uploadedFiles = [];
+  const usedBlossomServers = new Set([blossomServer.replace(/\/+$/, "")]);
   let dedupedCount = 0;
   let uploadedCount = 0;
   let totalBytes = 0;
@@ -1129,10 +1164,12 @@ export async function syncOneSpace(entry, opts = {}) {
       bytes,
       filePath: destPath,
       blossomServer,
+      fallbackServers: fallbackBlossomServers,
       sk,
       dryRun,
       fetchImpl,
     });
+    if (up.server) usedBlossomServers.add(up.server.replace(/\/+$/, ""));
     if (up.deduped) dedupedCount++;
     if (up.uploaded) uploadedCount++;
     uploadedFiles.push({ path: destPath, sha256: up.sha256, size: bytes.byteLength });
@@ -1168,7 +1205,7 @@ export async function syncOneSpace(entry, opts = {}) {
         lastModified: effectiveLastModified,
         commitSha: meta.sha,
         snapshotMode: isDockerReadonly ? "docker-readonly" : "",
-        blossomServers: [blossomServer],
+        blossomServers: Array.from(usedBlossomServers),
         files: uploadedFiles,
         mirror: true,
       },

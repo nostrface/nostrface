@@ -529,3 +529,32 @@ test("syncOneSpace auto-crawls static-built sdk=docker Spaces and rejects Gradio
     /Gradio runtime/,
   );
 });
+
+test("uploadBlobDeduped fails over to fallback Blossom server on 415 unsupported media type", async () => {
+  const sk = generateSecretKey();
+  const seenUrls = [];
+  const fakeFetch = async (url, init = {}) => {
+    seenUrls.push(`${(init.method || "GET").toUpperCase()} ${url}`);
+    if (url.startsWith("https://blossom.primal.net/")) {
+      if (init.method === "HEAD") return new Response(null, { status: 404 });
+      return new Response("unsupported media type application/octet-stream", { status: 415 });
+    }
+    if (url.startsWith("https://cdn.hzrd149.com/")) {
+      if (init.method === "HEAD") return new Response(null, { status: 404 });
+      return new Response("{}", { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  };
+  const res = await uploadBlobDeduped({
+    bytes: Buffer.from("PK\x03\x04jszip", "binary"),
+    filePath: "_astro/jszip.min.js",
+    blossomServer: "https://blossom.primal.net",
+    fallbackServers: ["https://cdn.hzrd149.com"],
+    sk,
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(res.uploaded, true);
+  assert.equal(res.server, "https://cdn.hzrd149.com");
+  assert.ok(seenUrls.includes("PUT https://blossom.primal.net/upload"));
+  assert.ok(seenUrls.includes("PUT https://cdn.hzrd149.com/upload"));
+});
