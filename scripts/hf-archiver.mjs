@@ -2444,6 +2444,20 @@ async function processSpaceJob(job, sk) {
     maxBytes: PUBLIC_SPACE_MAX_BYTES,
     publishEvent: async (ev) => {
       await publishSignedEventToRelays(ev, Buffer.byteLength(JSON.stringify(ev), "utf8"));
+      // Best-effort fanout to public NIP-5A gateway relays so nsite.lol picks up updates immediately
+      await Promise.allSettled(
+        ["wss://relay.primal.net", "wss://nos.lol"].map(async (url) => {
+          const pool = new RelayPool([url], { timeoutMs: 8000 });
+          try {
+            await pool.connect();
+            await pool.publish(ev);
+          } catch {
+            /* best-effort public relay mirror */
+          } finally {
+            pool.close();
+          }
+        }),
+      );
     },
   });
 
