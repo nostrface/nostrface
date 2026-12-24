@@ -2185,28 +2185,61 @@ export default {
       if (cached) return cached;
 
       try {
-        const res = await fetch(
-          "https://api.kraken.com/0/public/Ticker?pair=XBTUSD,XMRUSD",
-          {
-            headers: { "User-Agent": "nostrface-web/1.0" },
-            signal: AbortSignal.timeout(5000),
-          },
-        );
-        if (!res.ok) throw new Error(`kraken ${res.status}`);
-        const data = (await res.json()) as {
-          result?: {
-            XXBTZUSD?: { c?: [string, string] };
-            XXMRZUSD?: { c?: [string, string] };
+        let btcUsd = 0;
+        let xmrUsd = 0;
+        let source = "kyc.rip";
+
+        // Primary: first-party anti-KYC price oracle (api.kyc.rip)
+        try {
+          const [btcRes, xmrRes] = await Promise.all([
+            fetch("https://api.kyc.rip/v1/price/btc", {
+              headers: { "User-Agent": "nostrface-web/1.0" },
+              signal: AbortSignal.timeout(4000),
+            }),
+            fetch("https://api.kyc.rip/v1/price/xmr", {
+              headers: { "User-Agent": "nostrface-web/1.0" },
+              signal: AbortSignal.timeout(4000),
+            }),
+          ]);
+          if (btcRes.ok && xmrRes.ok) {
+            const [b, x] = (await Promise.all([btcRes.json(), xmrRes.json()])) as [
+              { usd?: number },
+              { usd?: number },
+            ];
+            btcUsd = Number(b?.usd);
+            xmrUsd = Number(x?.usd);
+          }
+        } catch {
+          /* fall through to Kraken HA fallback */
+        }
+
+        // High-availability fallback: Kraken public ticker
+        if (!(btcUsd > 1000) || !(xmrUsd > 1)) {
+          source = "kraken";
+          const res = await fetch(
+            "https://api.kraken.com/0/public/Ticker?pair=XBTUSD,XMRUSD",
+            {
+              headers: { "User-Agent": "nostrface-web/1.0" },
+              signal: AbortSignal.timeout(5000),
+            },
+          );
+          if (!res.ok) throw new Error(`kraken ${res.status}`);
+          const data = (await res.json()) as {
+            result?: {
+              XXBTZUSD?: { c?: [string, string] };
+              XXMRZUSD?: { c?: [string, string] };
+            };
           };
-        };
-        const btcUsd = Number(data?.result?.XXBTZUSD?.c?.[0]);
-        const xmrUsd = Number(data?.result?.XXMRZUSD?.c?.[0]);
+          btcUsd = Number(data?.result?.XXBTZUSD?.c?.[0]);
+          xmrUsd = Number(data?.result?.XXMRZUSD?.c?.[0]);
+        }
+
         if (!(btcUsd > 1000) || !(xmrUsd > 1)) throw new Error("invalid rates");
         const payload = JSON.stringify({
           ok: true,
           btcUsd: Math.round(btcUsd * 100) / 100,
           xmrUsd: Math.round(xmrUsd * 100) / 100,
-          source: "kraken",
+          source,
           updatedAt: new Date().toISOString(),
         });
         const resp = new Response(payload, {
