@@ -396,6 +396,7 @@ test("extractStaticCrawlRefs parses HTML, CSS, and JS ES imports while skipping 
       <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
     </head><body>
       <img src="/_astro/hero.png" srcset="/_astro/hero.webp 1x, /_astro/hero@2x.webp 2x">
+      <div data-config="{&#34;dataUrl&#34;:&#34;./data/doc-masking_loss.csv&#34;,&#34;alt&#34;:&quot;/data/zloss_evals.csv&quot;}"></div>
       <script>
         const p = "/data/aime25_perf.csv";
         const dyn = \`/data/\${model.logo}-logo.svg\`;
@@ -408,6 +409,8 @@ test("extractStaticCrawlRefs parses HTML, CSS, and JS ES imports while skipping 
   assert.ok(htmlRefs.includes("/_astro/hero.webp"));
   assert.ok(htmlRefs.includes("/_astro/hero@2x.webp"));
   assert.ok(htmlRefs.includes("/data/aime25_perf.csv"));
+  assert.ok(htmlRefs.includes("/data/doc-masking_loss.csv"));
+  assert.ok(htmlRefs.includes("/data/zloss_evals.csv"));
   assert.ok(!htmlRefs.some((r) => r.includes("cdn.jsdelivr")));
   assert.ok(!htmlRefs.some((r) => r.includes("${")));
 
