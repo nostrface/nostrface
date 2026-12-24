@@ -1,0 +1,268 @@
+#!/usr/bin/env node
+/**
+ * Low-priority Weight X-Ray forensic backfill for top-seeded & trending models.
+ *
+ * Uses `weight-xray health <hfRepoId> --mode quick --max-gb 0.5` (HTTP Range
+ * requests only — zero full model downloads, ~50–150 MB sampled per model) and
+ * writes compact sidecar JSON reports to `/var/lib/nostrface/weight-xray/<hash>.json`
+ * matching the exact schema read by `hf-archiver.mjs` and `ModelDetail.tsx`.
+ *
+ * Usage:
+ *   node scripts/backfill-weight-xray.mjs [--limit 100] [--dry-run]
+ *     [--snapshot https://relay.nostrface.co/snapshot.json]
+ *     [--dir /var/lib/nostrface/weight-xray]
+ *     [--bin /opt/weight-xray-venv/bin/weight-xray]
+ *     [--max-gb 0.5] [--delay-ms 1500]
+ */
+
+import { randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+function argVal(prefix, fallback = "") {
+  const hit = process.argv.find((a) => a.startsWith(prefix + "="));
+  if (hit) return hit.slice(prefix.length + 1);
+  const idx = process.argv.indexOf(prefix);
+  if (idx >= 0 && process.argv[idx + 1] && !process.argv[idx + 1].startsWith("--")) {
+    return process.argv[idx + 1];
+  }
+  return fallback;
+}
+
+const SNAPSHOT_URL = argVal(
+  "--snapshot",
+  process.env.XRAY_BACKFILL_SNAPSHOT || "https://relay.nostrface.co/snapshot.json",
+);
+const XRAY_DIR = argVal("--dir", process.env.ARCHIVER_XRAY_DIR || "/var/lib/nostrface/weight-xray");
+const XRAY_BIN = argVal("--bin", process.env.ARCHIVER_XRAY_BIN || "/opt/weight-xray-venv/bin/weight-xray");
+const XRAY_MAX_GB = argVal("--max-gb", process.env.ARCHIVER_XRAY_MAX_GB || "0.5");
+const LIMIT = Math.max(1, Number(argVal("--limit", "100")) || 100);
+const DELAY_MS = Math.max(0, Number(argVal("--delay-ms", "1500")) || 1500);
+const TIMEOUT_MS = Math.max(30_000, Number(argVal("--timeout-ms", "180000")) || 180_000);
+const DRY_RUN = process.argv.includes("--dry-run");
+
+function firstTag(ev, name) {
+  const found = (ev?.tags || []).find((t) => Array.isArray(t) && t[0] === name && typeof t[1] === "string");
+  return found ? found[1].trim() : "";
+}
+
+function xrayExitStatus(code, summary = null) {
+  const overall = String(summary?.overall_status || "").trim().toUpperCase();
+  if (overall === "PASS" || overall === "OK" || overall === "HEALTHY") return "healthy";
+  if (overall === "WARN" || overall === "WARNING") return "warning";
+  if (overall === "FAIL" || overall === "CRITICAL") return "critical";
+  if (code === 0) return "healthy";
+  if (code === 1) return "warning";
+  if (code === 2) return "critical";
+  return "error";
+}
+
+function extractHfRepoId(ev) {
+  const upstream = firstTag(ev, "upstream");
+  const m = upstream.match(/^https?:\/\/huggingface\.co\/([^/\s]+\/[^/\s?#]+)(?:\/|$)/i);
+  if (m) {
+    const id = m[1];
+    if (!/^datasets$|^spaces$/i.test(id.split("/")[0])) return id;
+  }
+  const d = firstTag(ev, "d");
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(d)) return d;
+  return null;
+}
+
+async function scanOne(item) {
+  const tmpOut = path.join(os.tmpdir(), `nf-xray-bf-${item.infoHash.slice(0, 12)}-${randomBytes(4).toString("hex")}`);
+  mkdirSync(tmpOut, { recursive: true });
+  const t0 = Date.now();
+  try {
+    const args = [
+      "health",
+      item.hfRepoId,
+      "--out",
+      tmpOut,
+      "--mode",
+      "quick",
+      "--max-gb",
+      XRAY_MAX_GB,
+      "--quiet",
+    ];
+    if (item.commitSha && /^[0-9a-f]{7,40}$/i.test(item.commitSha)) {
+      args.push("--revision", item.commitSha);
+    }
+    const { exitCode, stderr } = await new Promise((resolve, reject) => {
+      const child = spawn(XRAY_BIN, args, { stdio: ["ignore", "ignore", "pipe"], env: process.env });
+      let errBuf = "";
+      child.stderr?.on("data", (d) => {
+        if (errBuf.length < 2048) errBuf += String(d);
+      });
+      const timer = setTimeout(() => {
+        child.kill("SIGTERM");
+        reject(new Error(`timed out after ${TIMEOUT_MS}ms`));
+      }, TIMEOUT_MS);
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        if (code === 0 || code === 1 || code === 2) resolve({ exitCode: code, stderr: errBuf });
+        else reject(new Error(`exit ${code}: ${errBuf.trim().slice(0, 180)}`));
+      });
+    });
+
+    const summaryPath = path.join(tmpOut, "health_summary.json");
+    const summary = existsSync(summaryPath) ? JSON.parse(readFileSync(summaryPath, "utf8")) : null;
+    if (!summary || typeof summary !== "object" || !summary.checks) {
+      return {
+        status: "skipped",
+        elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
+        reason: `no health_summary.json (exit=${exitCode}) ${stderr.trim().slice(0, 120)}`,
+      };
+    }
+
+    const sidecar = {
+      version: 1,
+      tool: "weight-xray",
+      repoId: item.repoId,
+      hfRepoId: item.hfRepoId,
+      commitSha: item.commitSha || null,
+      infoHash: item.infoHash,
+      exitCode,
+      status: xrayExitStatus(exitCode, summary),
+      checkedAt: new Date().toISOString(),
+      summary,
+    };
+    mkdirSync(XRAY_DIR, { recursive: true });
+    const dest = path.join(XRAY_DIR, `${item.infoHash}.json`);
+    const tmpDest = `${dest}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+    writeFileSync(tmpDest, JSON.stringify(sidecar, null, 2));
+    renameSync(tmpDest, dest);
+
+    return {
+      status: sidecar.status,
+      elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
+      mb: summary.network_mb_downloaded ?? null,
+    };
+  } finally {
+    rmSync(tmpOut, { recursive: true, force: true });
+  }
+}
+
+async function main() {
+  console.log(`[xray-backfill] fetching ${SNAPSHOT_URL} ...`);
+  const res = await fetch(SNAPSHOT_URL, {
+    headers: { "User-Agent": "nostrface-xray-backfill/1.0" },
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res.ok) throw new Error(`snapshot HTTP ${res.status}`);
+  const snap = await res.json();
+
+  // Map latest seeder counts by infoHash from kind:2005 health events
+  const seedersByHash = new Map();
+  for (const h of snap.health || []) {
+    const x = firstTag(h, "x").toLowerCase();
+    if (!/^[0-9a-f]{40}$/.test(x)) continue;
+    const s = Number(firstTag(h, "seeders") || "0");
+    if (Number.isFinite(s) && s > (seedersByHash.get(x) || 0)) {
+      seedersByHash.set(x, s);
+    }
+  }
+
+  // Deduplicate models by infoHash (newest event wins)
+  const byHash = new Map();
+  for (const ev of snap.models || []) {
+    if (ev.kind !== 2003) continue;
+    const type = firstTag(ev, "type").toLowerCase();
+    if (type === "dataset") continue;
+    const infoHash = firstTag(ev, "x").toLowerCase();
+    if (!/^[0-9a-f]{40}$/.test(infoHash)) continue;
+    const hfRepoId = extractHfRepoId(ev);
+    if (!hfRepoId) continue;
+    const format = firstTag(ev, "format").toLowerCase();
+    if (format && format !== "safetensors" && format !== "gguf") continue;
+
+    const prev = byHash.get(infoHash);
+    if (prev && prev.createdAt >= ev.created_at) continue;
+    const repoId = firstTag(ev, "d") || firstTag(ev, "title") || hfRepoId;
+    const commitSha = firstTag(ev, "revision");
+    const hfLikes = Number(firstTag(ev, "hf_likes") || "0") || 0;
+    byHash.set(infoHash, {
+      infoHash,
+      repoId,
+      hfRepoId,
+      commitSha,
+      format: format || "unknown",
+      seeders: seedersByHash.get(infoHash) || 0,
+      hfLikes,
+      createdAt: ev.created_at || 0,
+    });
+  }
+
+  // Keep only unscanned models, ranked by seeders DESC, hfLikes DESC, createdAt DESC
+  // Deduplicate by hfRepoId so we don't scan duplicate snapshots of the exact same repo twice in one batch
+  const allCandidates = Array.from(byHash.values())
+    .sort((a, b) => b.seeders - a.seeders || b.hfLikes - a.hfLikes || b.createdAt - a.createdAt);
+
+  const targets = [];
+  const seenRepos = new Set();
+  for (const c of allCandidates) {
+    if (existsSync(path.join(XRAY_DIR, `${c.infoHash}.json`))) continue;
+    const key = `${c.hfRepoId.toLowerCase()}@${(c.commitSha || "").slice(0, 12)}`;
+    if (seenRepos.has(key)) continue;
+    seenRepos.add(key);
+    targets.push(c);
+    if (targets.length >= LIMIT) break;
+  }
+
+  console.log(
+    `[xray-backfill] candidates=${allCandidates.length}, selected=${targets.length} (limit=${LIMIT}, dir=${XRAY_DIR})`,
+  );
+
+  if (DRY_RUN) {
+    for (const [i, t] of targets.slice(0, 25).entries()) {
+      console.log(
+        `  #${String(i + 1).padStart(2, "0")} seeders=${String(t.seeders).padStart(3)} likes=${String(t.hfLikes).padStart(5)} ${t.hfRepoId} (${t.infoHash.slice(0, 10)})`,
+      );
+    }
+    return;
+  }
+
+  let done = 0;
+  let skipped = 0;
+  let failed = 0;
+  const counts = {};
+
+  for (let i = 0; i < targets.length; i++) {
+    const item = targets[i];
+    try {
+      const r = await scanOne(item);
+      if (r.status === "skipped") {
+        skipped++;
+        console.log(
+          `[xray-backfill] [${i + 1}/${targets.length}] SKIP ${item.hfRepoId} (${r.elapsedSec}s): ${r.reason}`,
+        );
+      } else {
+        done++;
+        counts[r.status] = (counts[r.status] || 0) + 1;
+        console.log(
+          `[xray-backfill] [${i + 1}/${targets.length}] ${r.status.toUpperCase()} ${item.hfRepoId} (${item.seeders} seeders, ${r.mb ?? "?"} MB in ${r.elapsedSec}s)`,
+        );
+      }
+    } catch (err) {
+      failed++;
+      console.error(
+        `[xray-backfill] [${i + 1}/${targets.length}] ERR ${item.hfRepoId}: ${err?.message || err}`,
+      );
+    }
+    if (DELAY_MS > 0 && i + 1 < targets.length) {
+      await new Promise((r) => setTimeout(r, DELAY_MS));
+    }
+  }
+
+  console.log(
+    `[xray-backfill] COMPLETE done=${done} skipped=${skipped} failed=${failed} counts=${JSON.stringify(counts)}`,
+  );
+}
+
+await main();
