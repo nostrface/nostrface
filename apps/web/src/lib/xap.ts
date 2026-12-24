@@ -346,10 +346,25 @@ export function fetchXapAddress(pubkey: string): Promise<XapAddressResult | null
   return pending;
 }
 
+async function connectXapPool(relays: string[], timeoutMs = 4000): Promise<RelayPool | null> {
+  if (relays.length === 0) return null;
+  const pool = new RelayPool(relays, { timeoutMs });
+  try {
+    await pool.connect();
+  } catch {
+    /* partial relay connectivity is normal */
+  }
+  if (pool.connectedRelays.length === 0) {
+    pool.close();
+    return null;
+  }
+  return pool;
+}
+
 async function loadXapAddress(pubkey: string): Promise<XapAddressResult | null> {
   const relays = xapQueryRelays();
-  if (relays.length === 0) return null;
-  const pool = new RelayPool(relays, { timeoutMs: 3200 });
+  const pool = await connectXapPool(relays, 4000);
+  if (!pool) return null;
   try {
     const events = await pool.query({
       kinds: [XAP_PAYTO_KIND, 0],
@@ -446,8 +461,14 @@ export async function publishXapReceipt(opts: {
     const { secretKey } = loadOrCreateLocalKey();
     signed = finalizeEvent(template, secretKey);
   }
-  const relays = loadRelays().filter((r) => /^wss?:\/\//i.test(r));
-  const pool = new RelayPool(relays);
+  const configured = loadRelays().filter((r) => /^wss?:\/\//i.test(r));
+  const isOnion =
+    typeof window !== "undefined" && window.location.hostname.toLowerCase().endsWith(".onion");
+  const relays = isOnion
+    ? configured
+    : Array.from(new Set([...configured, "wss://relay.damus.io", "wss://relay.primal.net"]));
+  const pool = await connectXapPool(relays, 4500);
+  if (!pool) throw new Error("No Nostr relays reachable to publish kind:9042 receipt");
   try {
     const res = await pool.publish(signed as never);
     return { event: signed, publishedTo: res.acceptedBy.length };
@@ -625,12 +646,12 @@ export async function fetchXapTally(opts: {
   noteId?: string;
   currentAddress?: string | null;
 }): Promise<XapTally> {
-  const relays = loadRelays().filter((r) => /^wss?:\/\//i.test(r));
-  if (relays.length === 0) {
+  const relays = xapQueryRelays().filter((r) => r !== "wss://purplepag.es");
+  const pool = await connectXapPool(relays, 4000);
+  if (!pool) {
     return { verifiedPico: 0n, verifiedCount: 0, claimedPico: 0n, claimedCount: 0 };
   }
   const recipient = opts.recipientPubkey.toLowerCase();
-  const pool = new RelayPool(relays, { timeoutMs: 3200 });
   try {
     const receiptFilter: Record<string, unknown> = opts.noteId
       ? { kinds: [XAP_RECEIPT_KIND], "#e": [opts.noteId.toLowerCase()], "#p": [recipient], limit: 200 }

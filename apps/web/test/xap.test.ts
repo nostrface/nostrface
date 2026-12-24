@@ -150,8 +150,10 @@ describe("NKIP-0002 receipt counting & confirmation verification", () => {
     const r1 = makeReceipt(tipper1Sk, "0.100000000001", { note: noteId });
     const r2 = makeReceipt(tipper2Sk, "0.200000000002", { note: noteId });
     const [lower, higher] = r1.id < r2.id ? [r1, r2] : [r2, r1];
-    const c1 = makeConfirm(recipientSk, lower, "0.100000000001", "tx-proof", transferTag);
-    const c2 = makeConfirm(recipientSk, higher, "0.200000000002", "tx-proof", transferTag);
+    const lowerAmt = lower.tags.find((t) => t[0] === "amount")![1];
+    const higherAmt = higher.tags.find((t) => t[0] === "amount")![1];
+    const c1 = makeConfirm(recipientSk, lower, lowerAmt, "tx-proof", transferTag);
+    const c2 = makeConfirm(recipientSk, higher, higherAmt, "tx-proof", transferTag);
 
     const tally = tallyXapReceipts({
       receipts: [r1, r2],
