@@ -4,7 +4,7 @@
  * CLI download/seed + MAGNET/SEED/ZAP action bar, 2-col Swarm Health & Hybrid Torrent cards,
  * accessible tabs (Files | Comments | Seeding | Reports & Event), plus README + comments.
  */
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, Suspense, lazy, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { nip19 } from "nostr-tools";
 import {
@@ -29,6 +29,7 @@ import {
   Share2,
   ShieldAlert,
   ShieldCheck,
+  Table2,
   Terminal,
   Upload,
   UserCheck,
@@ -88,6 +89,7 @@ import {
   Button,
   Chip,
   CopyCommand,
+  LoadingLine,
   MonoInput,
   Panel,
   Segmented,
@@ -115,6 +117,9 @@ import { rankSeeders } from "../lib/seeders";
 import { resolveHealth } from "../lib/health";
 import { buildModelLineage } from "../lib/lineage";
 import { inspectManifestSecurity } from "../lib/manifestSecurity";
+import { isParquetFile } from "../lib/parquetPreview";
+
+const ParquetViewer = lazy(() => import("../components/ParquetViewer"));
 import { buildRevisionHistory, findRevision } from "../lib/revisions";
 import { minHardwareTierFor } from "../lib/hardware";
 import {
@@ -157,13 +162,14 @@ function noticeText(
   return translate(notice.key, notice.vars);
 }
 
-type DetailTab = "card" | "files" | "lineage" | "slices" | "patches" | "comments" | "seeding" | "reports";
+type DetailTab = "card" | "parquet" | "files" | "lineage" | "slices" | "patches" | "comments" | "seeding" | "reports";
 type DownloadTab = "cli" | "bittorrent" | "webseeds" | "ipfs";
 
-const DETAIL_TABS = new Set<DetailTab>(["card", "files", "lineage", "slices", "patches", "comments", "seeding", "reports"]);
+const DETAIL_TABS = new Set<DetailTab>(["card", "parquet", "files", "lineage", "slices", "patches", "comments", "seeding", "reports"]);
 function detailTabFromHash(hash: string): DetailTab {
   const clean = hash.replace(/^#/, "").trim().toLowerCase();
   if (clean === "overview") return "card";
+  if (clean === "preview" || clean === "dataset" || clean === "rows") return "parquet";
   if (clean === "graph" || clean === "family") return "lineage";
   if (clean === "swarm") return "slices";
   if (DETAIL_TABS.has(clean as DetailTab)) return clean as DetailTab;
@@ -237,6 +243,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   const [modelPatches, setModelPatches] = useState<ParsedWeightPatchEvent[]>([]);
   const [patchesLoading, setPatchesLoading] = useState(false);
   const [previewFile, setPreviewFile] = useState<{ name: string; size: number; sha256?: string } | null>(null);
+  const [selectedParquetFile, setSelectedParquetFile] = useState<string | null>(null);
   const [expandedSliceId, setExpandedSliceId] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const shareDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -528,6 +535,15 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     () => (activeModel ? inspectManifestSecurity(activeModel.files) : null),
     [activeModel],
   );
+
+  const parquetFiles = useMemo(
+    () => (activeModel ? activeModel.files.filter((f) => isParquetFile(f.name) && f.size > 0) : []),
+    [activeModel],
+  );
+
+  useEffect(() => {
+    setSelectedParquetFile(null);
+  }, [routeKey]);
 
   const neventStr = useMemo(() => {
     if (!activeModel) return "";
@@ -864,11 +880,13 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     Boolean(m.infoHashV2) ||
     m.files.some((f) => f.name.includes("/.pad/") || f.name.startsWith(".pad/"));
   const activeTab: DetailTab =
-    tab === "slices" && !supportsSlices
+    tab === "parquet" && parquetFiles.length === 0
       ? "files"
-      : tab === "patches" && m.type !== "model"
+      : tab === "slices" && !supportsSlices
         ? "files"
-        : tab;
+        : tab === "patches" && m.type !== "model"
+          ? "files"
+          : tab;
   const canonicalUrl = hasCanonicalSlug
     ? `https://nostrface.co/${m.type === "dataset" ? "datasets/" : ""}${orgPart}/${namePart}`
     : `https://nostrface.co/model/${m.infoHashHex.toLowerCase()}`;
@@ -1396,6 +1414,19 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                 {t("detail.chip.lineage", { count: lineage.totalMatched })}
               </button>
             )}
+            {parquetFiles.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab("parquet")}
+                className="inline-flex items-center gap-1 rounded border border-primary/45 bg-primary-tint px-2 py-0.5 font-mono text-[10px] font-semibold text-primary hover:bg-primary hover:text-on-primary transition-colors cursor-pointer"
+                title={`Browse ${parquetFiles.length} Parquet shard${parquetFiles.length === 1 ? "" : "s"} inline via HTTP Range (zero full download)`}
+              >
+                <Table2 className="w-2.5 h-2.5" aria-hidden="true" />
+                <span>
+                  Preview Parquet{parquetFiles.length > 1 ? ` (${parquetFiles.length})` : ""}
+                </span>
+              </button>
+            )}
             {manifestSecurity && manifestSecurity.pickleFiles.length > 0 && (
               <button
                 type="button"
@@ -1911,6 +1942,17 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
             onChange={setTab}
             options={[
               { value: "card", label: t("detail.tabs.card") },
+              ...(parquetFiles.length > 0
+                ? [
+                    {
+                      value: "parquet" as const,
+                      label:
+                        parquetFiles.length > 1
+                          ? `Dataset Preview (${parquetFiles.length})`
+                          : "Dataset Preview",
+                    },
+                  ]
+                : []),
               { value: "files", label: tCount("detail.files", m.files.length) },
               {
                 value: "lineage",
@@ -1954,6 +1996,25 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
             </div>
           )}
 
+          {activeTab === "parquet" && parquetFiles.length > 0 && (
+            <div role="tabpanel">
+              <Suspense
+                fallback={
+                  <div className="py-6">
+                    <LoadingLine text="Loading client-side Parquet engine…" />
+                  </div>
+                }
+              >
+                <ParquetViewer
+                  model={m}
+                  files={parquetFiles}
+                  selectedFileName={selectedParquetFile}
+                  onSelectFileName={setSelectedParquetFile}
+                />
+              </Suspense>
+            </div>
+          )}
+
           {activeTab === "lineage" && lineage && (
             <div role="tabpanel">
               <ModelLineageGraph lineage={lineage} healthIndex={healthIndex} />
@@ -1987,6 +2048,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                     </thead>
                     <tbody className="divide-y divide-edge/70 font-mono text-xs">
                       {m.files.map((f) => {
+                        const isParquet = isParquetFile(f.name) && f.size > 0;
                         const canPreview = isPreviewableFile(f.name, f.size);
                         const isOpen = previewFile?.name === f.name;
                         const directUrl =
@@ -1996,7 +2058,18 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                         return (
                           <tr key={f.name} className="hover:bg-panel-elevated/50">
                             <th scope="row" className="py-2.5 pr-3 font-normal text-ink break-all">
-                              {canPreview ? (
+                              {isParquet ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedParquetFile(f.name);
+                                    setTab("parquet");
+                                  }}
+                                  className="text-left hover:text-primary hover:underline cursor-pointer"
+                                >
+                                  {f.name}
+                                </button>
+                              ) : canPreview ? (
                                 <button
                                   type="button"
                                   onClick={() => setPreviewFile(isOpen ? null : f)}
@@ -2034,7 +2107,20 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                             </td>
                             <td className="py-2.5 pl-3 text-right whitespace-nowrap">
                               <span className="inline-flex items-center gap-1.5 justify-end">
-                                {canPreview && (
+                                {isParquet && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedParquetFile(f.name);
+                                      setTab("parquet");
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded border border-primary/45 bg-primary-tint px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-primary hover:bg-primary hover:text-on-primary transition-colors cursor-pointer"
+                                  >
+                                    <Table2 className="w-2.5 h-2.5" aria-hidden="true" />
+                                    {t("detail.files.preview")}
+                                  </button>
+                                )}
+                                {!isParquet && canPreview && (
                                   <button
                                     type="button"
                                     onClick={() => setPreviewFile(isOpen ? null : f)}

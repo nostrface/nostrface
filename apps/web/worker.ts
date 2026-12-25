@@ -2669,6 +2669,222 @@ export default {
       }
     }
 
+    // Same-origin HTTP-Range byte-slice proxy for client-side Parquet preview (`hyparquet`).
+    // Strictly allowlisted to immutable HTTPS mirrors + `.parquet` suffix, capped at 8 MiB per
+    // slice, and edge-cached (`200 OK` slices in `caches.default`) so browsing multi-GB datasets
+    // streams only the footer + requested row-group pages (~100–300 KB).
+    if (url.pathname === "/api/parquet-range" && request.method === "GET") {
+      const rawUrl = (url.searchParams.get("url") ?? "").trim();
+      const rawStart = url.searchParams.get("start");
+      const rawEnd = url.searchParams.get("end");
+      const jsonErr = (status: number, body: Record<string, unknown>, cacheControl = "no-store") =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": cacheControl,
+            "Access-Control-Allow-Origin": "*",
+            "X-NostrFace-Parquet": "1",
+          },
+        });
+
+      if (!rawUrl || rawStart === null || rawEnd === null) {
+        return jsonErr(400, { error: "missing_params" });
+      }
+      if (!/^\d+$/.test(rawStart) || !/^\d+$/.test(rawEnd)) {
+        return jsonErr(400, { error: "invalid_range" });
+      }
+      const start = Number(rawStart);
+      const end = Number(rawEnd);
+      const MAX_PARQUET_RANGE_BYTES = 8 * 1024 * 1024; // 8 MiB hard cap per range slice
+      if (
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(end) ||
+        start < 0 ||
+        end < start
+      ) {
+        return jsonErr(400, { error: "invalid_range" });
+      }
+      const requestedLen = end - start + 1;
+      if (requestedLen > MAX_PARQUET_RANGE_BYTES) {
+        return jsonErr(413, { error: "range_too_large", maxBytes: MAX_PARQUET_RANGE_BYTES });
+      }
+
+      let targetUrl: URL;
+      try {
+        targetUrl = new URL(rawUrl);
+      } catch {
+        return jsonErr(400, { error: "invalid_url" });
+      }
+
+      const host = targetUrl.hostname.toLowerCase();
+      const pathSegs = targetUrl.pathname.split("/");
+      let hasTraversal = false;
+      for (const seg of pathSegs) {
+        try {
+          const dec = decodeURIComponent(seg);
+          if (dec === ".." || dec.includes("/..")) {
+            hasTraversal = true;
+            break;
+          }
+        } catch {
+          hasTraversal = true;
+          break;
+        }
+      }
+      const isParquetPath = /\.parquet$/i.test(targetUrl.pathname);
+      const isHfResolve =
+        (host === "huggingface.co" || host === "hf.co") &&
+        targetUrl.pathname.includes("/resolve/");
+      const isOpenFaceWs = host === "openface.co" && targetUrl.pathname.startsWith("/ws/");
+      const isAllowedIpfs =
+        (host === "ipfs.orbitor.dev" || host === "ipfs.filebase.io" || host === "dweb.link") &&
+        targetUrl.pathname.startsWith("/ipfs/");
+      const allowedTarget =
+        targetUrl.protocol === "https:" &&
+        targetUrl.port === "" &&
+        !targetUrl.username &&
+        !targetUrl.password &&
+        !hasTraversal &&
+        isParquetPath &&
+        (isHfResolve || isOpenFaceWs || isAllowedIpfs);
+      if (!allowedTarget) {
+        return jsonErr(403, { error: "target_not_allowed" });
+      }
+
+      const normalizedTarget = targetUrl.toString();
+      const cache = edgeCache();
+      const cacheKey = new Request(
+        `${url.origin}/api/parquet-range?url=${encodeURIComponent(normalizedTarget)}&start=${start}&end=${end}`,
+        { method: "GET" },
+      );
+      if (cache) {
+        const hit = await cache.match(cacheKey);
+        if (hit && hit.status === 200) {
+          const hitHeaders = new Headers(hit.headers);
+          hitHeaders.set("X-Edge-Cache", "HIT");
+          hitHeaders.set("X-NostrFace-Parquet", "1");
+          return new Response(hit.body, { status: 200, headers: hitHeaders });
+        }
+      }
+
+      try {
+        const upstream = await fetch(normalizedTarget, {
+          headers: {
+            "User-Agent": "NostrFace-Parquet/1.0",
+            Range: `bytes=${start}-${end}`,
+            Accept: "application/octet-stream, */*;q=0.5",
+          },
+          redirect: "follow",
+          signal: AbortSignal.timeout(15000),
+        });
+
+        if (upstream.status !== 206 && upstream.status !== 200) {
+          const passThrough = new Set([401, 403, 404, 416, 429, 451]);
+          const outStatus = passThrough.has(upstream.status) ? upstream.status : 502;
+          return jsonErr(
+            outStatus,
+            { error: `upstream_${upstream.status}`, upstreamStatus: upstream.status },
+            upstream.status === 404 ? "public, max-age=60" : "no-store",
+          );
+        }
+
+        const cl = Number(upstream.headers.get("content-length") ?? "0");
+        if (Number.isFinite(cl) && cl > MAX_PARQUET_RANGE_BYTES) {
+          try {
+            await upstream.body?.cancel();
+          } catch {
+            /* ignore */
+          }
+          return jsonErr(
+            upstream.status === 200 ? 502 : 413,
+            {
+              error: upstream.status === 200 ? "upstream_ignored_range" : "range_too_large",
+              maxBytes: MAX_PARQUET_RANGE_BYTES,
+            },
+          );
+        }
+
+        let buf: Uint8Array;
+        if (upstream.body) {
+          const reader = upstream.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let total = 0;
+          let tooLarge = false;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (!value || value.byteLength === 0) continue;
+              total += value.byteLength;
+              if (total > MAX_PARQUET_RANGE_BYTES) {
+                tooLarge = true;
+                await reader.cancel();
+                break;
+              }
+              chunks.push(value);
+            }
+          } finally {
+            try {
+              reader.releaseLock();
+            } catch {
+              /* ignore */
+            }
+          }
+          if (tooLarge) {
+            return jsonErr(
+              upstream.status === 200 ? 502 : 413,
+              {
+                error: upstream.status === 200 ? "upstream_ignored_range" : "range_too_large",
+                maxBytes: MAX_PARQUET_RANGE_BYTES,
+              },
+            );
+          }
+          buf = new Uint8Array(total);
+          let off = 0;
+          for (const c of chunks) {
+            buf.set(c, off);
+            off += c.byteLength;
+          }
+        } else {
+          const ab = await upstream.arrayBuffer();
+          if (ab.byteLength > MAX_PARQUET_RANGE_BYTES) {
+            return jsonErr(413, { error: "range_too_large", maxBytes: MAX_PARQUET_RANGE_BYTES });
+          }
+          buf = new Uint8Array(ab);
+        }
+
+        // If upstream ignored Range on a small (< 8 MiB) shard and returned the full 200 body,
+        // slice the exact requested byte range so hyparquet gets the exact length it asked for.
+        if (upstream.status === 200) {
+          if (start >= buf.byteLength) {
+            return jsonErr(416, { error: "range_not_satisfiable" });
+          }
+          buf = buf.subarray(start, Math.min(buf.byteLength, end + 1));
+        }
+
+        const headers = new Headers({
+          "Content-Type": "application/octet-stream",
+          "X-Content-Type-Options": "nosniff",
+          "X-NostrFace-Parquet": "1",
+          "X-Edge-Cache": "MISS",
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400",
+        });
+        const upstreamCr = upstream.headers.get("content-range");
+        if (upstreamCr) headers.set("X-Upstream-Content-Range", upstreamCr);
+
+        const res = new Response(buf as unknown as BodyInit, { status: 200, headers });
+        if (cache) {
+          const putPromise = cache.put(cacheKey, res.clone()).catch(() => undefined);
+          ctx.waitUntil(putPromise);
+        }
+        return res;
+      } catch {
+        return jsonErr(502, { error: "upstream_fetch_failed" });
+      }
+    }
+
     // Dynamic 1200x630 PNG OG image for models/datasets (/og/model/:hash.png)
     const ogModelMatch = pathname.match(/^\/og\/model\/([0-9a-f]{40,64})\.png$/i);
     if (ogModelMatch) {
