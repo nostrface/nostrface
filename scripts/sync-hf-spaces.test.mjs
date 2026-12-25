@@ -9,6 +9,8 @@ import {
   DEFAULT_HF_ORIGIN,
   NAMED_NSITE_KIND,
   STATIC_SPACE_ALLOWLIST,
+  assertAllowedHfRepo,
+  assertPublicUrl,
   assertSpaceMeta,
   assertStaticSpaceMeta,
   escapeJsControlBytes,
@@ -17,11 +19,13 @@ import {
   injectNostrFaceMirrorBar,
   injectReadonlySnapshotShim,
   isDynamicAppHtml,
+  isPrivateOrReservedIp,
   isValidNsiteDTag,
   namedNsiteUrl,
   probeDockerStaticSpace,
   pubkeyHexToBase36,
   resolveSpaceHost,
+  safeFetchManualRedirects,
   sha256Hex,
   suggestSpaceDTag,
   syncOneSpace,
@@ -569,4 +573,57 @@ test("escapeJsControlBytes escapes raw control chars in minified JS without chan
   const str = clean.toString("utf8");
   assert.equal(str, 'const a="\\0",b="\\x01",z="PK\\x03\\x04";');
   assert.equal(new Function(`${str} return [b, z];`)().join("|"), "\x01|PK\x03\x04");
+});
+
+test("security IOC denylist & SSRF manual-redirect guard block attacker accounts and private/metadata IPs", async () => {
+  assert.throws(() => assertAllowedHfRepo("introvoyz041/malicious-lora"), /IOC denylist/);
+  assert.throws(() => assertAllowedHfRepo("reyaelora7976/evil-space"), /IOC denylist/);
+  assert.throws(() => assertAllowedHfRepo("anyone/brandkit-site"), /IOC denylist/);
+  assert.doesNotThrow(() => assertAllowedHfRepo("HuggingFaceTB/smol-training-playbook"));
+
+  for (const ip of [
+    "127.0.0.1",
+    "10.0.0.1",
+    "172.16.0.1",
+    "192.168.1.5",
+    "169.254.169.254",
+    "::1",
+    "fc00::1",
+    "fe80::1",
+    "::ffff:169.254.169.254",
+  ]) {
+    assert.equal(isPrivateOrReservedIp(ip), true, `expected ${ip} to be private/reserved`);
+  }
+  for (const ip of ["1.1.1.1", "8.8.8.8", "2606:4700::1111"]) {
+    assert.equal(isPrivateOrReservedIp(ip), false, `expected ${ip} to be public`);
+  }
+
+  await assert.rejects(
+    () =>
+      assertPublicUrl("https://attacker.hf.space/", {
+        checkDns: true,
+        lookupImpl: async () => [{ address: "169.254.169.254", family: 4 }],
+      }),
+    /Blocked SSRF target/,
+  );
+
+  // Manual redirect guard must reject 302 -> metadata IP BEFORE issuing a 2nd fetch!
+  let fetchCalls = 0;
+  const evilRedirectFetch = async () => {
+    fetchCalls++;
+    return new Response(null, {
+      status: 302,
+      headers: { location: "http://169.254.169.254/latest/meta-data/" },
+    });
+  };
+  await assert.rejects(
+    () =>
+      safeFetchManualRedirects(
+        "https://evil-space.hf.space/",
+        {},
+        { allowedHostRe: /^https:\/\/[a-z0-9-]+\.hf\.space$/i, fetchImpl: evilRedirectFetch },
+      ),
+    /Disallowed protocol|Blocked/,
+  );
+  assert.equal(fetchCalls, 1, "must NOT follow redirect to internal metadata IP");
 });

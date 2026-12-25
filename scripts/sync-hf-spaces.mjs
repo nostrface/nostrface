@@ -15,8 +15,10 @@
  */
 
 import { createHash } from "node:crypto";
+import { lookup as dnsLookup } from "node:dns/promises";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -55,6 +57,160 @@ const DOCKER_CRAWL_MAX_SINGLE_FILE_BYTES = 20 * 1024 * 1024; // 20 MiB per crawl
 
 const USER_AGENT = "nostrface-spaces-mirror/1.1";
 const HF_SPACE_HOST_RE = /^https:\/\/[a-z0-9][a-z0-9-]{0,120}\.hf\.space$/i;
+
+/**
+ * Known malicious Hugging Face accounts & repo IOCs blocked from ingestion
+ * (e.g. Dec 2026 fal.ai supply-chain campaign: pickle/SSRF/malformed safetensors).
+ */
+export const BLOCKED_HF_ORGS = new Set(
+  [
+    "introvoyz041",
+    "reyaelora7976",
+    ...(process.env.ARCHIVER_BLOCKED_ORGS || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  ],
+);
+
+export const BLOCKED_HF_REPO_NAMES = new Set(
+  [
+    "brandkit-site",
+    ...(process.env.ARCHIVER_BLOCKED_REPOS || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  ],
+);
+
+/** Throw if an `<org>/<repo>` matches any blocked malicious IOC account or repo name. */
+export function assertAllowedHfRepo(repoId) {
+  const clean = String(repoId || "").trim().toLowerCase();
+  if (!clean) return;
+  const parts = clean.split("/");
+  const org = parts[0] || "";
+  const name = parts[1] || "";
+  if (BLOCKED_HF_ORGS.has(org) || BLOCKED_HF_REPO_NAMES.has(name) || BLOCKED_HF_REPO_NAMES.has(clean)) {
+    throw new Error(`Repository "${repoId}" is blocked by NostrFace security IOC denylist`);
+  }
+}
+
+/** Return true if an IPv4 or IPv6 literal is loopback, private, link-local, metadata, or reserved. */
+export function isPrivateOrReservedIp(rawIp) {
+  const ip = String(rawIp || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!ip) return true;
+  // IPv4-mapped IPv6 (e.g. ::ffff:169.254.169.254 or ::ffff:a9fe:a9fe)
+  if (ip.startsWith("::ffff:")) {
+    const mapped = ip.slice(7);
+    if (net.isIPv4(mapped)) return isPrivateOrReservedIp(mapped);
+    const hexParts = mapped.split(":");
+    if (hexParts.length === 2 && /^[0-9a-f]{1,4}$/.test(hexParts[0]) && /^[0-9a-f]{1,4}$/.test(hexParts[1])) {
+      const hi = parseInt(hexParts[0], 16);
+      const lo = parseInt(hexParts[1], 16);
+      return isPrivateOrReservedIp(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+    }
+    return true;
+  }
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split(".").map((n) => Number(n));
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // AWS/GCP/Azure IMDS + link-local
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT RFC 6598
+    if (a >= 224) return true; // multicast / reserved
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    if (ip === "::" || ip === "::1") return true;
+    if (ip.startsWith("fc") || ip.startsWith("fd")) return true; // ULA fc00::/7
+    if (/^fe[89ab]/.test(ip)) return true; // link-local fe80::/10
+    if (ip.startsWith("ff")) return true; // multicast
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Validate an outbound URL against HTTPS-only, optional host allowlist, and
+ * private/loopback/metadata IP blocklists (optionally verifying resolved DNS A/AAAA).
+ */
+export async function assertPublicUrl(
+  rawUrl,
+  { allowedHostRe = null, checkDns = false, lookupImpl = dnsLookup } = {},
+) {
+  let u;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid URL: ${rawUrl}`);
+  }
+  if (u.protocol !== "https:") {
+    throw new Error(`Disallowed protocol "${u.protocol}" for ${u.origin} (HTTPS required)`);
+  }
+  if (u.username || u.password) {
+    throw new Error(`Credentials in URL are not allowed (${u.origin})`);
+  }
+  const host = u.hostname.toLowerCase();
+  if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+    throw new Error(`Blocked internal hostname "${host}"`);
+  }
+  if (net.isIP(host) && isPrivateOrReservedIp(host)) {
+    throw new Error(`Blocked private/reserved IP "${host}"`);
+  }
+  if (allowedHostRe && !allowedHostRe.test(u.origin)) {
+    throw new Error(`Disallowed origin "${u.origin}"`);
+  }
+  if (checkDns && !net.isIP(host)) {
+    const addrs = await lookupImpl(host, { all: true, verbatim: true });
+    if (!Array.isArray(addrs) || addrs.length === 0) {
+      throw new Error(`DNS lookup returned no addresses for "${host}"`);
+    }
+    for (const rec of addrs) {
+      if (isPrivateOrReservedIp(rec.address)) {
+        throw new Error(`Blocked SSRF target "${host}" resolving to private/reserved IP ${rec.address}`);
+      }
+    }
+  }
+  return u;
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * SSRF-safe fetch using `redirect: "manual"`: validates the initial URL and EVERY
+ * `Location` redirect hop against `assertPublicUrl` BEFORE following it.
+ */
+export async function safeFetchManualRedirects(
+  rawUrl,
+  init = {},
+  { allowedHostRe = null, maxRedirects = 4, fetchImpl = fetch, checkDns = false, lookupImpl = dnsLookup } = {},
+) {
+  let current = String(rawUrl);
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    await assertPublicUrl(current, { allowedHostRe, checkDns, lookupImpl });
+    const res = await fetchImpl(current, { ...init, redirect: "manual" });
+    if (!REDIRECT_STATUSES.has(res.status)) {
+      return res;
+    }
+    const loc = res.headers?.get?.("location");
+    if (!loc) return res;
+    if (hop === maxRedirects) {
+      throw new Error(`Too many redirects (${maxRedirects}) fetching ${rawUrl}`);
+    }
+    const nextUrl = new URL(loc, current).toString();
+    // Strip Authorization header when redirecting across origins
+    const curOrigin = new URL(current).origin;
+    const nextOrigin = new URL(nextUrl).origin;
+    if (curOrigin !== nextOrigin && init?.headers) {
+      const h = new Headers(init.headers);
+      h.delete("authorization");
+      init = { ...init, headers: Object.fromEntries(h.entries()) };
+    }
+    current = nextUrl;
+  }
+  throw new Error(`Redirect loop fetching ${rawUrl}`);
+}
 
 /**
  * Curated allowlist of Hugging Face Spaces.
@@ -381,6 +537,7 @@ function hfHeaders() {
  * - `"auto"`: accepts `sdk === "static"` or `sdk === "docker"` (which falls back to static-HTML crawl)
  */
 export function assertSpaceMeta(meta, repoId, mode = "static") {
+  assertAllowedHfRepo(repoId);
   if (!meta || typeof meta !== "object") {
     throw new Error(`Empty Space metadata for ${repoId}`);
   }
@@ -921,26 +1078,25 @@ export function extractStaticCrawlRefs(text, currentPath = "/", contentType = "t
  */
 export async function probeDockerStaticSpace(entryOrRepoId, fetchImpl = fetch) {
   const entry = typeof entryOrRepoId === "string" ? { repoId: entryOrRepoId } : entryOrRepoId;
+  assertAllowedHfRepo(entry.repoId);
   const spaceHost = resolveSpaceHost(entry);
-  const res = await fetchImpl(`${spaceHost}/`, {
-    headers: {
-      "User-Agent": USER_AGENT,
-      Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+  const res = await safeFetchManualRedirects(
+    `${spaceHost}/`,
+    {
+      headers: {
+        "User-Agent": USER_AGENT,
+        Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+      },
+      signal: AbortSignal.timeout(25_000),
     },
-    redirect: "follow",
-    signal: AbortSignal.timeout(25_000),
-  });
+    {
+      allowedHostRe: HF_SPACE_HOST_RE,
+      fetchImpl,
+      checkDns: fetchImpl === fetch,
+    },
+  );
   if (!res.ok) {
     throw new Error(`Docker Space ${entry.repoId} runtime (${spaceHost}/) returned HTTP ${res.status}`);
-  }
-  const finalUrl = String(res.url || `${spaceHost}/`);
-  try {
-    const parsedFinal = new URL(finalUrl);
-    if (!HF_SPACE_HOST_RE.test(parsedFinal.origin)) {
-      throw new Error(`Docker Space ${entry.repoId} redirected outside *.hf.space (${parsedFinal.origin})`);
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes("redirected outside")) throw err;
   }
   const contentType = String(res.headers?.get?.("content-type") || "").toLowerCase();
   if (!contentType.includes("text/html")) {
@@ -1016,11 +1172,18 @@ export async function crawlDockerStaticSpace(
     let bytes;
     let ct = "";
     try {
-      res = await fetchImpl(url, {
-        headers: { "User-Agent": USER_AGENT, Accept: "*/*" },
-        redirect: "follow",
-        signal: AbortSignal.timeout(45_000),
-      });
+      res = await safeFetchManualRedirects(
+        url,
+        {
+          headers: { "User-Agent": USER_AGENT, Accept: "*/*" },
+          signal: AbortSignal.timeout(45_000),
+        },
+        {
+          allowedHostRe: HF_SPACE_HOST_RE,
+          fetchImpl,
+          checkDns: fetchImpl === fetch,
+        },
+      );
       if (!res.ok) return;
       ct = String(res.headers?.get?.("content-type") || "").toLowerCase();
       // Skip SPA index.html fallback when fetching a non-HTML asset (JS/CSS/image/JSON/CSV)

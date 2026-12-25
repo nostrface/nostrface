@@ -114,6 +114,7 @@ import { SeederXap, useXap, XapButton } from "../components/XapButton";
 import { rankSeeders } from "../lib/seeders";
 import { resolveHealth } from "../lib/health";
 import { buildModelLineage } from "../lib/lineage";
+import { inspectManifestSecurity } from "../lib/manifestSecurity";
 import { buildRevisionHistory, findRevision } from "../lib/revisions";
 import { minHardwareTierFor } from "../lib/hardware";
 import {
@@ -520,6 +521,11 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
 
   const pyFiles = useMemo(
     () => (activeModel ? findPreviewablePythonFiles(activeModel.files) : []),
+    [activeModel],
+  );
+
+  const manifestSecurity = useMemo(
+    () => (activeModel ? inspectManifestSecurity(activeModel.files) : null),
     [activeModel],
   );
 
@@ -1388,6 +1394,17 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
               >
                 <GitBranch className="w-2.5 h-2.5" aria-hidden="true" />
                 {t("detail.chip.lineage", { count: lineage.totalMatched })}
+              </button>
+            )}
+            {manifestSecurity && manifestSecurity.pickleFiles.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab("files")}
+                className="inline-flex items-center gap-1 rounded border border-danger/55 bg-danger-tint px-2 py-0.5 font-mono text-[10px] font-semibold text-danger hover:bg-danger hover:text-on-primary transition-colors cursor-pointer"
+                title={`Legacy pickle weights detected (${manifestSecurity.pickleFiles.slice(0, 4).join(", ")}${manifestSecurity.pickleFiles.length > 4 ? "…" : ""}). Pickle files can execute arbitrary Python code on load — prefer .safetensors / .gguf or pass weights_only=True.`}
+              >
+                <ShieldAlert className="w-2.5 h-2.5" aria-hidden="true" />
+                <span>Pickle Risk ({manifestSecurity.pickleFiles.length})</span>
               </button>
             )}
             {pyFiles.length > 0 && (

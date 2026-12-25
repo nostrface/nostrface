@@ -69,10 +69,12 @@ const {
 const {
   PUBLIC_SPACE_MAX_BYTES,
   PUBLIC_SPACE_MAX_FILES,
+  assertAllowedHfRepo,
   fetchHfSpaceMeta,
   findSpaceRecipe,
   isValidNsiteDTag,
   probeDockerStaticSpace,
+  safeFetchManualRedirects,
   suggestSpaceDTag,
   syncOneSpace,
 } = await import(pathToFileURL(path.join(__dirname, "sync-hf-spaces.mjs")).href);
@@ -1389,11 +1391,14 @@ async function fetchRangeChunkWithRetries(url, start, end, maxRetries = 8) {
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
       await waitForHfRateGate();
-      const res = await fetch(url, {
-        headers: { ...hfHeaders(), Range: `bytes=${start}-${end}` },
-        redirect: "follow",
-        signal: AbortSignal.timeout(90_000),
-      });
+      const res = await safeFetchManualRedirects(
+        url,
+        {
+          headers: { ...hfHeaders(), Range: `bytes=${start}-${end}` },
+          signal: AbortSignal.timeout(90_000),
+        },
+        { maxRedirects: 5, checkDns: true },
+      );
       if (res.status === 429 && rateWaits < 5) {
         rateWaits++;
         noteHf429(res);
@@ -1547,11 +1552,14 @@ async function streamFileZeroDisk(url, totalSize, expectedSha256, pieceLength, p
     let streamedThisAttempt = 0;
     try {
       await waitForHfRateGate();
-      const res = await fetch(url, {
-        headers: hfHeaders(),
-        redirect: "follow",
-        signal: AbortSignal.timeout(90_000),
-      });
+      const res = await safeFetchManualRedirects(
+        url,
+        {
+          headers: hfHeaders(),
+          signal: AbortSignal.timeout(90_000),
+        },
+        { maxRedirects: 5, checkDns: true },
+      );
       if (res.status === 429 && rateWaits < 5) {
         rateWaits++;
         noteHf429(res);
@@ -1685,6 +1693,7 @@ async function enqueueRepo({
   maxBytes = MAX_USER_REPO_BYTES,
   maxFiles = MAX_FILES_PER_REPO,
 }) {
+  assertAllowedHfRepo(repoId);
   const cleanSubpath = normalizeSubpath(subpath);
   const modelId = archiveModelId(repoId, cleanSubpath);
   const meta = await fetchHfRepoMeta(repoId, type, revision);
@@ -1850,6 +1859,7 @@ async function enqueueMagnet({ magnetUri, type = "model", source = "user" }) {
 }
 
 async function enqueueSpace({ spaceId, dTag = "", revision = "main", source = "user" }) {
+  assertAllowedHfRepo(spaceId);
   const recipe = findSpaceRecipe(spaceId);
   const resolvedDTag = String(dTag || "").trim().toLowerCase() || recipe?.dTag || suggestSpaceDTag(spaceId);
   if (!isValidNsiteDTag(resolvedDTag)) {
