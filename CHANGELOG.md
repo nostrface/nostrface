@@ -4,6 +4,41 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
+## v0.7.0 (2026-12-25) — Zero-Download Parquet Viewer, NKIP-0002 Monero Xaps, NIP-5A Spaces, Weight X-Ray, Security Hardening & Native CLIs `v0.6.0`
+
+### Zero-Download Parquet Dataset Viewer (`527` Live Datasets)
+- Add a 100% client-side, zero-download **Parquet Dataset Viewer** (`apps/web/src/components/ParquetViewer.tsx`, `src/lib/parquetPreview.ts`) powered by lazy-loaded `hyparquet` + `hyparquet-compressors` (0 bytes added to main bundle) — streams only the Parquet footer and requested 25-row pages via HTTP `Range`, saving >99% bandwidth even on multi-GB shards (verified on 2.1 GB `HuggingFaceFW/fineweb` shards in ~5.9 MB).
+- Add an edge-cached, SSRF-locked **`/api/parquet-range`** proxy in `apps/web/worker.ts` allowlisted strictly to HTTPS immutable mirrors (`huggingface.co`/`hf.co` `/resolve/`, `openface.co/ws/`, IPFS `/ipfs/`), `.parquet` paths only, 8 MiB per-slice cap, automatic multi-mirror failover, `'wasm-unsafe-eval'` CSP for ZSTD/LZ4/Brotli codecs, and hard `.onion` disable to prevent clearnet leaks.
+- Wire a **`Dataset Preview (N)`** tab (`#parquet`), header **`Preview Parquet`** shortcut chip, and clickable `.parquet` rows in the **Files** tab on `ModelDetail.tsx` with shard switching, typed schema chips, row filtering, click-to-expand cell inspection, inline embedded image thumbnails, and JSON page export (`e9b3a63`, `f6a3fc8`).
+
+### Supply-Chain Security Hardening (SSRF, IOC Denylist & Pickle Risk)
+- Add pre-flight **`redirect: "manual"` + DNS private/loopback/link-local/metadata IP SSRF guard** (`safeFetchManualRedirects`) across `scripts/hf-archiver.mjs` and `scripts/sync-hf-spaces.mjs`, plus an ingestion IOC denylist blocking known malicious Fal.ai-campaign repos across the archiver, `/api/archive` Worker proxy, and Spaces mirror (`5c0373f`).
+- Surface a top-level **`Pickle Risk (N)`** manifest security badge on model detail pages (`apps/web/src/lib/manifestSecurity.ts`, `ModelDetail.tsx`) whenever legacy `.pkl` / `.pt` / `.pth` / `.ckpt` / PyTorch `.bin` pickle weights are detected (`5c0373f`).
+
+### NKIP-0002 Monero Xaps, Community Guardians `/seed` & Zero-KYC `/donate`
+- Ship **NKIP-0002 Monero Xaps** across the relays (`kind:10133` NIP-A3 payment discovery, `kind:1059` gift-wrap, `kind:9042` / `kind:9044` Xap receipts), web (`apps/web/src/lib/xap.ts`, `XapButton.tsx`), and **`nf profile`** across `apps/cli`, **`nf-rs v0.6.0`**, and **`nf-go v0.6.0`** (`f599b15`, `fcc55b2`, `e1b1dae`).
+- Launch the live **`/seed` Rescue Console & 3-Tab Community Guardians Leaderboard** (`Rescuers`, `Disk Live`, `Publishers`) with real Nostr `kind:0` names/avatars, WoT badges, tactile disk-budget dial & ECG pulse, shareable Seeder Card, and zero-score filtering (`8d657f2`, `83a46de`, `f599b15`, `ccd61c1`).
+- Redesign **`/donate`** into a pure zero-KYC 3-rail QR console (Lightning / Monero / Bitcoin) backed by `/api/rates.json` live spot rates (`api.kyc.rip` primary + Kraken fallback) and clean infrastructure pillars (`94ecbc2`, `f2d06e7`, `fd73e36`, `7e8bb43`).
+
+### Decentralized Hugging Face Spaces (`NIP-5A` Nsites) & OpenEvals Benchmarks
+- Launch **`/spaces`** (`NIP-5A` `kind:35128` Nsite mirror directory with `/og/page/spaces.png`, `/archive` Space lane + subfolder picker, `Published by NostrFace` ribbon, and homepage portal cards) supporting both `sdk="static"` and static-built **`sdk="docker"`** Spaces (Astro/Vite/nginx via `docker-static-crawl`, e.g. `HuggingFaceTB/smol-training-playbook`) with Blossom multi-server failover, ASCII control-byte escaping for strict Blossom MIME sniffers, SPA fallback SHA-256 loop guards, and public NIP-5A relay fanout (`75c6a88`, `cf97c85`, `c613c4b`, `f624054`, `581d8f0`, `a525440`, `012fedf`, `6e01192`, `87083d9`, `9680c9b`, `8bb3da1`, `0e94170`, `06d657c`).
+- Integrate **OpenEvals Local LLM Leaderboard** into `/trending` (`Top Benchmarked` tab + quant-aware measured VRAM/unified-memory Hardware Fit) and model detail pages (`c0f4e26`, `581d8f0`).
+
+### Weight X-Ray Forensic Sidecar & Background Backfill
+- Wire async **Weight X-Ray** (`weight-xray` HTTP-Range tensor inspection pinned to `--revision`) into `scripts/hf-archiver.mjs`, expose the clickable **`X-Ray`** forensic badge & modal on model detail pages, and ship `scripts/backfill-weight-xray.mjs` for low-priority catalog-wide forensic backfills (`75c6a88`, `1540493`, `7ad1c4f`, `40489ae`, `ea6142a`).
+
+### Live 3D Forest Co-Explorers, 16-Family Canopies & Pointer Fix
+- Add **Live 3D Forest Co-Explorers** (`apps/web/src/lib/forestPeersFx.ts`) rendering anonymous ephemeral visitors (`kind:20013`) as *Journey*-style lantern wisps with firefly trails, `✨ Wave` light ripples (`kind:20015`, shortcut `G`), live `● N live` fly-to-peer HUD, and `RelayPool` main-thread stall adoption + auto-reconnect (`53e53a3`, `c5d8f5d`).
+- Expand `/families` from 8 to **16 Model Families** with real 3D Model Forest species canopies, Sunlit Forest (light mode) / Pandora Night (dark mode) auto-switching, 3D turntable rotation on hover, and date-gated Winter Solstice / New Year forest FX (`d125434`, `26e2f0b`, `8cc09c3`, `9f56230`, `b2f8279`, `3534e48`).
+- Fix accidental giant green hybrid-orb spawning and OrbitControls locking on tree-to-tree clicks/drags in `CatalogTree.tsx`.
+
+### Six-Language i18n, Relay/Scraper Scaling & Native CLIs (`v0.6.0`)
+- Add full **Portuguese (`pt-BR`)** and **Japanese (`ja`)** translations across all 10 UI & guide slices (6 languages total), plus `kind:0` display names and websites on `/p/:npub` OG cards (`f59f7fe`, `3e71668`, `1a5e6d4`).
+- Upgrade relays and archiver with an **O(1) relay ingest index**, delta-only `kind:2005` tracker scraping from compact `/catalog-index.json`, zero-drop tracker guards, and a **200 GiB** archiver fast lane (`63a195b`, `a040508`, `00197b1`, `00468e6`, `daa6f7e`).
+- Ship **`nf-rs v0.6.0`** and **`nf-go v0.6.0`** (plus `apps/cli v0.7.0`) with **`nf profile`** (kind:0 / Lightning `lud16` / NKIP-0002 XMR Xaps), zero-nsec **`nf claim`** (Lab ID & HF README verification), redesigned grouped 80-col `--help`, and dynamic `nf-rs/<ver>` / `nf-go/<ver>` / `nf-nodejs/<ver>` User-Agents.
+
+---
+
 ## v0.6.0 (2026-12-22) — QR Weight Patches (`kind:2006`), `/trending` + Hardware Fit, Hybrid Likes, Relay WAL & Native CLI `v0.5.0`
 
 ### Nostr-Native Weight Patches & QR Micro-Adapters (`kind:2006`)

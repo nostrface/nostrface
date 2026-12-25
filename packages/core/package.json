@@ -1,6 +1,6 @@
 {
   "name": "@nostrface/core",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "description": "NostrFace core: NIP-35 kind-2003 model/dataset events, BEP-52 hybrid torrents, SHA-256 verification, relay pool",
   "main": "./dist/index.js",
