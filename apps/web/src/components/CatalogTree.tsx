@@ -1124,6 +1124,12 @@ export interface ForestPointerDeps {
    * otherwise the camera orbits (~0.0065 rad/px) and tree B slides away
    * from the release point, canceling endDrop.
    */
+  /**
+   * When true, disables tap-A→tap-B / drag-A→B hybrid breeding and OrbitControls
+   * suppression so clicking trees always flies cleanly and dragging from any tree
+   * smoothly orbits the camera without spawning giant green hybrid orbs.
+   */
+  disableBreeding?: boolean;
   onDragLockChange?: (locked: boolean) => void;
 }
 
@@ -1147,10 +1153,14 @@ export function createForestPointerController(
   // empty-space press/release pair never emits a spurious unlock.
   let gestureLocked = false;
   const resolveUp = (e: { clientX: number; clientY: number }) => {
-      const board = deps.board();
       const moved =
         Math.hypot(e.clientX - downX, e.clientY - downY) > FOREST_CLICK_SLOP_PX;
       const target = deps.treeAt(e.clientX, e.clientY);
+      if (deps.disableBreeding) {
+        if (!moved && target) deps.flyToTree(target);
+        return;
+      }
+      const board = deps.board();
       if (!moved) {
         // §3.2 fix: clicking a spawned hybrid beacon opens the parent
         // panel with links to both real model pages (§3.2 acceptance 3).
@@ -1193,6 +1203,7 @@ export function createForestPointerController(
     onPointerDown(e) {
       downX = e.clientX;
       downY = e.clientY;
+      if (deps.disableBreeding) return;
       // §3.2 fix: begin the board drag on the pressed tree; while a
       // drag is active the source is kept so a second press selects the
       // drop target instead of overwriting the drag source.
@@ -2897,6 +2908,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     };
 
     const pointerCtl = createForestPointerController({
+      disableBreeding: true,
       board: () => hybridBoardRef.current!,
       treeAt: forestTreeAt,
       hybridAt: forestHybridAt,

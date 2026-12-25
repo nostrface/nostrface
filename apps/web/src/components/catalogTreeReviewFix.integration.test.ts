@@ -361,6 +361,41 @@ describe("OrbitControls suppression during breeding drag (controller)", () => {
     ctl.onPointerUp({ clientX: posB.x, clientY: posB.y });
     expect(spawned).toHaveLength(1);
   });
+
+  it("disableBreeding mode never locks OrbitControls or spawns hybrid orbs on tree-to-tree clicks/drags", () => {
+    const board = makeBoard();
+    const locks: boolean[] = [];
+    const flown: string[] = [];
+    const spawned: import("../lib/forestSocial").HybridTreeSpec[] = [];
+    const ctl = createForestPointerController({
+      disableBreeding: true,
+      board: () => board,
+      treeAt: (x, y) => {
+        if (x === posA.x && y === posA.y) return H("a");
+        if (x === posB.x && y === posB.y) return H("b");
+        return null;
+      },
+      hybridAt: () => null,
+      flyToTree: (h) => flown.push(h),
+      onHybrid: (s) => spawned.push(s),
+      onHybridClick: () => {},
+      onDragLockChange: (locked) => locks.push(locked),
+    });
+
+    // Click tree A, then click tree B — both fly cleanly, zero hybrids, zero orbit locks
+    ctl.onPointerDown({ clientX: posA.x, clientY: posA.y });
+    ctl.onPointerUp({ clientX: posA.x, clientY: posA.y });
+    ctl.onPointerDown({ clientX: posB.x, clientY: posB.y });
+    ctl.onPointerUp({ clientX: posB.x, clientY: posB.y });
+    // Drag from tree A to tree B — camera orbits freely, zero hybrids, zero fly-to
+    ctl.onPointerDown({ clientX: posA.x, clientY: posA.y });
+    ctl.onPointerMove({ clientX: 70, clientY: 60 });
+    ctl.onPointerUp({ clientX: posB.x, clientY: posB.y });
+
+    expect(locks).toEqual([]);
+    expect(spawned).toEqual([]);
+    expect(flown).toEqual([H("a"), H("b")]);
+  });
 });
 
 // keep PollenFlow import referenced for type clarity in future edits
