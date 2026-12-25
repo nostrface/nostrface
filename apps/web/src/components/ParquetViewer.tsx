@@ -135,8 +135,12 @@ export default function ParquetViewer({
         throw new Error("No HTTPS mirror URL available on this archive for HTTP-Range Parquet reading.");
       }
 
-      const [{ parquetMetadataAsync, parquetReadObjects, parquetSchema, cachedAsyncBuffer }, { compressors }] =
-        await Promise.all([import("hyparquet"), import("hyparquet-compressors")]);
+      const [{ parquetMetadataAsync, parquetReadObjects, parquetSchema, cachedAsyncBuffer }, compressorsMod] =
+        await Promise.all([
+          import("hyparquet"),
+          import("hyparquet-compressors").catch(() => null),
+        ]);
+      const compressors = compressorsMod?.compressors;
 
       let lastErr: unknown = null;
       for (const mirrorUrl of candidates) {
