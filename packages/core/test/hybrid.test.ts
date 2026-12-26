@@ -447,6 +447,68 @@ describe("BEP-52 merkle", () => {
       }),
     ).rejects.toThrow(/invalid file path/);
   });
+
+  it("matches PirateFace frozen Packing Standard v1.1 pad-numbering vectors (empty-files & sizes-and-padding)", async () => {
+    const pfDigestBytes = (filePath: string, size: number): Uint8Array => {
+      if (size === 0) return new Uint8Array(0);
+      const chunks: Buffer[] = [];
+      let len = 0;
+      let n = 0;
+      while (len < size) {
+        const d = createHash("sha256").update(`${filePath}\n${n}`).digest();
+        chunks.push(d);
+        len += d.length;
+        n += 1;
+      }
+      return Buffer.concat(chunks, len).subarray(0, size);
+    };
+
+    const emptyCase = await createHybridTorrent({
+      name: "acme--model@0123456789ab",
+      pieceLength: 262144,
+      forceMultiFile: true,
+      padStyle: "indexed",
+      padLastFile: true,
+      files: [
+        ["a-empty.txt", 0],
+        ["b.bin", 5000],
+        ["c-empty.txt", 0],
+        ["sub/__init__.py", 0],
+        ["z.bin", 262144],
+        ["zz-empty", 0],
+      ].map(([p, sz]) => ({ path: p as string, source: pfDigestBytes(p as string, sz as number) })),
+    });
+    expect(emptyCase.infoHashV1).toBe("98f4cde1325b59a51818c03c6aecbebd159b9414");
+    expect(emptyCase.infoHashV2).toBe(
+      "ae8df2975c4737d6ab8d467fb75f489fac8a696107d0131ae89f1381b149715f",
+    );
+
+    const sizesCase = await createHybridTorrent({
+      name: "acme--model@0123456789ab",
+      pieceLength: 262144,
+      forceMultiFile: true,
+      padStyle: "indexed",
+      padLastFile: true,
+      files: [
+        ["01.bin", 16383],
+        ["02.bin", 16384],
+        ["03.bin", 16385],
+        ["04.bin", 32768],
+        ["05.bin", 49153],
+        ["06.bin", 262143],
+        ["07.bin", 262144],
+        ["08.bin", 262145],
+        ["09.bin", 524288],
+        ["10.bin", 540672],
+        ["11.bin", 16384],
+        ["12.bin", 1],
+      ].map(([p, sz]) => ({ path: p as string, source: pfDigestBytes(p as string, sz as number) })),
+    });
+    expect(sizesCase.infoHashV1).toBe("eb923a4dca86eb9619de1595dcc9cbb39bd6da33");
+    expect(sizesCase.infoHashV2).toBe(
+      "19f9f961c061f007be8c913dc64ca3fec30e3cd334b42344b6e411cab104e662",
+    );
+  });
 });
 
 describe("v2 magnets", () => {

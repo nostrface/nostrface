@@ -574,10 +574,10 @@ function assembleInfoHashes({
   const v1PiecesList = [];
   const isSingleFile = !forceMultiFile && fileResults.length === 1;
   const v1Files = [];
+  let padIndex = 0;
 
   for (let i = 0; i < fileResults.length; i++) {
     const r = fileResults[i];
-    const fileIdx1 = i + 1;
     v1PiecesList.push(Buffer.from(r.v1PiecesHex, "hex"));
 
     const leaf = new BencodeDict();
@@ -602,10 +602,11 @@ function assembleInfoHashes({
       vf.set("path", r.path.split("/"));
       v1Files.push(vf);
       if (r.pad > 0) {
+        padIndex += 1;
         const pf = new BencodeDict();
         pf.set("attr", "p");
         pf.set("length", r.pad);
-        pf.set("path", indexedPad ? [".pad", `${fileIdx1}-${r.pad}`] : [".pad", String(r.pad)]);
+        pf.set("path", indexedPad ? [".pad", `${padIndex}-${r.pad}`] : [".pad", String(r.pad)]);
         v1Files.push(pf);
       }
     }
@@ -764,6 +765,87 @@ async function runSelfTest() {
     throw new Error(
       `SELF-TEST FAIL (v1.1 vector: len=${v11Actual.infoBytes.length} v1=${v11Actual.infoHashV1} v2=${v11Actual.infoHashV2})`,
     );
+  }
+
+  // 1c. Frozen Packing Standard v1.1 pad-numbering erratum vectors (pirateface/pirateface_cli#606 / #11):
+  //     pad numbers count emitted pads (1, 2, ... with no gaps when a file is 0 B or an exact piece multiple).
+  const pfDigestBytes = (filePath, size) => {
+    if (size === 0) return Buffer.alloc(0);
+    const chunks = [];
+    let len = 0;
+    let n = 0;
+    while (len < size) {
+      const d = createHash("sha256").update(`${filePath}\n${n}`).digest();
+      chunks.push(d);
+      len += d.length;
+      n += 1;
+    }
+    return Buffer.concat(chunks, len).subarray(0, size);
+  };
+  const v11PadCases = [
+    {
+      id: "empty-files",
+      name: "acme--model@0123456789ab",
+      pieceLength: 262144,
+      files: [
+        ["a-empty.txt", 0],
+        ["b.bin", 5000],
+        ["c-empty.txt", 0],
+        ["sub/__init__.py", 0],
+        ["z.bin", 262144],
+        ["zz-empty", 0],
+      ],
+      v1: "98f4cde1325b59a51818c03c6aecbebd159b9414",
+      v2: "ae8df2975c4737d6ab8d467fb75f489fac8a696107d0131ae89f1381b149715f",
+    },
+    {
+      id: "sizes-and-padding",
+      name: "acme--model@0123456789ab",
+      pieceLength: 262144,
+      files: [
+        ["01.bin", 16383],
+        ["02.bin", 16384],
+        ["03.bin", 16385],
+        ["04.bin", 32768],
+        ["05.bin", 49153],
+        ["06.bin", 262143],
+        ["07.bin", 262144],
+        ["08.bin", 262145],
+        ["09.bin", 524288],
+        ["10.bin", 540672],
+        ["11.bin", 16384],
+        ["12.bin", 1],
+      ],
+      v1: "eb923a4dca86eb9619de1595dcc9cbb39bd6da33",
+      v2: "19f9f961c061f007be8c913dc64ca3fec30e3cd334b42344b6e411cab104e662",
+    },
+  ];
+  for (const tc of v11PadCases) {
+    const sortedTc = tc.files
+      .map(([p, sz]) => ({ path: p, bytes: pfDigestBytes(p, sz) }))
+      .sort((a, b) => compareTorrentPaths(a.path, b.path));
+    const tcStreamed = [];
+    for (const f of sortedTc) {
+      async function* chunks() {
+        if (f.bytes.length > 0) yield f.bytes;
+      }
+      tcStreamed.push({
+        path: f.path,
+        ...(await hashSingleFileStream(chunks(), tc.pieceLength, sortedTc.length > 1)),
+      });
+    }
+    const tcActual = assembleInfoHashes({
+      name: tc.name,
+      pieceLength: tc.pieceLength,
+      fileResults: tcStreamed,
+      forceMultiFile: true,
+      indexedPad: true,
+    });
+    if (tcActual.infoHashV1 !== tc.v1 || tcActual.infoHashV2 !== tc.v2) {
+      throw new Error(
+        `SELF-TEST FAIL (v1.1 ${tc.id}: got v1=${tcActual.infoHashV1} v2=${tcActual.infoHashV2}, want v1=${tc.v1} v2=${tc.v2})`,
+      );
+    }
   }
   // Verify v1.1 piece length curve boundaries and dotfile/secret exclusions
   const pieceChecks = [
