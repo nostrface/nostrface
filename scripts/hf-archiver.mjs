@@ -136,7 +136,7 @@ const OAP_DUAL_EMIT = process.env.ARCHIVER_OAP_DUAL_EMIT === "1";
 const XRAY_ENABLED = process.env.ARCHIVER_XRAY_ENABLED === "1";
 const XRAY_BIN = (process.env.ARCHIVER_XRAY_BIN || "weight-xray").trim();
 const XRAY_DIR = argVal("--xray-dir", process.env.ARCHIVER_XRAY_DIR || "/var/lib/nostrface/weight-xray");
-const XRAY_MAX_GB = String(process.env.ARCHIVER_XRAY_MAX_GB || "0.5").trim();
+const XRAY_MAX_GB = String(process.env.ARCHIVER_XRAY_MAX_GB || "0.35").trim();
 const XRAY_TIMEOUT_MS = Math.max(15_000, Number(process.env.ARCHIVER_XRAY_TIMEOUT_MS || String(180_000)));
 const TRENDING_ENABLED = (process.env.ARCHIVER_TRENDING ?? "1") !== "0";
 const TRENDING_INTERVAL_MS = Number(process.env.ARCHIVER_TRENDING_INTERVAL_MS || String(15 * 60_000));
@@ -2647,6 +2647,8 @@ async function runWeightXraySidecar(item) {
       "quick",
       "--max-gb",
       XRAY_MAX_GB,
+      "--workers",
+      "1",
       "--quiet",
     ];
     if (item.commitSha && /^[0-9a-f]{7,40}$/i.test(item.commitSha)) {

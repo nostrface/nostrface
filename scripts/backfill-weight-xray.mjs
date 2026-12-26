@@ -37,7 +37,7 @@ const SNAPSHOT_URL = argVal(
 );
 const XRAY_DIR = argVal("--dir", process.env.ARCHIVER_XRAY_DIR || "/var/lib/nostrface/weight-xray");
 const XRAY_BIN = argVal("--bin", process.env.ARCHIVER_XRAY_BIN || "/opt/weight-xray-venv/bin/weight-xray");
-const XRAY_MAX_GB = argVal("--max-gb", process.env.ARCHIVER_XRAY_MAX_GB || "0.5");
+const XRAY_MAX_GB = argVal("--max-gb", process.env.ARCHIVER_XRAY_MAX_GB || "0.35");
 const LIMIT = Math.max(1, Number(argVal("--limit", "100")) || 100);
 const DELAY_MS = Math.max(0, Number(argVal("--delay-ms", "1500")) || 1500);
 const TIMEOUT_MS = Math.max(30_000, Number(argVal("--timeout-ms", "180000")) || 180_000);
@@ -85,6 +85,8 @@ async function scanOne(item) {
       "quick",
       "--max-gb",
       XRAY_MAX_GB,
+      "--workers",
+      "1",
       "--quiet",
     ];
     if (item.commitSha && /^[0-9a-f]{7,40}$/i.test(item.commitSha)) {

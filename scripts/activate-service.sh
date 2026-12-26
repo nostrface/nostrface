@@ -45,7 +45,13 @@ const res = await fetch("http://127.0.0.1:" + (process.env.ARCHIVER_PORT || 7778
 });
 const health = await res.json();
 if (!res.ok || !health.ok) process.exit(1);
-if (process.argv[2] === "idle" && (health.stats?.running !== 0 || health.stats?.queued !== 0)) {
+if (
+  process.argv[2] === "idle" &&
+  (health.stats?.running !== 0 ||
+    health.stats?.queued !== 0 ||
+    Boolean(health.xray?.active) ||
+    (health.xray?.queued ?? 0) > 0)
+) {
   console.error("Live archiver is busy or missing queue statistics. No restart performed.");
   process.exit(1);
 }
@@ -79,7 +85,7 @@ release='$release'
 state='$state'
 for attempt in \$(seq 1 4320); do
   if node -e 'const {jobs}=JSON.parse(require("fs").readFileSync(process.argv[1])); process.exit(Array.isArray(jobs) && !jobs.some(j => ["running","queued"].includes(j.status)) ? 0 : 1)' "\$state" 2>/dev/null && \\
-     node --env-file=/etc/nostrface/archiver.env --input-type=module -e 'const r=await fetch("http://127.0.0.1:"+(process.env.ARCHIVER_PORT||7778)+"/health",{headers:{"x-archiver-secret":process.env.ARCHIVER_SECRET||""},signal:AbortSignal.timeout(4000)}); const h=await r.json(); process.exit(r.ok && h.ok && h.stats?.running===0 && h.stats?.queued===0 ? 0 : 1);' 2>/dev/null; then
+     node --env-file=/etc/nostrface/archiver.env --input-type=module -e 'const r=await fetch("http://127.0.0.1:"+(process.env.ARCHIVER_PORT||7778)+"/health",{headers:{"x-archiver-secret":process.env.ARCHIVER_SECRET||""},signal:AbortSignal.timeout(4000)}); const h=await r.json(); process.exit(r.ok && h.ok && h.stats?.running===0 && h.stats?.queued===0 && !h.xray?.active && !(h.xray?.queued>0) ? 0 : 1);' 2>/dev/null; then
     echo "[\$(date -u +%FT%TZ)] Archiver idle — activating \$release"
     exec bash "\$release/activate-service.sh" archiver "\$release" --activate
   fi
