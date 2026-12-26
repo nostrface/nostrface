@@ -65,6 +65,101 @@ import {
   type ParsedModelEvent,
 } from "@nostrface/core/node";
 
+const WIN32_RENAME_RETRY_DELAYS_MS = [25, 75, 150];
+const WIN32_SLEEP_SAB = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSyncMs(ms: number): void {
+  try {
+    Atomics.wait(WIN32_SLEEP_SAB, 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      /* fallback spin */
+    }
+  }
+}
+
+export function renameSyncWithWin32Retry(
+  src: string,
+  dest: string,
+  platform: NodeJS.Platform = process.platform,
+  renameFn: (oldPath: string, newPath: string) => void = renameSync,
+): void {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      renameFn(src, dest);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const retryable = code === "EPERM" || code === "EACCES" || code === "EBUSY";
+      if (platform !== "win32" || !retryable || attempt === 3) {
+        throw err;
+      }
+      sleepSyncMs(WIN32_RENAME_RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
+
+export async function renameAsyncWithWin32Retry(
+  src: string,
+  dest: string,
+  platform: NodeJS.Platform = process.platform,
+  renameFn: (oldPath: string, newPath: string) => Promise<void> = renameAsync,
+): Promise<void> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      await renameFn(src, dest);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const retryable = code === "EPERM" || code === "EACCES" || code === "EBUSY";
+      if (platform !== "win32" || !retryable || attempt === 3) {
+        throw err;
+      }
+      await new Promise<void>((r) => setTimeout(r, WIN32_RENAME_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
+export function isDirectRunEntrypoint(
+  metaUrl: string,
+  argv1: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!argv1) return false;
+  const isWin = platform === "win32";
+  const pathImpl = isWin ? path.win32 : path;
+  let selfPath: string;
+  try {
+    selfPath =
+      platform === process.platform
+        ? fileURLToPath(metaUrl)
+        : fileURLToPath(metaUrl, { windows: isWin });
+  } catch {
+    return false;
+  }
+  if (platform === process.platform) {
+    try {
+      selfPath = realpathSync.native(selfPath);
+    } catch {
+      selfPath = pathImpl.resolve(selfPath);
+    }
+  } else {
+    selfPath = pathImpl.resolve(selfPath);
+  }
+  let entryPath: string;
+  if (platform === process.platform) {
+    try {
+      entryPath = realpathSync.native(argv1);
+    } catch {
+      entryPath = pathImpl.resolve(argv1);
+    }
+  } else {
+    entryPath = pathImpl.resolve(argv1);
+  }
+  return isWin ? selfPath.toLowerCase() === entryPath.toLowerCase() : selfPath === entryPath;
+}
+
 import {
   healthEventsFromReports,
   latestPerModel,
@@ -1256,7 +1351,7 @@ export async function startRelay(
       } finally {
         closeSync(fd);
       }
-      renameSync(tmp, options.dataPath); // atomic replace
+      renameSyncWithWin32Retry(tmp, options.dataPath); // atomic replace
       if (walPath && existsSync(walPath)) {
         try {
           unlinkSync(walPath);
@@ -1310,7 +1405,7 @@ export async function startRelay(
           };
           writeNext();
         });
-        await renameAsync(tmp, dataPath);
+        await renameAsyncWithWin32Retry(tmp, dataPath);
         // Only clear WAL if no newer events arrived during snapshot compaction
         if (walPath && walAppendedEvents === walBeforeCompact && walPendingLines.length === 0) {
           walAppendedEvents = 0;
@@ -2025,16 +2120,8 @@ const USAGE = [
   "ws://your-host:PORT, and keep the --data file for durability.",
 ].join("\n");
 
-// bin entrypoint (resolve symlinks so ~/.local/bin/nf-relay works)
-let resolvedArgv1: string | null = null;
-if (process.argv[1]) {
-  try {
-    resolvedArgv1 = realpathSync(process.argv[1]);
-  } catch {
-    resolvedArgv1 = process.argv[1];
-  }
-}
-if (resolvedArgv1 && fileURLToPath(import.meta.url) === resolvedArgv1) {
+// bin entrypoint (resolve symlinks & Windows drive-letter casing so direct execution always works)
+if (isDirectRunEntrypoint(import.meta.url, process.argv[1])) {
   const argv = process.argv.slice(2);
   if (argv.includes("--help") || argv.includes("-h")) {
     console.log(USAGE);

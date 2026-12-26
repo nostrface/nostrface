@@ -67,6 +67,7 @@ import { parseDuration } from "@nostrface/relay/scrape";
 import { writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs, flag, flagAll, hasFlag, relayList, type ParsedArgs } from "./args.js";
 import { USAGE, commandHelp, hasHelpFlag } from "./usage.js";
 
@@ -928,16 +929,46 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
-function resolveArgvUrl(arg: string | undefined): string | null {
-  if (!arg) return null;
+export function isDirectRunEntrypoint(
+  metaUrl: string,
+  argv1: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!argv1) return false;
+  const isWin = platform === "win32";
+  const pathImpl = isWin ? path.win32 : path;
+  let selfPath: string;
   try {
-    return new URL("file://" + realpathSync(arg)).href;
+    selfPath =
+      platform === process.platform
+        ? fileURLToPath(metaUrl)
+        : fileURLToPath(metaUrl, { windows: isWin });
   } catch {
-    return new URL("file://" + arg).href;
+    return false;
   }
+  if (platform === process.platform) {
+    try {
+      selfPath = realpathSync.native(selfPath);
+    } catch {
+      selfPath = pathImpl.resolve(selfPath);
+    }
+  } else {
+    selfPath = pathImpl.resolve(selfPath);
+  }
+  let entryPath: string;
+  if (platform === process.platform) {
+    try {
+      entryPath = realpathSync.native(argv1);
+    } catch {
+      entryPath = pathImpl.resolve(argv1);
+    }
+  } else {
+    entryPath = pathImpl.resolve(argv1);
+  }
+  return isWin ? selfPath.toLowerCase() === entryPath.toLowerCase() : selfPath === entryPath;
 }
 
-const isDirectRun = import.meta.url === resolveArgvUrl(process.argv[1]);
+const isDirectRun = isDirectRunEntrypoint(import.meta.url, process.argv[1]);
 
 if (isDirectRun) {
   process.stdout.on("error", (err: NodeJS.ErrnoException) => {

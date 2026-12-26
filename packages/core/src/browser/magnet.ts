@@ -83,15 +83,35 @@ export async function hashBlobsPiecesAsync(
   return pieces;
 }
 
+function validateMetainfoPath(p: string): string[] {
+  if (typeof p !== "string" || p.length === 0 || p.includes("\0") || p.includes("\\") || p.includes(":")) {
+    throw new Error(`metainfo: invalid file path "${p}"`);
+  }
+  const parts = p.split("/");
+  if (parts.some((c) => c === "" || c === "." || c === "..")) {
+    throw new Error(`metainfo: invalid file path "${p}"`);
+  }
+  return parts;
+}
+
 /** Build the `info` dictionary. Key order is irrelevant (bencode sorts), but
  *  the encoder sorts deterministically so the infohash is reproducible. */
 export function createInfoDict(options: MetainfoOptions): BencodeDict {
+  if (
+    !options.name ||
+    options.name === "." ||
+    options.name === ".." ||
+    /[/\\:\0]/.test(options.name)
+  ) {
+    throw new Error(`metainfo: invalid name "${options.name}"`);
+  }
   if (!options.files || options.files.length === 0) {
     throw new Error("metainfo: at least one file is required");
   }
   if (!Number.isInteger(options.pieceLength) || options.pieceLength <= 0) {
     throw new Error("metainfo: pieceLength must be a positive integer");
   }
+  const validatedPaths = options.files.map((f) => validateMetainfoPath(f.path));
   const info = new BencodeDict();
   const totalLength = options.files.reduce((sum, f) => sum + f.length, 0);
   if (options.files.length === 1) {
@@ -100,9 +120,9 @@ export function createInfoDict(options: MetainfoOptions): BencodeDict {
   } else {
     info.set(
       "files",
-      options.files.map((f) => {
+      options.files.map((f, idx) => {
         const d = new BencodeDict();
-        d.set("path", f.path.split("/").filter(Boolean));
+        d.set("path", validatedPaths[idx]);
         d.set("length", f.length);
         return d;
       }),

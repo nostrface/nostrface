@@ -128,13 +128,26 @@ interface SpillExportResponse {
   metainfo: string;
 }
 
-/** Resolve the spill daemon Unix control socket path. */
-export function resolveSpillSocket(explicit?: string): string {
+function normalizeSpillSocketArg(raw: string, platform: NodeJS.Platform): string {
+  if (/^(?:\\\\\.\\pipe\\|\/\/\.\/pipe\/)/i.test(raw)) {
+    return raw.replace(/\//g, "\\");
+  }
+  return (platform === "win32" ? path.win32 : path).resolve(raw);
+}
+
+/** Resolve the spill daemon Unix control socket or Windows named pipe path. */
+export function resolveSpillSocket(
+  explicit?: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
   const fromArg = explicit?.trim();
-  if (fromArg) return path.resolve(fromArg);
+  if (fromArg) return normalizeSpillSocketArg(fromArg, platform);
   const fromEnv = process.env.SPILL_SOCKET?.trim();
-  if (fromEnv) return path.resolve(fromEnv);
-  if (process.platform === "darwin") {
+  if (fromEnv) return normalizeSpillSocketArg(fromEnv, platform);
+  if (platform === "win32") {
+    return "\\\\.\\pipe\\nostrface-spill";
+  }
+  if (platform === "darwin") {
     return path.join(os.homedir(), "Library", "Application Support", "spill", "spill.sock");
   }
   const xdgRuntime = process.env.XDG_RUNTIME_DIR?.trim();
@@ -488,7 +501,11 @@ async function stageSeedOutputDir(
   if (path.basename(absDir) === meta.name) {
     return { outputDir: path.dirname(absDir), cleanupDir: null };
   }
-  const tmpRoot = await mkdtemp(path.join(os.tmpdir(), "nf-spill-seed-"));
+  const sameDriveAsTmp =
+    path.parse(absDir).root.toLowerCase() === path.parse(os.tmpdir()).root.toLowerCase();
+  const tmpRoot = sameDriveAsTmp
+    ? await mkdtemp(path.join(os.tmpdir(), "nf-spill-seed-"))
+    : await createStageDir(absDir);
   const torrentRoot = path.join(tmpRoot, meta.name);
   await mkdir(torrentRoot, { recursive: true });
   try {
@@ -498,7 +515,25 @@ async function stageSeedOutputDir(
       if (!src || !dst) throw new Error(`unsafe file path in torrent: ${f.path}`);
       await mkdir(path.dirname(dst), { recursive: true });
       const resolvedSrc = await realpath(src);
-      await symlink(resolvedSrc, dst);
+      try {
+        await symlink(resolvedSrc, dst);
+      } catch (err) {
+        const symCode = (err as NodeJS.ErrnoException).code;
+        if (symCode === "EPERM" || symCode === "EACCES" || symCode === "ENOSYS") {
+          try {
+            await link(resolvedSrc, dst);
+          } catch (linkErr) {
+            if ((linkErr as NodeJS.ErrnoException).code === "EXDEV") {
+              throw new Error(
+                `spill seed: cannot link ${resolvedSrc} -> ${dst} across drives without symlink privileges (EXDEV after ${symCode}); enable Windows Developer Mode or place staging on the same drive`,
+              );
+            }
+            throw linkErr;
+          }
+        } else {
+          throw err;
+        }
+      }
     }
   } catch (err) {
     await rm(tmpRoot, { recursive: true, force: true });

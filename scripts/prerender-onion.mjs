@@ -17,6 +17,7 @@
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,7 +44,16 @@ function arg(name, fallback) {
   return idx !== -1 && process.argv[idx + 1] ? process.argv[idx + 1] : fallback;
 }
 
-const ROOT = path.resolve(arg("--root", "/var/www/nostrface"));
+const DEFAULT_ONION_ROOT =
+  process.platform === "win32"
+    ? path.join(
+        process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
+        "nostrface",
+        "www",
+      )
+    : "/var/www/nostrface";
+
+const ROOT = path.resolve(arg("--root", DEFAULT_ONION_ROOT));
 const RELAY_HTTP = arg("--relay-http", "http://127.0.0.1:7777").replace(/\/+$/, "");
 const ONION_HOST = arg(
   "--onion",

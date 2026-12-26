@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { lstat, mkdtemp, mkdir, readlink, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readlink, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { generateSecretKey } from "nostr-tools";
@@ -14,7 +14,11 @@ import {
   suggestPieceLength,
 } from "@nostrface/core/node";
 
-import { runCrossSeed } from "../src/cross-seed.js";
+import {
+  runCrossSeed,
+  scanLocalStoresForHashes,
+  stageCrossSeedSymlinks,
+} from "../src/cross-seed.js";
 import { infoBytesOf, infoHashesOf, withIndexedPads } from "../src/engine/torrent-file.js";
 import type { EngineFactory, TorrentEngine } from "../src/engine/types.js";
 import { matchTorrent } from "../src/seed.js";
@@ -213,15 +217,22 @@ describe("cross-seed", () => {
     expect(firstJson.seedingCount).toBe(2);
     expect(seededDirs).toHaveLength(2);
 
-    // Verify staged entries are real symlinks pointing straight to the original files (0 bytes copied)
+    // Verify staged entries are symlinks (or NTFS hardlink fallback on unprivileged Windows)
     const stagedGguf = path.join(stagingDir, m1.infoHashV1, "weights", "model.gguf");
     const stagedCfg = path.join(stagingDir, m1.infoHashV1, "config.json");
     const stagedLm = path.join(stagingDir, m2.infoHashV1, "llama-q4.gguf");
-    expect((await lstat(stagedGguf)).isSymbolicLink()).toBe(true);
-    expect((await lstat(stagedCfg)).isSymbolicLink()).toBe(true);
-    expect((await lstat(stagedLm)).isSymbolicLink()).toBe(true);
-    expect(await readlink(stagedGguf)).toContain(`sha256-${sha256Hex(ggufBody)}`);
-    expect(await readlink(stagedCfg)).toContain("my-renamed-qwen-config.json");
+    const lstGguf = await lstat(stagedGguf);
+    const lstCfg = await lstat(stagedCfg);
+    const lstLm = await lstat(stagedLm);
+    expect(lstGguf.isSymbolicLink() || lstGguf.nlink >= 2).toBe(true);
+    expect(lstCfg.isSymbolicLink() || lstCfg.nlink >= 2).toBe(true);
+    expect(lstLm.isSymbolicLink() || lstLm.nlink >= 2).toBe(true);
+    if (lstGguf.isSymbolicLink()) {
+      expect(await readlink(stagedGguf)).toContain(`sha256-${sha256Hex(ggufBody)}`);
+    }
+    if (lstCfg.isSymbolicLink()) {
+      expect(await readlink(stagedCfg)).toContain("my-renamed-qwen-config.json");
+    }
   });
 
   it("refuses to seed a spoofed Ollama blob filename whose bytes were tampered", async () => {
@@ -450,5 +461,128 @@ describe("cross-seed", () => {
     expect(rc).toBe(0);
     expect(seededDirs).toHaveLength(1);
     expect(out.join("")).toContain(pfMulti.infoHashV1);
+  });
+
+  it("falls back to NTFS hardlinks on symlink EPERM, refreshes existing staged hardlinks, and surfaces actionable EXDEV hints", async () => {
+    const body = "HARDLINK-FALLBACK-WEIGHTS-PAYLOAD-12345";
+    const sha = sha256Hex(body);
+    const storeDir = path.join(tmp, "win-store");
+    const stagingRoot = path.join(tmp, "win-staging");
+    await mkdir(storeDir, { recursive: true });
+    const srcFile = path.join(storeDir, "weights.gguf");
+    await writeFile(srcFile, body, "utf8");
+
+    const ev = parseModelEvent(
+      createModelEvent(
+        {
+          title: "WinFallback",
+          modelId: "Lab/WinFallback",
+          infoHashHex: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+          totalSize: Buffer.byteLength(body),
+          files: [{ name: "sub/weights.gguf", size: Buffer.byteLength(body), sha256: sha }],
+        },
+        sk,
+      ),
+    )!;
+
+    const byHash = new Map([
+      [
+        sha,
+        {
+          absPath: srcFile,
+          size: Buffer.byteLength(body),
+          sha256: sha,
+          source: "custom" as const,
+          fastHash: false,
+        },
+      ],
+    ]);
+
+    const epermSymlink = async () => {
+      const err = new Error("EPERM: operation not permitted, symlink") as NodeJS.ErrnoException;
+      err.code = "EPERM";
+      throw err;
+    };
+
+    // 1. EPERM on symlink falls back cleanly to hardlink (nlink >= 2)
+    const swarmDir = await stageCrossSeedSymlinks(stagingRoot, ev, byHash, {
+      symlink: epermSymlink,
+    });
+    const stagedPath = path.join(swarmDir, "sub", "weights.gguf");
+    const lst1 = await lstat(stagedPath);
+    expect(lst1.isSymbolicLink()).toBe(false);
+    expect(lst1.nlink).toBeGreaterThanOrEqual(2);
+
+    // 2. Re-running stageCrossSeedSymlinks keeps/refreshes existing staged hardlink without throwing
+    await expect(
+      stageCrossSeedSymlinks(stagingRoot, ev, byHash, { symlink: epermSymlink }),
+    ).resolves.toBe(swarmDir);
+
+    // 3. Cross-drive EXDEV after symlink EPERM surfaces actionable --staging-dir / Developer Mode message
+    const stagingCrossDrive = path.join(tmp, "win-staging-exdev");
+    await expect(
+      stageCrossSeedSymlinks(stagingCrossDrive, ev, byHash, {
+        symlink: epermSymlink,
+        link: async () => {
+          const err = new Error("EXDEV: cross-device link not permitted") as NodeJS.ErrnoException;
+          err.code = "EXDEV";
+          throw err;
+        },
+      }),
+    ).rejects.toThrow(/--staging-dir.*Developer Mode/i);
+  });
+
+  it("never deduplicates distinct same-size files onto dev:0 when st.ino === 0n (ReFS/exFAT/SMB)", async () => {
+    const bodyA = "SAME-SIZE-FILE-ALPHA-1234567890";
+    const bodyB = "SAME-SIZE-FILE-BRAVO-0987654321";
+    expect(Buffer.byteLength(bodyA)).toBe(Buffer.byteLength(bodyB));
+    const shaA = sha256Hex(bodyA);
+    const shaB = sha256Hex(bodyB);
+
+    const smbDir = path.join(tmp, "smb-share");
+    await mkdir(smbDir, { recursive: true });
+    await writeFile(path.join(smbDir, "shard-a.bin"), bodyA, "utf8");
+    await writeFile(path.join(smbDir, "shard-b.bin"), bodyB, "utf8");
+
+    const ev = parseModelEvent(
+      createModelEvent(
+        {
+          title: "SmbModel",
+          modelId: "Lab/SmbModel",
+          infoHashHex: "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3",
+          totalSize: Buffer.byteLength(bodyA) * 2,
+          files: [
+            { name: "shard-a.bin", size: Buffer.byteLength(bodyA), sha256: shaA },
+            { name: "shard-b.bin", size: Buffer.byteLength(bodyB), sha256: shaB },
+          ],
+        },
+        sk,
+      ),
+    )!;
+
+    const hashCache = new Map<string, string>();
+    const zeroInoStat = async (p: string) => {
+      const real = await stat(p, { bigint: true });
+      return {
+        isDirectory: () => real.isDirectory(),
+        isFile: () => real.isFile(),
+        size: real.size,
+        dev: 42n,
+        ino: 0n,
+        mtimeMs: 1700000000000n,
+      };
+    };
+
+    const { byHash, summary } = await scanLocalStoresForHashes(
+      [{ kind: "custom", dir: smbDir }],
+      [ev],
+      undefined,
+      hashCache,
+      zeroInoStat,
+    );
+    expect(summary.filesHashed).toBe(2);
+    expect(byHash.has(shaA)).toBe(true);
+    expect(byHash.has(shaB)).toBe(true);
+    expect(hashCache.size).toBe(2);
   });
 });

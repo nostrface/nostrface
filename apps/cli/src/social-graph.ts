@@ -234,11 +234,34 @@ export function socialRelaysFor(
   return [...new Set([...clean, ...publicPool])];
 }
 
+const WIN32_RENAME_RETRY_DELAYS_MS = [25, 75, 150];
+
+export async function renameWithWin32Retry(
+  src: string,
+  dest: string,
+  platform: NodeJS.Platform = process.platform,
+  renameFn: (oldPath: string, newPath: string) => Promise<void> = rename,
+): Promise<void> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      await renameFn(src, dest);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const retryable = code === "EPERM" || code === "EACCES" || code === "EBUSY";
+      if (platform !== "win32" || !retryable || attempt === 3) {
+        throw err;
+      }
+      await new Promise<void>((r) => setTimeout(r, WIN32_RENAME_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
 async function writeFileAtomic(filePath: string, data: Uint8Array | string): Promise<void> {
   await mkdir(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
   await writeFile(tmp, data);
-  await rename(tmp, filePath);
+  await renameWithWin32Retry(tmp, filePath);
 }
 
 async function loadConfig(configPath: string): Promise<CliSocialGraphConfig> {

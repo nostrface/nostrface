@@ -16,6 +16,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -84,10 +85,65 @@ export function defaultModelCacheDir(infoHashHex: string): string {
   return path.join(xdgData, "nostrface", "models", infoHashHex.toLowerCase());
 }
 
-/** Check if an executable exists in PATH. */
+/**
+ * Resolve full executable path on Windows via `where.exe` (preferring `.exe`/`.com`
+ * over `.cmd`/`.bat` or extensionless POSIX shims, and probing
+ * `%LOCALAPPDATA%\Programs\Ollama\ollama.exe` when `ollama` is not in `PATH`).
+ */
+export function resolveWin32Executable(
+  bin: string,
+  opts: {
+    env?: NodeJS.ProcessEnv;
+    whereFn?: (bin: string) => string[];
+    existsFn?: (p: string) => boolean;
+  } = {},
+): string | null {
+  const env = opts.env ?? process.env;
+  const exists = opts.existsFn ?? existsSync;
+  const hits: string[] = [];
+
+  if (opts.whereFn) {
+    hits.push(...opts.whereFn(bin));
+  } else {
+    const res = spawnSync("where.exe", [bin], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (res.status === 0 && typeof res.stdout === "string") {
+      for (const line of res.stdout.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed && exists(trimmed)) hits.push(trimmed);
+      }
+    }
+  }
+
+  if (hits.length > 0) {
+    const nativeExe = hits.find((p) => /\.(exe|com)$/i.test(p));
+    if (nativeExe) return nativeExe;
+    const batchWrapper = hits.find((p) => /\.(cmd|bat)$/i.test(p));
+    if (batchWrapper) return batchWrapper;
+    return hits[0];
+  }
+
+  if (bin.toLowerCase() === "ollama") {
+    const localAppData =
+      env.LOCALAPPDATA?.trim() ||
+      (env.USERPROFILE?.trim() ? path.win32.join(env.USERPROFILE.trim(), "AppData", "Local") : "");
+    if (localAppData) {
+      const ollamaDefault = path.win32.join(localAppData, "Programs", "Ollama", "ollama.exe");
+      if (exists(ollamaDefault)) return ollamaDefault;
+    }
+  }
+
+  return null;
+}
+
+/** Check if an executable exists in PATH (or standard Windows install location). */
 export function defaultWhich(bin: string): boolean {
-  const probe = process.platform === "win32" ? "where" : "which";
-  const res = spawnSync(probe, [bin], { stdio: "ignore" });
+  if (process.platform === "win32") {
+    return resolveWin32Executable(bin) !== null;
+  }
+  const res = spawnSync("which", [bin], { stdio: "ignore" });
   return res.status === 0;
 }
 
@@ -153,9 +209,19 @@ export function planRuntime(
     chat?: boolean;
     extraArgs?: string[];
     whichFn?: (bin: string) => boolean;
+    resolveBinFn?: (bin: string) => string | null;
+    platform?: NodeJS.Platform;
   } = {},
 ): { plan: RuntimePlan | null; kind: "gguf" | "mlx" | "safetensors" | "unknown"; installHints: string[] } {
-  const has = opts.whichFn ?? defaultWhich;
+  const platform = opts.platform ?? process.platform;
+  const resolveBin = (bin: string): string | null => {
+    if (opts.resolveBinFn) return opts.resolveBinFn(bin);
+    if (opts.whichFn) return opts.whichFn(bin) ? bin : null;
+    if (platform === "win32") return resolveWin32Executable(bin);
+    return defaultWhich(bin) ? bin : null;
+  };
+  const has = (bin: string): boolean => resolveBin(bin) !== null;
+  const binPath = (bin: string): string => resolveBin(bin) ?? bin;
   const host = opts.host ?? "127.0.0.1";
   const port = opts.port ?? 8080;
   const extra = opts.extraArgs ?? [];
@@ -180,7 +246,7 @@ export function planRuntime(
     if (rt === "llama-server") {
       return {
         runtime: "llama-server",
-        bin: "llama-server",
+        bin: binPath("llama-server"),
         args: ["-m", ggufAbs, "--host", host, "--port", String(port), ...extra],
         entrypoint: ggufAbs,
         endpoint: `http://${host}:${port}/v1`,
@@ -189,7 +255,7 @@ export function planRuntime(
     if (rt === "llama-cli") {
       return {
         runtime: "llama-cli",
-        bin: "llama-cli",
+        bin: binPath("llama-cli"),
         args: ["-m", ggufAbs, "-cnv", ...extra],
         entrypoint: ggufAbs,
       };
@@ -197,7 +263,7 @@ export function planRuntime(
     const slug = `nf-${ev.modelId.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")}-${ev.infoHashHex.slice(0, 8)}`;
     return {
       runtime: "ollama",
-      bin: "ollama",
+      bin: binPath("ollama"),
       args: ["run", slug, ...extra],
       entrypoint: ggufAbs,
       ollamaModelName: slug,
@@ -207,7 +273,7 @@ export function planRuntime(
 
   const makeMlxPlan = (): RuntimePlan => ({
     runtime: "mlx-lm",
-    bin: "mlx_lm.server",
+    bin: binPath("mlx_lm.server"),
     args: ["--model", modelDir, "--host", host, "--port", String(port), ...extra],
     entrypoint: modelDir,
     endpoint: `http://${host}:${port}/v1`,
@@ -215,7 +281,7 @@ export function planRuntime(
 
   const makeVllmPlan = (): RuntimePlan => ({
     runtime: "vllm",
-    bin: "vllm",
+    bin: binPath("vllm"),
     args: ["serve", modelDir, "--host", host, "--port", String(port), ...extra],
     entrypoint: modelDir,
     endpoint: `http://${host}:${port}/v1`,
@@ -252,10 +318,16 @@ export function planRuntime(
     return {
       plan: null,
       kind,
-      installHints: [
-        "brew install llama.cpp   # provides llama-server & llama-cli",
-        "https://ollama.com/download   # alternative GGUF runtime",
-      ],
+      installHints:
+        platform === "win32"
+          ? [
+              "winget install ggml.llamacpp   # provides llama-server & llama-cli",
+              "winget install Ollama.Ollama   # alternative GGUF runtime (https://ollama.com/download)",
+            ]
+          : [
+              "brew install llama.cpp   # provides llama-server & llama-cli",
+              "https://ollama.com/download   # alternative GGUF runtime",
+            ],
     };
   }
 
@@ -270,16 +342,22 @@ export function planRuntime(
 
   if (kind === "safetensors") {
     if (has("vllm")) return { plan: makeVllmPlan(), kind, installHints: [] };
-    if (process.platform === "darwin" && has("mlx_lm.server")) {
+    if (platform === "darwin" && has("mlx_lm.server")) {
       return { plan: makeMlxPlan(), kind, installHints: [] };
     }
     return {
       plan: null,
       kind,
-      installHints: [
-        "pip install vllm   # OpenAI-compatible server for safetensors (Linux/CUDA)",
-        "pip install mlx-lm   # Apple Silicon server for safetensors/MLX",
-      ],
+      installHints:
+        platform === "win32"
+          ? [
+              "pip install vllm   # OpenAI-compatible server for safetensors (WSL2/CUDA)",
+              "winget install ggml.llamacpp   # or run a GGUF quantization natively on Windows",
+            ]
+          : [
+              "pip install vllm   # OpenAI-compatible server for safetensors (Linux/CUDA)",
+              "pip install mlx-lm   # Apple Silicon server for safetensors/MLX",
+            ],
     };
   }
 
@@ -367,9 +445,52 @@ function allFilesVerified(checks: DownloadFileResult[]): boolean {
   return checks.length > 0 && checks.every((c) => c.status === "verified");
 }
 
+function escapeWin32CmdToken(token: string): string {
+  if (/[\0\r\n]/.test(token)) {
+    throw new Error("Refusing unsafe control characters in Windows command argument");
+  }
+  let s = token.replace(/(\\*)"/g, '$1$1\\"');
+  if (s.length === 0 || /[ \t"&()<>^|;,]/.test(s)) {
+    s = `"${s.replace(/(\\*)$/, "$1$1")}"`;
+  }
+  return s.replace(/([()%!^"<>&|])/g, "^$1");
+}
+
+/**
+ * Prepare spawn target & argv on Windows. Direct `.exe`/`.com` binaries spawn
+ * without a shell; `.cmd`/`.bat` wrappers are invoked via `cmd.exe /d /s /c`
+ * with metacharacter escaping so Node 22+ does not throw `EINVAL` (CVE-2024-27980).
+ */
+export function buildWin32SpawnInvocation(
+  cmd: string,
+  args: string[],
+  comspec = process.env.ComSpec || "cmd.exe",
+): { file: string; args: string[]; windowsVerbatimArguments: boolean } {
+  if (/[\0\r\n]/.test(cmd) || args.some((a) => /[\0\r\n]/.test(a))) {
+    throw new Error("Refusing unsafe control characters in Windows command invocation");
+  }
+  if (/\.(cmd|bat)$/i.test(cmd)) {
+    const joined = [cmd, ...args].map(escapeWin32CmdToken).join(" ");
+    return {
+      file: comspec,
+      args: ["/d", "/s", "/c", `"${joined}"`],
+      windowsVerbatimArguments: true,
+    };
+  }
+  return { file: cmd, args, windowsVerbatimArguments: false };
+}
+
 function defaultSpawn(cmd: string, args: string[], cwd: string): Promise<number> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd, stdio: "inherit" });
+    const inv =
+      process.platform === "win32"
+        ? buildWin32SpawnInvocation(cmd, args)
+        : { file: cmd, args, windowsVerbatimArguments: false };
+    const child = spawn(inv.file, inv.args, {
+      cwd,
+      stdio: "inherit",
+      ...(inv.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    });
     const onSig = (sig: NodeJS.Signals) => {
       try {
         child.kill(sig);
@@ -580,7 +701,11 @@ export async function runModel(
     const quotedEntrypoint = `"${plan.entrypoint.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
     await writeFile(plan.ollamaModelfilePath, `FROM ${quotedEntrypoint}\n`, "utf8");
     input.log?.(`run: registering verified GGUF in ollama as ${plan.ollamaModelName}…\n`);
-    const createRc = await runner("ollama", ["create", plan.ollamaModelName, "-f", plan.ollamaModelfilePath], modelDir);
+    const createRc = await runner(
+      plan.bin,
+      ["create", plan.ollamaModelName, "-f", plan.ollamaModelfilePath],
+      modelDir,
+    );
     if (createRc !== 0) {
       write(
         JSON.stringify(

@@ -60,6 +60,8 @@ import {
   type SeedSession,
   type TorrentEngine,
 } from "./engine/index.js";
+import { safeJoin } from "./engine/store.js";
+export { safeJoin };
 import {
   loadCliSocialGraph,
   type CliSocialGraph,
@@ -275,14 +277,6 @@ export async function downloadFile(
     status: "verified",
     size: written,
   };
-}
-
-/** Resolve `name` under `dir`, refusing paths that escape it. */
-export function safeJoin(dir: string, name: string): string | null {
-  const abs = path.resolve(dir, name);
-  const rel = path.relative(dir, abs);
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
-  return abs;
 }
 
 /** Try each web seed for each file; verify streamed SHA-256. */
@@ -760,6 +754,10 @@ export async function runDownload(
 
     // ---- 2. web seeds for everything still unverified ----
     const pending = results.filter((r) => r.status === "missing" || r.status === "tampered");
+    if (pending.length > 0 && fetchRes?.session) {
+      await fetchRes.session.stop();
+      fetchRes.session = undefined;
+    }
     if (pending.length > 0 && httpSeeds.length > 0) {
       if (fetchRes) log?.(`http: fetching ${pending.length} file(s) from web seeds\n`);
       const names = new Set(pending.map((r) => r.name));

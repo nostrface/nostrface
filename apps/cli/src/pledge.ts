@@ -382,10 +382,32 @@ async function fetchStatsArchives(
   throw lastErr instanceof Error ? lastErr : new Error(`failed fetching ${statsUrl}`);
 }
 
-function resolveNfBinary(): string {
-  const localBin = path.join(os.homedir(), ".local", "bin", "nf");
-  if (existsSync(localBin)) return localBin;
-  if (existsSync("/usr/local/bin/nf")) return "/usr/local/bin/nf";
+export function expandTilde(rawPath: string, home: string = os.homedir()): string {
+  return rawPath.replace(/^~(?=[\\/]|$)/, home);
+}
+
+export function resolveNfBinary(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = os.homedir(),
+  exists: (p: string) => boolean = existsSync,
+): string {
+  if (platform === "win32") {
+    const pWin = path.win32;
+    const localAppData = env.LOCALAPPDATA?.trim() || pWin.join(home, "AppData", "Local");
+    const winCandidates = [
+      pWin.join(localAppData, "Programs", "nostrface", "bin", "nf.exe"),
+      pWin.join(home, ".local", "bin", "nf.exe"),
+      pWin.join(home, ".local", "bin", "nf.cmd"),
+    ];
+    for (const c of winCandidates) {
+      if (exists(c)) return c;
+    }
+    return process.argv[1] || "nf.exe";
+  }
+  const localBin = path.join(home, ".local", "bin", "nf");
+  if (exists(localBin)) return localBin;
+  if (exists("/usr/local/bin/nf")) return "/usr/local/bin/nf";
   return process.argv[1] || "nf";
 }
 
@@ -400,7 +422,7 @@ export async function installAutostart(
 ): Promise<{ installed: boolean; platform: string; path?: string; note?: string }> {
   const platform = process.platform;
   const nfBin = resolveNfBinary();
-  const useNodeWrapper = nfBin.endsWith(".js");
+  const useNodeWrapper = /\.[cm]?js$/i.test(nfBin);
   const args = [
     ...(useNodeWrapper ? [process.execPath, nfBin] : [nfBin]),
     "pledge",
@@ -597,14 +619,17 @@ async function runFirstRunWizard(
     }
 
     const dirAns = (await rl.question(`  3. Directory to store seeded models [${defaults.dir}]: `)).trim();
-    const dir = dirAns ? path.resolve(dirAns.replace(/^~(?=\/|$)/, os.homedir())) : defaults.dir;
+    const dir = dirAns ? path.resolve(expandTilde(dirAns)) : defaults.dir;
 
-    const bootAns = (
-      await rl.question(
-        `  4. Auto-start silently in background on boot (${process.platform === "darwin" ? "macOS LaunchAgent" : "systemd user service"})? [Y/n]: `,
-      )
-    ).trim();
-    const autoStart = bootAns === "" || /^y(es)?$/i.test(bootAns);
+    let autoStart = false;
+    if (process.platform === "darwin" || process.platform === "linux") {
+      const bootAns = (
+        await rl.question(
+          `  4. Auto-start silently in background on boot (${process.platform === "darwin" ? "macOS LaunchAgent" : "systemd user service"})? [Y/n]: `,
+        )
+      ).trim();
+      autoStart = bootAns === "" || /^y(es)?$/i.test(bootAns);
+    }
 
     w("\n");
     return {
@@ -632,7 +657,7 @@ export async function runPledge(
   }
 
   const saved = await loadSavedConfig(configPath);
-  const baseDir = input.dir ? path.resolve(input.dir) : saved?.dir ?? defaultPledgeDir();
+  const baseDir = input.dir ? path.resolve(expandTilde(input.dir)) : saved?.dir ?? defaultPledgeDir();
   const freeBytes = await freeDiskBytes(baseDir);
 
   // Suggest 50 GiB by default, or cap safely to ~40% of free space on smaller disks

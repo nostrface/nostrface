@@ -24,6 +24,7 @@
  *     [--timeout=8s]
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import {
@@ -94,13 +95,21 @@ function saveZeroStrikes(statePath, zeroStrikes) {
   }
 }
 
+const DEFAULT_DATA_DIR =
+  process.platform === "win32"
+    ? path.join(
+        process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
+        "nostrface",
+      )
+    : "/var/lib/nostrface";
+
 const RELAY_URL = argValue("relay", "wss://relay.nostrface.co");
 const INDEX_URL = argValue(
   "index",
   RELAY_URL.replace(/^wss:\/\//, "https://").replace(/^ws:\/\//, "http://").replace(/\/+$/, "") +
     "/catalog-index.json",
 );
-const STATE_PATH = argValue("state", "/var/lib/nostrface/scraper-state.json");
+const STATE_PATH = argValue("state", path.join(DEFAULT_DATA_DIR, "scraper-state.json"));
 const TIMEOUT_MS = parseDuration(argValue("timeout", "8s"));
 const DRY_RUN = process.argv.includes("--dry-run");
 

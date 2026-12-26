@@ -47,6 +47,7 @@ import pkg from "../../package.json";
 type HeroTab = "search" | "seed" | "install";
 
 const INSTALL_CMD = "curl -fsSL https://nostrface.co/install.sh | sh";
+const INSTALL_WIN_CMD = "irm https://nostrface.co/install.ps1 | iex";
 const AUTO_SEED_CMD = "nf pledge";
 const DOCKER_PLEDGE_CMD =
   "docker run -d --name nostrface-seeder -p 51413:51413/tcp -p 51413:51413/udp -v nf-data:/data ghcr.io/nostrface/nf pledge --disk 50G --upload-limit 5M --yes";
@@ -93,6 +94,12 @@ export default function Home() {
   const searchRef = useRef<HTMLInputElement>(null);
 
   const [heroTab, setHeroTab] = useState<HeroTab>("search");
+  const [installOs, setInstallOs] = useState<"unix" | "windows">(() =>
+    typeof navigator !== "undefined" &&
+    /Win/i.test(navigator.userAgent || navigator.platform || "")
+      ? "windows"
+      : "unix",
+  );
   const [queryText, setQueryText] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const [typedPlaceholder, setTypedPlaceholder] = useState("");
@@ -486,27 +493,75 @@ export default function Home() {
               ) : (
                 <div className="space-y-2.5">
                   <div
-                    className={`ow-copy-box flex items-center gap-2 rounded border border-edge-strong bg-panel-subtle px-3 py-2.5 font-mono text-xs sm:text-sm ${
-                      copiedId === "install" ? "ow-copied-flash" : ""
-                    }`}
+                    role="tablist"
+                    aria-label="Operating system"
+                    className="flex items-center gap-4 border-b border-edge font-mono text-[11px]"
                   >
-                    <span className="text-primary select-none shrink-0">$</span>
-                    <code className="flex-1 min-w-0 overflow-x-auto whitespace-nowrap text-ink">
-                      {INSTALL_CMD}
-                    </code>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => copyText("install", INSTALL_CMD)}
-                      aria-label={t("home.hero.copyInstallAria")}
+                    <button
+                      type="button"
+                      role="tab"
+                      id="home-install-tab-unix"
+                      aria-selected={installOs === "unix"}
+                      onClick={() => setInstallOs("unix")}
+                      className={`pb-1.5 border-b-2 transition-colors cursor-pointer ${
+                        installOs === "unix"
+                          ? "border-primary text-ink font-semibold"
+                          : "border-transparent text-ink-faint hover:text-ink-dim"
+                      }`}
                     >
-                      {copiedId === "install" ? (
-                        <Check className="w-3.5 h-3.5 text-ok" aria-hidden="true" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                      )}
-                      {copiedId === "install" ? t("home.copied") : t("home.copy")}
-                    </Button>
+                      macOS / Linux
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      id="home-install-tab-win"
+                      aria-selected={installOs === "windows"}
+                      onClick={() => setInstallOs("windows")}
+                      className={`pb-1.5 border-b-2 transition-colors cursor-pointer ${
+                        installOs === "windows"
+                          ? "border-primary text-ink font-semibold"
+                          : "border-transparent text-ink-faint hover:text-ink-dim"
+                      }`}
+                    >
+                      Windows (PowerShell)
+                    </button>
+                  </div>
+                  <div
+                    role="tabpanel"
+                    aria-labelledby={
+                      installOs === "windows" ? "home-install-tab-win" : "home-install-tab-unix"
+                    }
+                  >
+                    <div
+                      className={`ow-copy-box flex items-center gap-2 rounded border border-edge-strong bg-panel-subtle px-3 py-2.5 font-mono text-xs sm:text-sm ${
+                        copiedId === "install" ? "ow-copied-flash" : ""
+                      }`}
+                    >
+                      <span className="text-primary select-none shrink-0">
+                        {installOs === "windows" ? "PS>" : "$"}
+                      </span>
+                      <code className="flex-1 min-w-0 overflow-x-auto whitespace-nowrap text-ink">
+                        {installOs === "windows" ? INSTALL_WIN_CMD : INSTALL_CMD}
+                      </code>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() =>
+                          copyText(
+                            "install",
+                            installOs === "windows" ? INSTALL_WIN_CMD : INSTALL_CMD,
+                          )
+                        }
+                        aria-label={t("home.hero.copyInstallAria")}
+                      >
+                        {copiedId === "install" ? (
+                          <Check className="w-3.5 h-3.5 text-ok" aria-hidden="true" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        {copiedId === "install" ? t("home.copied") : t("home.copy")}
+                      </Button>
+                    </div>
                   </div>
                   <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-ink-faint">
                     <span>{t("home.hero.installHint")}</span>

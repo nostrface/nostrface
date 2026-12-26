@@ -18,6 +18,7 @@ import {
   type ParsedWeightPatchEvent,
 } from "@nostrface/core/node";
 import { decodeSecretKey } from "./nsec.js";
+import { safeJoin } from "./engine/store.js";
 
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 
@@ -410,7 +411,14 @@ export async function runPatchApply(
       if (!matchedName) {
         throw new Error(`patch apply: layer "${r1.layer}" not found in model.safetensors.index.json`);
       }
-      shardPath = path.join(modelResolved, indexWeightMap[matchedName]);
+      const rawShard = indexWeightMap[matchedName];
+      const resolvedShard = safeJoin(modelResolved, rawShard);
+      if (!resolvedShard) {
+        throw new Error(
+          `patch apply: unsafe shard path "${rawShard}" in model.safetensors.index.json`,
+        );
+      }
+      shardPath = resolvedShard;
     } else {
       shardPath = path.join(modelResolved, "model.safetensors");
     }

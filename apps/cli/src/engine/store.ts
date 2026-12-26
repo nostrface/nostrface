@@ -41,10 +41,44 @@ export function isPadPath(rel: string): boolean {
   return rel === ".pad" || rel.startsWith(".pad/") || rel.startsWith(".pad\\");
 }
 
-/** Resolve `rel` under `dir`, refusing paths that escape it. */
+const WIN_RESERVED_DEVICE_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+const WIN_FORBIDDEN_CHAR_RE = /[<>:"|?*\x00-\x1f]/;
+
+/**
+ * Resolve POSIX-relative `rel` under `dir`, refusing paths that escape `dir`,
+ * cross Windows drives (`C:evil.dll`), address NTFS Alternate Data Streams
+ * (`file.gguf:stream`), target Windows reserved device names (`CON`, `NUL`,
+ * `COM1`, `LPT1`, ...), or end segments with trailing dots/spaces.
+ */
 export function safeJoin(dir: string, rel: string): string | null {
-  const abs = path.resolve(dir, rel);
-  const r = path.relative(dir, abs);
+  if (
+    !rel ||
+    typeof rel !== "string" ||
+    rel.includes("\0") ||
+    rel.includes("\\") ||
+    rel.includes(":") ||
+    rel.startsWith("/") ||
+    rel.endsWith("/")
+  ) {
+    return null;
+  }
+  const segs = rel.split("/");
+  for (const seg of segs) {
+    if (
+      seg === "" ||
+      seg === "." ||
+      seg === ".." ||
+      seg.endsWith(".") ||
+      seg.endsWith(" ") ||
+      WIN_FORBIDDEN_CHAR_RE.test(seg) ||
+      WIN_RESERVED_DEVICE_RE.test(seg)
+    ) {
+      return null;
+    }
+  }
+  const root = path.resolve(dir);
+  const abs = path.resolve(root, ...segs);
+  const r = path.relative(root, abs);
   if (!r || r.startsWith("..") || path.isAbsolute(r)) return null;
   return abs;
 }

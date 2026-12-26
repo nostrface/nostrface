@@ -118,8 +118,11 @@ export function compareTorrentPaths(a: string, b: string): number {
 }
 
 function validatePath(p: string): string[] {
+  if (typeof p !== "string" || p.length === 0 || p.includes("\0") || p.includes("\\") || p.includes(":")) {
+    throw new Error(`hybrid torrent: invalid file path "${p}"`);
+  }
   const parts = p.split("/");
-  if (p.length === 0 || parts.some((c) => c === "" || c === "." || c === "..")) {
+  if (parts.some((c) => c === "" || c === "." || c === "..")) {
     throw new Error(`hybrid torrent: invalid file path "${p}"`);
   }
   return parts;
@@ -155,7 +158,9 @@ function bencodeBinaryKeyDict(entries: [Buffer, Buffer][]): Buffer {
 export async function createHybridTorrent(options: HybridTorrentOptions): Promise<HybridTorrent> {
   const { name, pieceLength } = options;
   assertV2PieceLength(pieceLength);
-  if (!name || name.includes("/")) throw new Error(`hybrid torrent: invalid name "${name}"`);
+  if (!name || name === "." || name === ".." || /[/\\:\0]/.test(name)) {
+    throw new Error(`hybrid torrent: invalid name "${name}"`);
+  }
   if (!options.files || options.files.length === 0) {
     throw new Error("hybrid torrent: at least one file is required");
   }

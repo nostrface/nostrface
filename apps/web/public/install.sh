@@ -41,11 +41,18 @@ verify_sha256() {
 install_rust() {
   os="$(uname -s)"
   arch="$(uname -m)"
+  ext="tar.gz"
+  bin_ext=""
   case "${os}:${arch}" in
     Darwin:arm64|Darwin:aarch64) target="aarch64-apple-darwin" ;;
     Darwin:x86_64)               target="x86_64-apple-darwin" ;;
     Linux:x86_64|Linux:amd64)    target="x86_64-unknown-linux-gnu" ;;
     Linux:aarch64|Linux:arm64)   target="aarch64-unknown-linux-gnu" ;;
+    MINGW*:x86_64|MINGW*:amd64|MSYS*:x86_64|MSYS*:amd64|CYGWIN*:x86_64|CYGWIN*:amd64|MINGW*:aarch64|MINGW*:arm64|MSYS*:aarch64|MSYS*:arm64)
+      target="x86_64-pc-windows-msvc"
+      ext="zip"
+      bin_ext=".exe"
+      ;;
     *) return 1 ;;
   esac
 
@@ -56,52 +63,73 @@ install_rust() {
     *) return 1 ;;
   esac
 
-  asset="nf-${tag}-${target}.tar.gz"
+  asset="nf-${tag}-${target}.${ext}"
   base="https://github.com/nostrface/nf-rs/releases/download/${tag}"
   say "Downloading native Rust CLI (nf-rs ${tag}, ${target})..."
   curl -fsSL "${base}/${asset}" -o "${TMP_DIR}/${asset}" 2>/dev/null || return 1
   curl -fsSL "${base}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS" 2>/dev/null || return 1
   verify_sha256 "${TMP_DIR}/${asset}" "${TMP_DIR}/SHA256SUMS" "$asset" || return 1
   mkdir -p "$BIN_DIR" "${TMP_DIR}/extract"
-  tar -xzf "${TMP_DIR}/${asset}" -C "${TMP_DIR}/extract"
-  nf_bin="$(find "${TMP_DIR}/extract" -maxdepth 2 -type f -name nf | head -n 1 || true)"
-  [ -n "$nf_bin" ] && [ -f "$nf_bin" ] || return 1
-  chmod +x "$nf_bin"
-  mv -f "$nf_bin" "${BIN_DIR}/nf"
-  nf_relay_bin="$(find "${TMP_DIR}/extract" -maxdepth 2 -type f -name nf-relay | head -n 1 || true)"
-  if [ -n "$nf_relay_bin" ] && [ -f "$nf_relay_bin" ]; then
-    chmod +x "$nf_relay_bin"
-    mv -f "$nf_relay_bin" "${BIN_DIR}/nf-relay"
-    say "Installed: ${BIN_DIR}/nf + ${BIN_DIR}/nf-relay (nf-rs ${tag}, zero runtime)"
+  if [ "$ext" = "zip" ]; then
+    if command -v unzip >/dev/null 2>&1; then
+      unzip -q "${TMP_DIR}/${asset}" -d "${TMP_DIR}/extract" || return 1
+    elif command -v tar >/dev/null 2>&1 && tar -xf "${TMP_DIR}/${asset}" -C "${TMP_DIR}/extract" 2>/dev/null; then
+      :
+    elif command -v powershell.exe >/dev/null 2>&1; then
+      NF_ZIP="${TMP_DIR}/${asset}" NF_DST="${TMP_DIR}/extract" powershell.exe -NoProfile -NonInteractive -Command 'Expand-Archive -Force -LiteralPath $env:NF_ZIP -DestinationPath $env:NF_DST' >/dev/null || return 1
+    else
+      return 1
+    fi
   else
-    say "Installed: ${BIN_DIR}/nf (nf-rs ${tag}, zero runtime)"
+    tar -xzf "${TMP_DIR}/${asset}" -C "${TMP_DIR}/extract"
+  fi
+  nf_bin="$(find "${TMP_DIR}/extract" -maxdepth 2 -type f -name "nf${bin_ext}" | head -n 1 || true)"
+  [ -n "$nf_bin" ] && [ -f "$nf_bin" ] || return 1
+  chmod +x "$nf_bin" 2>/dev/null || true
+  mv -f "$nf_bin" "${BIN_DIR}/nf${bin_ext}"
+  nf_relay_bin="$(find "${TMP_DIR}/extract" -maxdepth 2 -type f -name "nf-relay${bin_ext}" | head -n 1 || true)"
+  if [ -n "$nf_relay_bin" ] && [ -f "$nf_relay_bin" ]; then
+    chmod +x "$nf_relay_bin" 2>/dev/null || true
+    mv -f "$nf_relay_bin" "${BIN_DIR}/nf-relay${bin_ext}"
+    say "Installed: ${BIN_DIR}/nf${bin_ext} + ${BIN_DIR}/nf-relay${bin_ext} (nf-rs ${tag}, zero runtime)"
+  else
+    say "Installed: ${BIN_DIR}/nf${bin_ext} (nf-rs ${tag}, zero runtime)"
   fi
   return 0
 }
 
 install_go() {
-  os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  raw_os="$(uname -s | tr '[:upper:]' '[:lower:]')"
   arch="$(uname -m)"
   case "$arch" in
     x86_64|amd64)  arch="amd64" ;;
     aarch64|arm64) arch="arm64" ;;
     *) return 1 ;;
   esac
-  case "$os" in
-    darwin|linux) ;;
+  bin_ext=""
+  case "$raw_os" in
+    darwin|linux) os="$raw_os" ;;
+    mingw*|msys*|cygwin*) os="windows"; bin_ext=".exe" ;;
     *) return 1 ;;
   esac
 
-  asset="nf-${os}-${arch}"
+  asset="nf-${os}-${arch}${bin_ext}"
   base="https://github.com/nostrface/nf-go/releases/latest/download"
   say "Downloading static Go CLI (nf-go, ${os}/${arch})..."
-  curl -fsSL "${base}/${asset}" -o "${TMP_DIR}/${asset}" 2>/dev/null || return 1
+  if ! curl -fsSL "${base}/${asset}" -o "${TMP_DIR}/${asset}" 2>/dev/null; then
+    if [ "$os" = "windows" ] && [ "$arch" = "arm64" ]; then
+      asset="nf-windows-amd64.exe"
+      curl -fsSL "${base}/${asset}" -o "${TMP_DIR}/${asset}" 2>/dev/null || return 1
+    else
+      return 1
+    fi
+  fi
   curl -fsSL "${base}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS" 2>/dev/null || return 1
   verify_sha256 "${TMP_DIR}/${asset}" "${TMP_DIR}/SHA256SUMS" "$asset" || return 1
   mkdir -p "$BIN_DIR"
-  chmod +x "${TMP_DIR}/${asset}"
-  mv -f "${TMP_DIR}/${asset}" "${BIN_DIR}/nf"
-  say "Installed: ${BIN_DIR}/nf (nf-go, zero runtime)"
+  chmod +x "${TMP_DIR}/${asset}" 2>/dev/null || true
+  mv -f "${TMP_DIR}/${asset}" "${BIN_DIR}/nf${bin_ext}"
+  say "Installed: ${BIN_DIR}/nf${bin_ext} (nf-go, zero runtime)"
   return 0
 }
 
@@ -147,9 +175,27 @@ install_node() {
   $pnpm_cmd install --prod --frozen-lockfile --filter @nostrface/core --filter @nostrface/relay --filter @nostrface/cli >/dev/null
   $pnpm_cmd -r rebuild >/dev/null 2>&1 || true
 
-  chmod +x "$INSTALL_DIR/apps/cli/dist/cli.js" "$INSTALL_DIR/server/relay/dist/index.js"
-  ln -sf "$INSTALL_DIR/apps/cli/dist/cli.js" "$BIN_DIR/nf"
-  ln -sf "$INSTALL_DIR/server/relay/dist/index.js" "$BIN_DIR/nf-relay"
+  chmod +x "$INSTALL_DIR/apps/cli/dist/cli.js" "$INSTALL_DIR/server/relay/dist/index.js" 2>/dev/null || true
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      cat > "$BIN_DIR/nf" <<EOF
+#!/bin/sh
+exec node "$INSTALL_DIR/apps/cli/dist/cli.js" "\$@"
+EOF
+      cat > "$BIN_DIR/nf-relay" <<EOF
+#!/bin/sh
+exec node "$INSTALL_DIR/server/relay/dist/index.js" "\$@"
+EOF
+      chmod +x "$BIN_DIR/nf" "$BIN_DIR/nf-relay" 2>/dev/null || true
+      win_install_dir="$(cd "$INSTALL_DIR" && pwd -W 2>/dev/null || printf '%s' "$INSTALL_DIR")"
+      printf '@echo off\r\nnode "%s/apps/cli/dist/cli.js" %%*\r\n' "$win_install_dir" > "$BIN_DIR/nf.cmd"
+      printf '@echo off\r\nnode "%s/server/relay/dist/index.js" %%*\r\n' "$win_install_dir" > "$BIN_DIR/nf-relay.cmd"
+      ;;
+    *)
+      ln -sf "$INSTALL_DIR/apps/cli/dist/cli.js" "$BIN_DIR/nf"
+      ln -sf "$INSTALL_DIR/server/relay/dist/index.js" "$BIN_DIR/nf-relay"
+      ;;
+  esac
 
   say "Installed:"
   say "  $BIN_DIR/nf"

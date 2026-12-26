@@ -408,6 +408,45 @@ describe("BEP-52 merkle", () => {
     expect(pl & (pl - 1)).toBe(0);
     expect(pl).toBeLessThanOrEqual(16 * 1024 * 1024);
   });
+
+  it("rejects Windows backslashes and drive/ADS colons in hybrid torrent file paths and name", async () => {
+    const src = new Uint8Array([1, 2, 3, 4]);
+    await expect(
+      createHybridTorrent({
+        name: "bad\\name",
+        pieceLength: 16384,
+        files: [{ path: "weights.gguf", source: src }],
+      }),
+    ).rejects.toThrow(/invalid name/);
+    await expect(
+      createHybridTorrent({
+        name: "C:evil",
+        pieceLength: 16384,
+        files: [{ path: "weights.gguf", source: src }],
+      }),
+    ).rejects.toThrow(/invalid name/);
+    await expect(
+      createHybridTorrent({
+        name: "valid-model",
+        pieceLength: 16384,
+        files: [{ path: "sub\\weights.gguf", source: src }],
+      }),
+    ).rejects.toThrow(/invalid file path/);
+    await expect(
+      createHybridTorrent({
+        name: "valid-model",
+        pieceLength: 16384,
+        files: [{ path: "weights.gguf:ads", source: src }],
+      }),
+    ).rejects.toThrow(/invalid file path/);
+    await expect(
+      createHybridTorrent({
+        name: "valid-model",
+        pieceLength: 16384,
+        files: [{ path: "C:evil.dll", source: src }],
+      }),
+    ).rejects.toThrow(/invalid file path/);
+  });
 });
 
 describe("v2 magnets", () => {

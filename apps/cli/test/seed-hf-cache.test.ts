@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { generateSecretKey, nip19 } from "nostr-tools";
@@ -34,7 +34,16 @@ async function createFakeHfRepo(
     const linkAbs = path.join(snapDir, rel);
     await mkdir(path.dirname(linkAbs), { recursive: true });
     const relTarget = path.relative(path.dirname(linkAbs), blobAbs);
-    await symlink(relTarget, linkAbs);
+    try {
+      await symlink(relTarget, linkAbs);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EPERM" || code === "EACCES" || code === "ENOSYS") {
+        await copyFile(blobAbs, linkAbs);
+      } else {
+        throw err;
+      }
+    }
   }
   return snapDir;
 }

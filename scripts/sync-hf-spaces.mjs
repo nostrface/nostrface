@@ -1560,10 +1560,41 @@ async function main() {
   console.log(JSON.stringify({ ok: true, results: summary }, null, 2));
 }
 
-if (
-  process.argv[1] &&
-  existsSync(process.argv[1]) &&
-  realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
+export function isDirectRunEntrypoint(metaUrl, argv1, platform = process.platform) {
+  if (!argv1) return false;
+  const isWin = platform === "win32";
+  const pathImpl = isWin ? path.win32 : path;
+  let selfPath;
+  try {
+    selfPath =
+      platform === process.platform
+        ? fileURLToPath(metaUrl)
+        : fileURLToPath(metaUrl, { windows: isWin });
+  } catch {
+    return false;
+  }
+  if (platform === process.platform) {
+    try {
+      selfPath = realpathSync.native(selfPath);
+    } catch {
+      selfPath = pathImpl.resolve(selfPath);
+    }
+  } else {
+    selfPath = pathImpl.resolve(selfPath);
+  }
+  let entryPath;
+  if (platform === process.platform) {
+    try {
+      entryPath = realpathSync.native(argv1);
+    } catch {
+      entryPath = pathImpl.resolve(argv1);
+    }
+  } else {
+    entryPath = pathImpl.resolve(argv1);
+  }
+  return isWin ? selfPath.toLowerCase() === entryPath.toLowerCase() : selfPath === entryPath;
+}
+
+if (isDirectRunEntrypoint(import.meta.url, process.argv[1])) {
   await main();
 }

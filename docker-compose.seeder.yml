@@ -19,8 +19,8 @@ services:
       - NF_RELAYS=wss://relay.nostrface.co,wss://relay2.nostrface.co
     volumes:
       # Mount your existing model directories read-only (comment out any you don't have):
-      - ${HF_CACHE_DIR:-~/.cache/huggingface}:/models/hf:ro
-      - ${OLLAMA_DIR:-~/.ollama/models}:/models/ollama:ro
+      - ${HF_CACHE_DIR:-${USERPROFILE:-~}/.cache/huggingface}:/models/hf:ro
+      - ${OLLAMA_DIR:-${USERPROFILE:-~}/.ollama/models}:/models/ollama:ro
       # - /mnt/nas/models:/models/nas:ro
       # Persistent symlink staging & cached .torrent metainfo (tiny, a few MB):
       - nostrface-staging:/home/node/.local/share/nostrface

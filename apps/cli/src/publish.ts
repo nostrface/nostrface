@@ -105,9 +105,28 @@ interface DirEntry {
   size: number;
 }
 
-/** Directories and files never published (Packing Standard v1.1 exclusions). */
+/** Directories and files never published (Packing Standard v1.1 exclusions, matched case-insensitively). */
 const SKIP_DIRS = new Set([".git", ".cache/huggingface", ".pad", "__pycache__"]);
-const SKIP_FILES = new Set([".gitattributes", ".DS_Store", "Thumbs.db"]);
+const SKIP_FILES_LOWER = new Set([".gitattributes", ".ds_store", "thumbs.db", "desktop.ini"]);
+
+export function isSkippedFileName(name: string): boolean {
+  return SKIP_FILES_LOWER.has(name.toLowerCase());
+}
+
+export function fallbackPublishRootName(root: string, modelId: string): string {
+  const trimmed = root.trim();
+  const base = /^[a-zA-Z]:[\\/]*$/.test(trimmed)
+    ? ""
+    : path.basename(trimmed).replace(/[:\\/]+/g, "");
+  if (base && base !== "." && base !== "..") return base;
+  const fromId = modelId
+    .trim()
+    .replace(/^\/+|\/+$/g, "")
+    .split("/")
+    .pop()
+    ?.replace(/[:\\/]+/g, "");
+  return fromId || "model";
+}
 
 function isExcludedPath(rel: string): boolean {
   const parts = rel.split("/");
@@ -118,12 +137,12 @@ function isExcludedPath(rel: string): boolean {
     if (i < parts.length - 1 && SKIP_DIRS.has(seg)) return true;
   }
   const base = parts[parts.length - 1] ?? "";
-  return SKIP_FILES.has(base) || SKIP_DIRS.has(rel);
+  return isSkippedFileName(base) || SKIP_DIRS.has(rel);
 }
 
 export async function walkFiles(root: string): Promise<DirEntry[]> {
   const out: DirEntry[] = [];
-  const rootName = path.basename(root);
+  const rootName = path.basename(root).replace(/[:\\/]+/g, "");
   async function walk(abs: string, rel: string): Promise<void> {
     const entries = await readdir(abs, { withFileTypes: true });
     for (const ent of entries) {
@@ -135,8 +154,8 @@ export async function walkFiles(root: string): Promise<DirEntry[]> {
         continue;
       }
       if (!ent.isFile() && !ent.isSymbolicLink()) continue;
-      if (SKIP_FILES.has(ent.name) || ent.name.startsWith(".")) continue;
-      if (childRel === rootName + ".torrent") continue;
+      if (isSkippedFileName(ent.name) || ent.name.startsWith(".")) continue;
+      if (rootName && childRel === rootName + ".torrent") continue;
       if (childRel.endsWith(".torrent.part")) continue;
       if (childRel.endsWith(".part")) continue;
       if (childRel.endsWith(".part.chunks")) continue;
@@ -216,11 +235,11 @@ export async function runPublish(
   }
 
   // Packing Standard v1.1: `<org>--<repo>@<commit_12>` for pinned revisions,
-  // falling back to local folder basename when no revision is provided.
+  // falling back to local folder basename (or modelId tail on Windows drive roots like D:\).
   const hasCommitRevision = Boolean(input.revision && /^[0-9a-f]{12,40}$/i.test(input.revision.trim()));
   const name = hasCommitRevision
     ? packingNameV11(input.modelId, input.revision!)
-    : path.basename(root);
+    : fallbackPublishRootName(root, input.modelId);
   const trackers = input.trackers ?? resolveTrackers();
   const torrent = await createHybridTorrent({
     name,

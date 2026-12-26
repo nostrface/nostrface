@@ -30,6 +30,7 @@ import { ONION_RELAY_URL, ONION_URL } from "../lib/store";
 type NodeTab = "install" | "seed" | "cross-seed" | "proxy" | "relay" | "agent";
 
 const INSTALL_CMD = "curl -fsSL https://nostrface.co/install.sh | sh";
+const INSTALL_WIN_CMD = "irm https://nostrface.co/install.ps1 | iex";
 const PLEDGE_CMD = "nf pledge --disk 50G --upload-limit 5M --yes";
 const DOCKER_CMD =
   "docker run -d --name nostrface-seeder -p 51413:51413/tcp -p 51413:51413/udp -v nf-data:/data ghcr.io/nostrface/nf pledge --disk 50G --upload-limit 5M --yes";
@@ -245,11 +246,19 @@ export default function Cli() {
               </div>
 
               <div className="space-y-3">
-                <div>
-                  <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint mb-1.5">
-                    {t("account.cli.install.step1")}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  <div>
+                    <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint mb-1.5">
+                      {t("account.cli.install.step1")} · macOS / Linux / Git Bash
+                    </div>
+                    <CopyCommand command={INSTALL_CMD} />
                   </div>
-                  <CopyCommand command={INSTALL_CMD} />
+                  <div>
+                    <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint mb-1.5">
+                      {t("account.cli.install.step1")} · Windows (PowerShell)
+                    </div>
+                    <CopyCommand command={INSTALL_WIN_CMD} />
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                   <div>

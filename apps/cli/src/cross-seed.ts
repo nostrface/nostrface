@@ -20,7 +20,7 @@
  *      downloaded weights and hot-adds them without restarting existing seeders.
  */
 
-import { lstat, mkdir, readdir, realpath, symlink, stat, unlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, readdir, realpath, symlink, stat, unlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -247,9 +247,19 @@ export function filterEligibleEvents(
   return [...byHash.values()].sort((a, b) => a.modelId.localeCompare(b.modelId));
 }
 
+export interface ScanStatLike {
+  isDirectory(): boolean;
+  isFile(): boolean;
+  size: bigint;
+  dev: bigint;
+  ino: bigint;
+  mtimeMs: bigint;
+}
+
 /**
  * Walk local model directories and hash ONLY files whose exact byte size appears
  * in the relay catalog's needed file sizes. Deduplicates physical blobs by (dev, ino)
+ * (falling back to normalized canonical path when ino === 0n on Windows ReFS/exFAT/SMB)
  * and uses instant filename matching for Ollama `sha256-<hex>` blobs.
  */
 export async function scanLocalStoresForHashes(
@@ -257,6 +267,7 @@ export async function scanLocalStoresForHashes(
   events: ParsedModelEvent[],
   log?: (s: string) => void,
   hashCache?: Map<string, string>,
+  statFn: (p: string) => Promise<ScanStatLike> = (p) => stat(p, { bigint: true }),
 ): Promise<{ byHash: Map<string, LocalMatchedFile>; summary: ScanSummary }> {
   const neededHashesBySize = new Map<number, Set<string>>();
   for (const ev of events) {
@@ -294,8 +305,9 @@ export async function scanLocalStoresForHashes(
     } catch {
       return;
     }
-    if (visitedDirs.has(realDir)) return;
-    visitedDirs.add(realDir);
+    const dirKey = process.platform === "win32" ? realDir.toLowerCase() : realDir;
+    if (visitedDirs.has(dirKey)) return;
+    visitedDirs.add(dirKey);
 
     let ents;
     try {
@@ -315,9 +327,9 @@ export async function scanLocalStoresForHashes(
 
       if (SKIP_SUFFIXES.some((suf) => ent.name.endsWith(suf))) continue;
 
-      let st;
+      let st: ScanStatLike;
       try {
-        st = await stat(abs);
+        st = await statFn(abs);
       } catch {
         continue; // broken symlink or permission error
       }
@@ -329,23 +341,25 @@ export async function scanLocalStoresForHashes(
       if (!st.isFile()) continue;
 
       summary.filesVisited++;
-      const wantSet = neededHashesBySize.get(st.size);
+      const fileSize = Number(st.size);
+      const wantSet = neededHashesBySize.get(fileSize);
       if (!wantSet) continue;
 
-      // Deduplicate hardlinks / HF snapshot symlinks pointing at the same physical blob
-      const inodeKey = `${st.dev}:${st.ino}`;
-      if (visitedInodes.has(inodeKey)) continue;
-      visitedInodes.add(inodeKey);
-
-      summary.filesSizeMatched++;
-
       // Resolve canonical target path so staged symlinks don't chain through ephemeral links
+      // and so ino === 0n filesystems (ReFS/exFAT/SMB on Windows) deduplicate by path, never "${dev}:0".
       let targetPath = abs;
       try {
         targetPath = await realpath(abs);
       } catch {
         /* keep abs */
       }
+
+      const normTarget = process.platform === "win32" ? targetPath.toLowerCase() : targetPath;
+      const inodeKey = st.ino !== 0n ? `ino:${st.dev}:${st.ino}` : `path:${normTarget}`;
+      if (visitedInodes.has(inodeKey)) continue;
+      visitedInodes.add(inodeKey);
+
+      summary.filesSizeMatched++;
 
       // Fast path for Ollama content-addressed blobs: sha256-<64hex>
       const ollamaMatch = ent.name.match(OLLAMA_BLOB_RE);
@@ -354,7 +368,7 @@ export async function scanLocalStoresForHashes(
         if (wantSet.has(candidateHash) && !byHash.has(candidateHash)) {
           byHash.set(candidateHash, {
             absPath: targetPath,
-            size: st.size,
+            size: fileSize,
             sha256: candidateHash,
             source: kind === "custom" ? "ollama" : kind,
             fastHash: true,
@@ -375,10 +389,10 @@ export async function scanLocalStoresForHashes(
       if (allSatisfied) continue;
 
       try {
-        const cacheKey = `${st.dev}:${st.ino}:${st.size}:${Math.trunc(st.mtimeMs)}`;
+        const cacheKey = `${inodeKey}:${fileSize}:${st.mtimeMs}`;
         let digest = hashCache?.get(cacheKey);
         if (!digest) {
-          log?.(`cross-seed: hashing ${path.basename(abs)} (${st.size} B)…\n`);
+          log?.(`cross-seed: hashing ${path.basename(abs)} (${fileSize} B)…\n`);
           digest = (await sha256File(targetPath)).toLowerCase();
           hashCache?.set(cacheKey, digest);
           summary.filesHashed++;
@@ -386,7 +400,7 @@ export async function scanLocalStoresForHashes(
         if (wantSet.has(digest) && !byHash.has(digest)) {
           byHash.set(digest, {
             absPath: targetPath,
-            size: st.size,
+            size: fileSize,
             sha256: digest,
             source: kind,
             fastHash: false,
@@ -407,14 +421,21 @@ export async function scanLocalStoresForHashes(
 }
 
 /**
- * Materialize a 0-byte symlink staging tree for a matched kind-2003 event so
- * BitTorrent can seed the exact torrent layout without copying any model bytes.
+ * Materialize a 0-byte symlink (or NTFS hardlink fallback on unprivileged Windows)
+ * staging tree for a matched kind-2003 event so BitTorrent can seed the exact
+ * torrent layout without copying any model bytes.
  */
 export async function stageCrossSeedSymlinks(
   stagingRoot: string,
   event: ParsedModelEvent,
   byHash: Map<string, LocalMatchedFile>,
+  fsOps: {
+    symlink?: (target: string, path: string) => Promise<void>;
+    link?: (existingPath: string, newPath: string) => Promise<void>;
+  } = {},
 ): Promise<string> {
+  const doSymlink = fsOps.symlink ?? ((target: string, dst: string) => symlink(target, dst));
+  const doLink = fsOps.link ?? ((src: string, dst: string) => link(src, dst));
   const swarmDir = path.join(path.resolve(stagingRoot), event.infoHashHex.toLowerCase());
   await mkdir(swarmDir, { recursive: true });
 
@@ -424,18 +445,57 @@ export async function stageCrossSeedSymlinks(
     const linkPath = safeJoin(swarmDir, f.name);
     if (!linkPath) throw new Error(`cross-seed: unsafe file path in event: ${f.name}`);
     await mkdir(path.dirname(linkPath), { recursive: true });
-    // Replace existing symlink if present; refuse to overwrite a real file
+    // Replace existing symlink or previously staged hardlink; refuse arbitrary unrelated files
+    let alreadyLinked = false;
     try {
-      const lst = await lstat(linkPath);
+      const lst = await lstat(linkPath, { bigint: true });
       if (lst.isSymbolicLink()) {
         await unlink(linkPath);
+      } else if (lst.isFile()) {
+        const localSt = await stat(local.absPath, { bigint: true }).catch(() => null);
+        const samePhysicalFile =
+          localSt !== null &&
+          lst.ino !== 0n &&
+          lst.dev === localSt.dev &&
+          lst.ino === localSt.ino &&
+          Number(lst.size) === local.size;
+        if (samePhysicalFile) {
+          alreadyLinked = true;
+        } else if (
+          lst.nlink > 1n ||
+          (localSt !== null && lst.dev === localSt.dev && Number(lst.size) === local.size)
+        ) {
+          await unlink(linkPath);
+        } else {
+          throw new Error(`cross-seed: refusing to overwrite non-symlink at ${linkPath}`);
+        }
       } else {
         throw new Error(`cross-seed: refusing to overwrite non-symlink at ${linkPath}`);
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
-    await symlink(local.absPath, linkPath);
+    if (alreadyLinked) continue;
+
+    try {
+      await doSymlink(local.absPath, linkPath);
+    } catch (err) {
+      const symCode = (err as NodeJS.ErrnoException).code;
+      if (symCode === "EPERM" || symCode === "EACCES" || symCode === "ENOSYS") {
+        try {
+          await doLink(local.absPath, linkPath);
+        } catch (linkErr) {
+          if ((linkErr as NodeJS.ErrnoException).code === "EXDEV") {
+            throw new Error(
+              `cross-seed: cannot stage ${local.absPath} -> ${linkPath} across drives without symlink privileges (EXDEV after ${symCode}); pass --staging-dir on the same drive as your model store or enable Windows Developer Mode`,
+            );
+          }
+          throw linkErr;
+        }
+      } else {
+        throw err;
+      }
+    }
   }
 
   return swarmDir;

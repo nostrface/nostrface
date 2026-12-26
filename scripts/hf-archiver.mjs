@@ -91,15 +91,89 @@ function argVal(prefix, fallback = "") {
   return hit ? hit.slice(prefix.length + 1) : fallback;
 }
 
+const DEFAULT_DATA_DIR =
+  process.platform === "win32"
+    ? path.join(
+        process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
+        "nostrface",
+      )
+    : "/var/lib/nostrface";
+
+const WIN32_RENAME_RETRY_DELAYS_MS = [25, 75, 150];
+const WIN32_SLEEP_SAB = new Int32Array(new SharedArrayBuffer(4));
+
+export function renameSyncWithWin32Retry(
+  src,
+  dest,
+  platform = process.platform,
+  renameFn = renameSync,
+) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      renameFn(src, dest);
+      return;
+    } catch (err) {
+      const code = err && err.code;
+      const retryable = code === "EPERM" || code === "EACCES" || code === "EBUSY";
+      if (platform !== "win32" || !retryable || attempt === 3) {
+        throw err;
+      }
+      try {
+        Atomics.wait(WIN32_SLEEP_SAB, 0, 0, WIN32_RENAME_RETRY_DELAYS_MS[attempt]);
+      } catch {
+        const end = Date.now() + WIN32_RENAME_RETRY_DELAYS_MS[attempt];
+        while (Date.now() < end) {
+          /* fallback spin */
+        }
+      }
+    }
+  }
+}
+
+export function isDirectRunEntrypoint(metaUrl, argv1, platform = process.platform) {
+  if (!argv1) return false;
+  const isWin = platform === "win32";
+  const pathImpl = isWin ? path.win32 : path;
+  let selfPath;
+  try {
+    selfPath =
+      platform === process.platform
+        ? fileURLToPath(metaUrl)
+        : fileURLToPath(metaUrl, { windows: isWin });
+  } catch {
+    return false;
+  }
+  if (platform === process.platform) {
+    try {
+      selfPath = realpathSync.native(selfPath);
+    } catch {
+      selfPath = pathImpl.resolve(selfPath);
+    }
+  } else {
+    selfPath = pathImpl.resolve(selfPath);
+  }
+  let entryPath;
+  if (platform === process.platform) {
+    try {
+      entryPath = realpathSync.native(argv1);
+    } catch {
+      entryPath = pathImpl.resolve(argv1);
+    }
+  } else {
+    entryPath = pathImpl.resolve(argv1);
+  }
+  return isWin ? selfPath.toLowerCase() === entryPath.toLowerCase() : selfPath === entryPath;
+}
+
 const HOST = argVal("--host", process.env.ARCHIVER_HOST || "127.0.0.1");
 const PORT = Number(argVal("--port", process.env.ARCHIVER_PORT || "7778"));
 const STATE_PATH = argVal(
   "--state",
-  process.env.ARCHIVER_STATE || "/var/lib/nostrface/archiver-queue.json",
+  process.env.ARCHIVER_STATE || path.join(DEFAULT_DATA_DIR, "archiver-queue.json"),
 );
 const HASH_CACHE_DIR = argVal(
   "--hash-cache",
-  process.env.ARCHIVER_HASH_CACHE || "/var/lib/nostrface/hash-cache",
+  process.env.ARCHIVER_HASH_CACHE || path.join(DEFAULT_DATA_DIR, "hash-cache"),
 );
 const SNAPSHOT_URL =
   process.env.ARCHIVER_SNAPSHOT_URL || "http://127.0.0.1:7777/snapshot.json";
@@ -135,7 +209,10 @@ const MAX_HISTORY_JOBS = 100;
 const OAP_DUAL_EMIT = process.env.ARCHIVER_OAP_DUAL_EMIT === "1";
 const XRAY_ENABLED = process.env.ARCHIVER_XRAY_ENABLED === "1";
 const XRAY_BIN = (process.env.ARCHIVER_XRAY_BIN || "weight-xray").trim();
-const XRAY_DIR = argVal("--xray-dir", process.env.ARCHIVER_XRAY_DIR || "/var/lib/nostrface/weight-xray");
+const XRAY_DIR = argVal(
+  "--xray-dir",
+  process.env.ARCHIVER_XRAY_DIR || path.join(DEFAULT_DATA_DIR, "weight-xray"),
+);
 const XRAY_MAX_GB = String(process.env.ARCHIVER_XRAY_MAX_GB || "0.35").trim();
 const XRAY_TIMEOUT_MS = Math.max(15_000, Number(process.env.ARCHIVER_XRAY_TIMEOUT_MS || String(180_000)));
 const TRENDING_ENABLED = (process.env.ARCHIVER_TRENDING ?? "1") !== "0";
@@ -244,7 +321,7 @@ async function hostOapTree(tree) {
   const tmp = dest + "." + randomBytes(8).toString("hex") + ".tmp";
   try {
     writeFileSync(tmp, tree.json, { flag: "wx" });
-    renameSync(tmp, dest);
+    renameSyncWithWin32Retry(tmp, dest);
   } finally {
     rmSync(tmp, { force: true });
   }
@@ -407,7 +484,7 @@ function writeHashCache(result, pieceLength, cacheDir = HASH_CACHE_DIR) {
         v1PiecesUnpaddedHex: result.v1PiecesUnpaddedHex,
       }),
     );
-    renameSync(tmp, p);
+    renameSyncWithWin32Retry(tmp, p);
   } catch (err) {
     console.error(`[archiver] hash cache write warn: ${err.message}`);
   }
@@ -1662,7 +1739,7 @@ function saveState() {
     state.jobs = [...active, ...done];
     const tmp = `${STATE_PATH}.tmp.${process.pid}`;
     writeFileSync(tmp, JSON.stringify(state, null, 2));
-    renameSync(tmp, STATE_PATH);
+    renameSyncWithWin32Retry(tmp, STATE_PATH);
   } catch (err) {
     console.error(`[archiver] failed to save state: ${err.message}`);
   }
@@ -2699,7 +2776,7 @@ async function runWeightXraySidecar(item) {
     const dest = xraySidecarPath(item.infoHash);
     const tmpDest = `${dest}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
     writeFileSync(tmpDest, JSON.stringify(sidecar, null, 2));
-    renameSync(tmpDest, dest);
+    renameSyncWithWin32Retry(tmpDest, dest);
     xrayStats.completed += 1;
     console.error(`[archiver:xray] DONE ${item.hfRepoId} -> ${sidecar.status} (exit=${exitCode})`);
   } finally {
@@ -3250,6 +3327,6 @@ function startServer() {
 
 if (process.argv.includes("--self-test")) {
   await runSelfTest();
-} else if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+} else if (isDirectRunEntrypoint(import.meta.url, process.argv[1])) {
   startServer();
 }

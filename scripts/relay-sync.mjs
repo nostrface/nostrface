@@ -21,6 +21,7 @@
  *   the receiving relay.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 
@@ -35,9 +36,17 @@ function argValue(name, fallback = "") {
   return hit ? hit.slice(prefix.length) : fallback;
 }
 
+const DEFAULT_DATA_DIR =
+  process.platform === "win32"
+    ? path.join(
+        process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
+        "nostrface",
+      )
+    : "/var/lib/nostrface";
+
 const LOCAL_URL = argValue("local", "ws://127.0.0.1:7777");
 const REMOTE_URL = argValue("remote", "wss://relay.nostrface.co");
-const STATE_PATH = argValue("state", "/var/lib/nostrface/sync-state.json");
+const STATE_PATH = argValue("state", path.join(DEFAULT_DATA_DIR, "sync-state.json"));
 const BOOTSTRAP_HTTP = argValue(
   "bootstrap-http",
   REMOTE_URL.replace(/^wss:\/\//, "https://").replace(/^ws:\/\//, "http://").replace(/\/+$/, "") +

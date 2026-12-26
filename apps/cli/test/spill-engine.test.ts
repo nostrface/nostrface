@@ -6,6 +6,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -48,7 +49,10 @@ async function startMockSpill(handler: MockHandler): Promise<{
   close: () => Promise<void>;
 }> {
   const tmpDir = await makeFixtureDir("spill-sock");
-  const socketPath = path.join(tmpDir, "spill.sock");
+  const socketPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\nf-spill-${randomUUID()}`
+      : path.join(tmpDir, "spill.sock");
   const requests: Record<string, unknown>[] = [];
 
   const server = net.createServer((conn) => {
@@ -103,15 +107,24 @@ function errReply(code: number, error: string): MockReply {
 }
 
 describe("spill socket & version helpers", () => {
-  it("resolves explicit > SPILL_SOCKET > XDG_RUNTIME_DIR > state fallback", () => {
+  it("resolves explicit > SPILL_SOCKET > platform default (win32 pipe / darwin / XDG_RUNTIME_DIR / state)", () => {
     vi.stubEnv("SPILL_SOCKET", "/env/spill.sock");
     vi.stubEnv("XDG_RUNTIME_DIR", "/run/user/1000");
 
     expect(resolveSpillSocket("/explicit/spill.sock")).toBe(path.resolve("/explicit/spill.sock"));
+    expect(resolveSpillSocket("\\\\.\\pipe\\custom-spill", "win32")).toBe("\\\\.\\pipe\\custom-spill");
     expect(resolveSpillSocket()).toBe(path.resolve("/env/spill.sock"));
 
     vi.stubEnv("SPILL_SOCKET", "");
-    if (process.platform === "darwin") {
+    expect(resolveSpillSocket(undefined, "win32")).toBe("\\\\.\\pipe\\nostrface-spill");
+    expect(resolveSpillSocket(undefined, "darwin")).toBe(
+      path.join(os.homedir(), "Library", "Application Support", "spill", "spill.sock"),
+    );
+    expect(resolveSpillSocket(undefined, "linux")).toBe(path.join("/run/user/1000", "spill.sock"));
+
+    if (process.platform === "win32") {
+      expect(resolveSpillSocket()).toBe("\\\\.\\pipe\\nostrface-spill");
+    } else if (process.platform === "darwin") {
       expect(resolveSpillSocket()).toBe(
         path.join(os.homedir(), "Library", "Application Support", "spill", "spill.sock"),
       );
@@ -168,9 +181,13 @@ describe("loadEngine with spill", () => {
   });
 
   it("returns actionable error when spill socket does not exist", async () => {
+    const missingSocket =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\nonexistent-spill-${randomUUID()}`
+        : path.join(os.tmpdir(), "nonexistent-spill-" + Date.now() + ".sock");
     const loaded = await loadEngine({
       engine: "spill",
-      spillSocket: path.join(os.tmpdir(), "nonexistent-spill-" + Date.now() + ".sock"),
+      spillSocket: missingSocket,
     });
     expect(loaded.engine).toBeNull();
     expect(loaded.error).toMatch(/cannot reach spill daemon.*spill serve/);
@@ -395,8 +412,8 @@ describe("SpillEngine fetch & seed", () => {
     expect(await readdir(dlDir)).toEqual(["weights.bin"]);
 
     // Hardlink shares the exact same inode as spill's staged file (zero extra disk bytes).
-    const stTarget = await stat(path.join(dlDir, "weights.bin"));
-    const stStage = await stat(path.join(stageDir, "weights.bin"));
+    const stTarget = await stat(path.join(dlDir, "weights.bin"), { bigint: true });
+    const stStage = await stat(path.join(stageDir, "weights.bin"), { bigint: true });
     expect(stTarget.ino).toBe(stStage.ino);
 
     await res.session!.stop();
@@ -427,7 +444,7 @@ describe("SpillEngine fetch & seed", () => {
     expect(meta.files.map((f) => f.path)).toEqual(["config.json", "model.gguf", "sub/notes.txt"]);
 
     let stagedOutputDir = "";
-    let sawLeafSymlink = false;
+    let sawLeafLink = false;
     const mock = await startMockSpill(async (req) => {
       switch (req.op) {
         case "health":
@@ -435,7 +452,8 @@ describe("SpillEngine fetch & seed", () => {
         case "add": {
           stagedOutputDir = String(req.output_dir);
           const linkPath = path.join(stagedOutputDir, "canonical-model-name", "sub", "notes.txt");
-          sawLeafSymlink = (await lstat(linkPath)).isSymbolicLink();
+          const lst = await lstat(linkPath);
+          sawLeafLink = lst.isSymbolicLink() || lst.nlink >= 2;
           return ok({ id: hybrid.infoHashV1 });
         }
         case "get":
@@ -478,7 +496,7 @@ describe("SpillEngine fetch & seed", () => {
     });
     expect(session.complete).toBe(true);
     expect(session.missingPieces).toBe(0);
-    expect(sawLeafSymlink).toBe(true);
+    expect(sawLeafLink).toBe(true);
 
     const addReq = mock.requests.find((r) => r.op === "add")!;
     expect((addReq.settings as Record<string, unknown>).tracker_tiers).toEqual([

@@ -73,15 +73,24 @@ Requirements: `docs/OpenWeights-PRD.md`. Stack decisions: `DESIGN.md`. Release h
 
 ## Quickstart
 
-### 1-Command Native CLI, Local UI & Relay (macOS / Linux — Zero Runtime)
+### 1-Command Native CLI, Local UI & Relay (macOS, Linux & Windows — Zero Runtime)
 
 Installs native zero-dependency **`nf`** and **`nf-relay`** binaries (`nf-rs`, with automatic `SHA256SUMS` verification; falls back to `nf-go`, or set `NF_FLAVOR=node` for the Node.js bundle):
 
+**macOS / Linux / Git Bash:**
 ```bash
 curl -fsSL https://nostrface.co/install.sh | sh
+```
 
+**Windows (PowerShell):**
+```powershell
+irm https://nostrface.co/install.ps1 | iex
+```
+
+**Run your local dashboard, relay, or seeder:**
+```bash
 nf ui --local-relay   # local web UI + HF_ENDPOINT proxy (127.0.0.1:8765) + embedded SQLite relay (127.0.0.1:7284)
-nf pledge             # interactive autopilot seeder: disk cap, upload cap, boot autostart, rescues endangered swarms
+nf pledge             # interactive autopilot seeder: disk cap, upload cap, rescues endangered swarms
 nf pull Qwen/Qwen3-8B-GGUF --seed
 nf upgrade            # SHA-256-verified self-update
 ```

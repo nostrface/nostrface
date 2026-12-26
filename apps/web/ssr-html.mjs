@@ -187,6 +187,9 @@ export function renderHomeSsr(stats, opts) {
   const installCmd = opts.isOnion
     ? `curl --socks5-hostname 127.0.0.1:9050 -fsSL http://${opts.onionHost}/install.sh | sh`
     : "curl -fsSL https://nostrface.co/install.sh | sh";
+  const installWinCmd = opts.isOnion
+    ? ""
+    : "irm https://nostrface.co/install.ps1 | iex";
   const featured = (stats?.topArchives ?? []).slice(0, 12);
   const kpis = stats
     ? `<div class="nf-ssr-kpis">
@@ -211,8 +214,9 @@ export function renderHomeSsr(stats, opts) {
 <p class="lead">Open-weight AI models and datasets indexed via signed Nostr kind:2003 events and distributed peer-to-peer over BitTorrent v1+v2 and WebSeeds. Works with JavaScript completely disabled.</p>
 ${searchForm}
 <div class="nf-ssr-box">
-  <div class="nf-ssr-sub">INSTALL NF CLI (MACOS &amp; LINUX · NODE 22+)</div>
+  <div class="nf-ssr-sub">INSTALL NF CLI (MACOS &middot; LINUX &middot; WINDOWS &mdash; ZERO RUNTIME)</div>
   <code class="nf-ssr-cmd"><b>$</b> ${escapeHtml(installCmd)}</code>
+  ${installWinCmd ? `<code class="nf-ssr-cmd"><b>PS&gt;</b> ${escapeHtml(installWinCmd)}</code>` : ""}
   <div class="nf-ssr-actions">
     <a class="nf-ssr-btn" href="/discover">Browse All ${stats ? stats.totalArchives : ""} Archives &rarr;</a>
     <a class="nf-ssr-btn2" href="/cli">CLI &amp; Seed HF Cache</a>
@@ -365,13 +369,17 @@ export function renderCliSsr(opts) {
   const installCmd = opts.isOnion
     ? `curl --socks5-hostname 127.0.0.1:9050 -fsSL http://${opts.onionHost}/install.sh | sh`
     : "curl -fsSL https://nostrface.co/install.sh | sh";
+  const installWinCmd = opts.isOnion
+    ? ""
+    : "irm https://nostrface.co/install.ps1 | iex";
   const body = `
 <span class="nf-ssr-badge">CLI &amp; SELF-HOSTED RELAY</span>
 <h1>nf CLI &amp; Node Toolkit</h1>
-<p class="lead">Pull, SHA-256 verify, publish, and seed open-weight models &amp; datasets from the terminal or CI. Zero-runtime Rust &amp; Go single binaries available (no Node.js required).</p>
+<p class="lead">Pull, SHA-256 verify, publish, and seed open-weight models &amp; datasets from the terminal or CI. Zero-runtime Rust &amp; Go single binaries for macOS, Linux &amp; Windows (no Node.js required).</p>
 <div class="nf-ssr-box">
-  <div class="nf-ssr-sub">1. ONE-LINE INSTALL (ZERO RUNTIME — NO NODE.JS REQUIRED)</div>
+  <div class="nf-ssr-sub">1. ONE-LINE INSTALL (MACOS, LINUX &amp; WINDOWS — ZERO RUNTIME)</div>
   <code class="nf-ssr-cmd"><b>$</b> ${escapeHtml(installCmd)}</code>
+  ${installWinCmd ? `<code class="nf-ssr-cmd"><b>PS&gt;</b> ${escapeHtml(installWinCmd)}</code>` : ""}
   <div class="nf-ssr-sub" style="margin-top:14px">2. SEARCH, PULL, SERVE AS HF_ENDPOINT, OR RUN LOCALLY</div>
   <code class="nf-ssr-cmd"><b>$</b> nf search "qwen"</code>
   <code class="nf-ssr-cmd"><b>$</b> nf pull Qwen/Qwen4-35B-A3B --seed</code>

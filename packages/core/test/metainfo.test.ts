@@ -61,6 +61,44 @@ describe("BEP-3 metainfo", () => {
     expect(meta).toContain("8:url-list");
     expect(meta).toContain("seed.example.com");
   });
+
+  it("rejects Windows backslashes, drive colons, and traversal segments in file paths and torrent name", () => {
+    expect(() =>
+      createInfoDict({
+        name: "bad\\name",
+        pieceLength: 16384,
+        files: [{ path: "ok.bin", length: 10 }],
+      }),
+    ).toThrow(/invalid name/);
+    expect(() =>
+      createInfoDict({
+        name: "C:evil",
+        pieceLength: 16384,
+        files: [{ path: "ok.bin", length: 10 }],
+      }),
+    ).toThrow(/invalid name/);
+    expect(() =>
+      createInfoDict({
+        name: "valid-model",
+        pieceLength: 16384,
+        files: [{ path: "sub\\weights.gguf", length: 10 }],
+      }),
+    ).toThrow(/invalid file path/);
+    expect(() =>
+      createInfoDict({
+        name: "valid-model",
+        pieceLength: 16384,
+        files: [{ path: "weights.gguf:ads", length: 10 }],
+      }),
+    ).toThrow(/invalid file path/);
+    expect(() =>
+      createInfoDict({
+        name: "valid-model",
+        pieceLength: 16384,
+        files: [{ path: "../escape.bin", length: 10 }],
+      }),
+    ).toThrow(/invalid file path/);
+  });
 });
 
 describe("magnet URIs", () => {

@@ -101,4 +101,19 @@ describe("Operator Field Manual (16 dossiers)", () => {
       setLocale("en");
     }
   });
+
+  it("includes Windows PowerShell install.ps1 and fixes non-existent install-go.sh across DOC-05 and DOC-18", () => {
+    const quickstart = findGuide("quickstart");
+    expect(quickstart).not.toBeNull();
+    const rustCmds = quickstart?.steps[0].tabs?.[0].commands.map((c) => c.cmd) ?? [];
+    const goCmds = quickstart?.steps[0].tabs?.[1].commands.map((c) => c.cmd) ?? [];
+    expect(rustCmds).toContain("irm https://nostrface.co/install.ps1 | iex");
+    expect(goCmds.some((c) => c.includes("install.ps1"))).toBe(true);
+    expect(goCmds.some((c) => c.includes("install-go.sh"))).toBe(false);
+
+    const beginners = findGuide("beginners");
+    expect(beginners?.steps[3].commands?.[0].cmd).toBe(
+      "irm https://nostrface.co/install.ps1 | iex",
+    );
+  });
 });

@@ -755,6 +755,13 @@ export async function startHfProxyServer(opts: HfProxyOptions): Promise<HfProxyH
   };
 }
 
+export function formatHfEndpointUsage(
+  url: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return platform === "win32" ? `$env:HF_ENDPOINT="${url}"` : `export HF_ENDPOINT=${url}`;
+}
+
 /** CLI entry: start the local HF_ENDPOINT proxy and serve until SIGINT/SIGTERM. */
 export async function runHfProxyServer(
   opts: HfProxyOptions,
@@ -771,7 +778,7 @@ export async function runHfProxyServer(
         p2p: opts.p2p ?? true,
         upstreamFallback: opts.upstreamFallback ?? true,
         relays: opts.relays,
-        usage: `export HF_ENDPOINT=${handle.url}`,
+        usage: formatHfEndpointUsage(handle.url),
       },
       null,
       2,

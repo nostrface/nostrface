@@ -47,3 +47,46 @@ jobs:
 
       - name: Run @nostrface/web test suite
         run: pnpm --filter @nostrface/web test
+
+  verify-windows:
+    name: Build & Test (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build core, relay & CLI packages
+        run: pnpm --filter @nostrface/core --filter @nostrface/relay --filter @nostrface/cli build
+
+      - name: Run @nostrface/core unit tests
+        run: pnpm --filter @nostrface/core test
+
+      - name: Run @nostrface/relay test suite
+        run: pnpm --filter @nostrface/relay test
+
+      - name: Run @nostrface/cli test suite
+        run: pnpm --filter @nostrface/cli test
+
+      - name: Smoke-test Windows PowerShell installer (install.ps1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $testBin = Join-Path $env:RUNNER_TEMP "nf-ps1-bin"
+          $env:NOSTRFACE_BIN = $testBin
+          & ./apps/web/public/install.ps1
+          & (Join-Path $testBin "nf.exe") --version
+          & (Join-Path $testBin "nf-relay.exe") --help | Out-Null

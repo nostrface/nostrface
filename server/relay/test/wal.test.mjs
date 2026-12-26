@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { generateSecretKey } from "nostr-tools";
 import { RelayPool, createModelEvent } from "@nostrface/core/node";
-import { startRelay } from "../dist/index.js";
+import {
+  isDirectRunEntrypoint,
+  renameAsyncWithWin32Retry,
+  renameSyncWithWin32Retry,
+  startRelay,
+} from "../dist/index.js";
 
 test("relay persists accepted events via append-only .wal and recovers cleanly across restart", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "nf-wal-"));
@@ -49,4 +54,46 @@ test("relay persists accepted events via append-only .wal and recovers cleanly a
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("win32 atomic rename retry helpers and direct-run entrypoint checks handle Windows quirks", async () => {
+  let syncCalls = 0;
+  renameSyncWithWin32Retry("tmp", "dest", "win32", () => {
+    syncCalls++;
+    if (syncCalls < 3) {
+      const err = new Error("EPERM");
+      err.code = "EPERM";
+      throw err;
+    }
+  });
+  assert.equal(syncCalls, 3);
+
+  let asyncCalls = 0;
+  await renameAsyncWithWin32Retry("tmp", "dest", "win32", async () => {
+    asyncCalls++;
+    if (asyncCalls < 4) {
+      const err = new Error("EBUSY");
+      err.code = "EBUSY";
+      throw err;
+    }
+  });
+  assert.equal(asyncCalls, 4);
+
+  // Lowercase c:\ vs uppercase C:\ and `#` in directory path
+  assert.equal(
+    isDirectRunEntrypoint(
+      "file:///C:/Users/dev/project%231/dist/index.js",
+      "c:\\Users\\dev\\project#1\\dist\\index.js",
+      "win32",
+    ),
+    true,
+  );
+  assert.equal(
+    isDirectRunEntrypoint(
+      "file:///C:/Users/dev/dist/index.js",
+      "D:\\Users\\dev\\dist\\index.js",
+      "win32",
+    ),
+    false,
+  );
 });

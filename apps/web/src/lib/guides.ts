@@ -534,11 +534,15 @@ export const GUIDES: GuideItem[] = [
           {
             id: "rust",
             label: "Rust nf",
-            description: "Fast single binary (~19 MB) with 8-stream Range WebSeed, chunk bitmap resume, and P2P engine.",
+            description: "Fast single binary (~19 MB) with 8-stream Range WebSeed, chunk bitmap resume, embedded SQLite relay, and P2P engine.",
             commands: [
               {
                 cmd: "curl -fsSL https://nostrface.co/install.sh | sh",
-                note: "Installs ~/.local/bin/nf (macOS & Linux, x86_64 + ARM64) with SHA-256 check.",
+                note: "macOS, Linux & Git Bash — installs nf + nf-relay (x86_64 + ARM64) with SHA-256 verification.",
+              },
+              {
+                cmd: "irm https://nostrface.co/install.ps1 | iex",
+                note: "Windows PowerShell — installs nf.exe + nf-relay.exe and adds to your User PATH.",
               },
               { cmd: "nf --version" },
             ],
@@ -549,10 +553,14 @@ export const GUIDES: GuideItem[] = [
             description: "Zero-CGO static binary with native BitTorrent v1+v2, parallel WebSeeds, and ~24 MB RAM footprint.",
             commands: [
               {
-                cmd: "curl -fsSL https://nostrface.co/install-go.sh | sh",
-                note: "Installs ~/.local/bin/nf-go with SHA-256 verification.",
+                cmd: "NF_FLAVOR=go curl -fsSL https://nostrface.co/install.sh | sh",
+                note: "macOS, Linux & Git Bash — installs static Go nf binary with SHA-256 verification.",
               },
-              { cmd: "nf-go --version" },
+              {
+                cmd: "$env:NF_FLAVOR=\"go\"; irm https://nostrface.co/install.ps1 | iex",
+                note: "Windows PowerShell — installs static Go nf.exe with SHA-256 verification.",
+              },
+              { cmd: "nf --version" },
             ],
           },
           {
@@ -1688,16 +1696,20 @@ sudo systemctl enable --now nostrface-seeder`,
       {
         shortLabel: "04 Optional 1-Line",
         title: "Optional: Our 1-Line Browser Chat Shortcut (plus how to open Terminal)",
-        body: "Prefer an all-in-one shortcut that downloads, checks file integrity automatically, and opens a clean browser chat at **`http://localhost:8080`**? You can run our open-source `nf` tool in a terminal window. **Never opened a terminal before? Here is how:**\n- **Windows:** Press the `Win` key, type `PowerShell`, and click **Windows PowerShell** (or download `nf.exe` directly from our GitHub Releases — no `curl` required).\n- **macOS:** Press `Cmd + Space`, type `Terminal`, and press `Enter`.\n- **Linux:** Press `Ctrl + Alt + T`.",
+        body: "Prefer an all-in-one shortcut that downloads, checks file integrity automatically, and opens a clean browser chat at **`http://localhost:8080`**? You can run our open-source `nf` tool in a terminal window. **Never opened a terminal before? Here is how:**\n- **Windows:** Press the `Win` key, type `PowerShell`, and click **Windows PowerShell**.\n- **macOS:** Press `Cmd + Space`, type `Terminal`, and press `Enter`.\n- **Linux:** Press `Ctrl + Alt + T`.",
         commands: [
           {
-            label: "STEP 1 — INSTALL NF (MACOS / LINUX; WINDOWS USERS CAN GRAB NF.EXE FROM /CLI)",
+            label: "STEP 1A — INSTALL NF ON WINDOWS (POWERSHELL)",
+            cmd: "irm https://nostrface.co/install.ps1 | iex",
+          },
+          {
+            label: "STEP 1B — INSTALL NF ON MACOS / LINUX",
             cmd: "curl -fsSL https://nostrface.co/install.sh | sh",
           },
           {
             label: "STEP 2 — DOWNLOAD, VERIFY & START LOCAL CHAT SERVER",
             cmd: "nf run Qwen/Qwen3-1.7B-GGUF --port 8080",
-            note: "When it says listening on 127.0.0.1:8080, open http://localhost:8080 in Chrome, Firefox, or Safari and start chatting offline!",
+            note: "When it says listening on 127.0.0.1:8080, open http://localhost:8080 in Chrome, Firefox, Edge, or Safari and start chatting offline!",
           },
           {
             label: "OR LAUNCH THE BUILT-IN LOCAL WEB DASHBOARD (NF-RS / NF-GO V0.4.0+)",
