@@ -501,7 +501,7 @@ function renderSvg(slug: string, t: (key: string) => string) {
 
           <rect x="306" y="138" width="490" height="48" rx="6" fill="var(--ow-panel)" stroke="var(--ow-warn)" />
           <text x="324" y="160" fill="var(--ow-warn)" fontSize="12" fontWeight="700">{t("guide.diagram.lineage-3d-api.t7")}</text>
-          <text x="324" y="177" fill="var(--ow-ink-dim)" fontFamily="var(--font-mono)" fontSize="10">{t("guide.diagram.lineage-3d-api.t8")}</text>
+          <text x="324" y="177" fill="var(--ow-ink-dim)" fontFamily="var(--font-mono)" fontSize="9.2">{t("guide.diagram.lineage-3d-api.t8")}</text>
         </svg>
       );
 

@@ -1366,14 +1366,14 @@ sudo systemctl enable --now nostrface-seeder`,
     readTime: "3 MIN READ",
     title: "3D Model Lineage Forest, Swarm Galaxy & Open JSON APIs",
     summary:
-      "Explore 1,600+ models as a 60fps WebGL botanical forest (sunlit meadow by day, Avatar Pandora bioluminescent night) or query NostrFace's edge-cached JSON, RSS, Torznab, and llms.txt endpoints.",
+      "Explore 1,600+ models as a 60fps WebGL botanical forest (sunlit meadow by day, Avatar Pandora bioluminescent night) or query NostrFace's edge-cached NDJSON (catalog.jsonl), JSON, RSS, Torznab, and llms.txt endpoints.",
     oneLiner: "curl -fsSL https://nostrface.co/api/stats.json | jq '{totalArchives,models,datasets,seeders}'",
     schematicTitle: "SCHEMATIC // GRAPH_AND_EDGE_APIS",
     schematicFigure: "FIG 15.1 // PUBLIC_ENDPOINTS_MAP",
     schematicTransport: "CACHE: EDGE_CDN + RELAYS",
     diagramCaption:
       "Every visualization and edge API is derived directly from live signed Nostr kind:2003 events — zero proprietary database lock-in.",
-    highlights: ["3D MODEL FOREST", "3D SWARM GALAXY", "JSON & LLMS.TXT", "ZERO API KEYS"],
+    highlights: ["3D MODEL FOREST", "3D SWARM GALAXY", "JSONL, JSON & LLMS.TXT", "ZERO API KEYS"],
     steps: [
       {
         shortLabel: "01 3D Visualizations",
@@ -1394,8 +1394,12 @@ sudo systemctl enable --now nostrface-seeder`,
             cmd: "curl -fsSL https://nostrface.co/api/stats.json",
           },
           {
+            label: "NDJSON CATALOG (1 LINE PER ARCHIVE — REVISION + BTIH + BTMH)",
+            cmd: "curl -fsSL https://nostrface.co/api/catalog.jsonl",
+          },
+          {
             label: "FULL SIGNED CATALOG SNAPSHOT",
-            cmd: "curl -fsSL https://nostrface.co/api/catalog.json",
+            cmd: "curl --compressed -fsSL https://nostrface.co/api/catalog.json",
           },
           {
             label: "LLM / AI AGENT DISCOVERY INDEX",

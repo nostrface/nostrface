@@ -138,10 +138,12 @@ Set `NF_SCRAPE_NSEC` (in a `chmod 600` env file) so the relay signs its own trac
 
 | Protocol | Endpoint |
 |---|---|
-| **Nostr Relays (NIP-35)** | `wss://relay.nostrface.co`, `wss://relay2.nostrface.co` |
+| **Nostr Relays (NIP-35)** | `wss://relay.nostrface.co`, `wss://relay2.nostrface.co`, `wss://relay3.nostrface.co` |
 | **NIP-05 Identity** | `https://nostrface.co/.well-known/nostr.json` |
 | **Tor v3 `.onion` Mirror** | `http://nostrfacer765mwwdv5rktad4zxdbs33x3d2bbnxpkd4juk4f6v5ityd.onion/` |
 | **Nsite (Blossom + Nostr)** | `nsyte run npub14w4hlvvr3fa2v88dkyuczpm9r2azrxmeckp4avx8pdv2vak5vapq8fyd3c` |
+| **NDJSON Catalog (`1` line / archive)** | `https://nostrface.co/api/catalog.jsonl` |
+| **Live Stats & Summaries** | `https://nostrface.co/api/stats.json` |
 | **Signed HTTPS Snapshot** | `https://nostrface.co/api/catalog.json` |
 | **RSS 2.0 / qBittorrent** | `https://nostrface.co/feed.xml` |
 | **Torznab / Prowlarr** | `https://nostrface.co/api/torznab` |

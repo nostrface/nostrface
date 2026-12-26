@@ -268,6 +268,31 @@ curl "http://127.0.0.1:9117/api?t=search&q=demo"
 nf torznab --port 9117 --relay ws://127.0.0.1:7284 --json   # JSON mode for agents
 ```
 
+## Public catalog & open discovery APIs
+
+Every catalog endpoint is public, edge-cached, CORS-enabled (`Access-Control-Allow-Origin: *`), and requires **zero accounts or API keys**:
+
+| Endpoint | Format & Payload |
+|---|---|
+| `https://nostrface.co/api/catalog.jsonl` | **NDJSON catalog** (`1` JSON object per line: `modelId`, `type`, `revision`, `btih`, `btmh`, `oapContentId`, `totalSize`, `filesCount`, `seeders`, `pubkey`, `createdAt`) — ideal for cross-catalog hash audits, pipelines, and scripts |
+| `https://nostrface.co/api/stats.json` | **Live metrics & parsed archive summaries** (`totalArchives`, `models`, `datasets`, `totalBytes`, `seeders`, `archives[]`) |
+| `https://nostrface.co/api/catalog.json` | **Full signed Nostr snapshot** — raw Schnorr-signed `kind:2003` manifests & `kind:2005` tracker-scrape health events (`curl --compressed` recommended) |
+| `wss://relay.nostrface.co` (`relay2`, `relay3`) | **Direct NIP-01 / NIP-35 WebSocket relays** (`["REQ","cat",{"kinds":[2003]}]`) or full local SQLite mirror via `nf relay --sync` |
+| `https://nostrface.co/feed.xml` (`?endangered=1`) | **RSS 2.0 BitTorrent feed** for auto-seeding new or endangered (`<3` seeders) swarms in qBittorrent, Transmission, or Deluge |
+| `https://nostrface.co/api/torznab` | **Torznab indexer API** for Prowlarr, Jackett, and automated seedboxes |
+| `https://nostrface.co/llms.txt` | **AI agent manifest** — machine-readable protocol, CLI, and endpoint index |
+
+```sh
+# Stream 1-line-per-archive NDJSON catalog (revision + v1 btih + v2 btmh)
+curl -fsSL https://nostrface.co/api/catalog.jsonl | head -n 5
+
+# Inspect live catalog KPIs
+curl -fsSL https://nostrface.co/api/stats.json | jq '{totalArchives,models,datasets,seeders}'
+
+# Download full Schnorr-signed kind:2003 + kind:2005 Nostr event snapshot
+curl --compressed -fsSL https://nostrface.co/api/catalog.json -o nostrface-catalog.json
+```
+
 ## Event tags (kind 2003)
 
 All P2P-slice tags are additive; older events still parse. New tags are

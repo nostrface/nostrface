@@ -393,7 +393,7 @@ export function renderCliSsr(opts) {
   <code class="nf-ssr-cmd"><b>$</b> NF_SCRAPE_NSEC=$NF_NSEC nf-relay --port=7777 --data=./events.json --scrape-interval=15m</code>
   <div class="nf-ssr-sub" style="margin-top:14px">5. STANDALONE NATIVE BINARIES &amp; MACHINE-READABLE ENDPOINTS</div>
   <p style="margin-top:6px">Rust CLI (<a href="https://github.com/nostrface/nf-rs">nostrface/nf-rs</a>, librqbit) · Go CLI (<a href="https://github.com/nostrface/nf-go">nostrface/nf-go</a>, anacrolix/torrent)</p>
-  <p style="margin-top:6px"><a href="/llms.txt">/llms.txt</a> · <a href="/api/stats.json">/api/stats.json</a> · Relay: <code>${escapeHtml(opts.relayUrl)}</code></p>
+  <p style="margin-top:6px"><a href="/llms.txt">/llms.txt</a> · <a href="/api/catalog.jsonl">/api/catalog.jsonl</a> · <a href="/api/stats.json">/api/stats.json</a> · <a href="/api/catalog.json">/api/catalog.json</a> · Relay: <code>${escapeHtml(opts.relayUrl)}</code></p>
 </div>`;
   return renderShell({ active: "/cli", body, ...opts });
 }

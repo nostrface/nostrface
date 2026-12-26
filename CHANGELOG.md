@@ -4,6 +4,19 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
+## v0.7.3 (2026-12-26) — Full Windows Compatibility (`install.ps1`, `nf-rs v0.8.3`, `nf-go v0.7.2`), Packing Standard v1.1 Pad-Counter Alignment & `/api/catalog.jsonl`
+
+### End-to-End Windows Support & CI (`nostrface`, `nf-rs v0.8.3` & `nf-go v0.7.2`)
+- **PowerShell One-Liner Installer (`https://nostrface.co/install.ps1`) & Git Bash Support (`install.sh`)**: Ship `irm https://nostrface.co/install.ps1 | iex` with strict `SHA256SUMS` verification, `nf.exe` + `nf-relay.exe` extraction to `%LOCALAPPDATA%\Programs\nostrface\bin`, and idempotent User `PATH` registration, plus `MINGW*`/`MSYS*`/`CYGWIN*` detection in `install.sh` and OS-aware install tabs across `/`, `/cli`, `DOC-05`, `DOC-18`, `README.md`, and `docs/node-setup.md` (`23e401c`).
+- **Rust CLI Windows Hardening (`nf-rs v0.8.3`)**: Fix duplicate DHT + uTP UDP port binding on Windows (`DhtSessionConfig { port: None }` preventing `WSAEADDRINUSE` `10048` on `--bt-port 51413`), resolve `ollama.exe`/`llama-server.exe` via `std::env::split_paths` + `PATHEXT` + `%LOCALAPPDATA%\Programs\Ollama`, strip verbatim `\\?\` prefixes and escape `Expand-Archive` paths in `nf upgrade`, use `GetDiskFreeSpaceExW` in `nf pledge`, normalize POSIX `/` manifest paths in `seed-hf-cache`, rescan NTFS hardlinks in `cross-seed`, and add `windows-latest` CI.
+- **Go CLI & Core Windows Hardening (`nf-go v0.7.2`, `@nostrface/core`, `@nostrface/cli`)**: Replace stubbed `"0:0"` Windows inode keys in `nf-go` with `GetFileInformationByHandle` file indices, retry Hyper-V excluded UDP port `WSAEACCES` collisions in `anacrolix/torrent`, block `C:evil.dll` drive-relative/ADS/Win32 device traversal in `safeJoin`, fall back from symlinks to hardlinks without Developer Mode, publish `nf-windows-amd64.exe` + `nf-windows-arm64.exe`, and enforce `windows-latest` CI across all three repos.
+
+### Packing Standard v1.1 Counted-Pad Alignment & NDJSON Catalog (`#11`)
+- **Zero-Disk Archiver Pad Counter (`scripts/hf-archiver.mjs`)**: Increment BEP-47 `.pad/` filenames strictly per emitted pad (`1..P`) rather than 1-based real-file ordinal when 0-byte or piece-aligned files precede a padded file — matching `@nostrface/core`, `nf-rs`, `nf-go`, and PirateFace's 24 frozen Packing Standard v1.1 fixtures (`empty-files` and `sizes-and-padding` pinned in CI across TS and Rust, `57ecacc`).
+- **Public NDJSON Catalog (`GET https://nostrface.co/api/catalog.jsonl`) & NKIP-0002 Field Manual (`19fc952`, `57ecacc`)**: Expose an edge-cached, zero-auth `application/x-ndjson` catalog endpoint (`modelId`, `type`, `revision`, `btih`, `btmh`, `oapContentId`, `totalSize`, `filesCount`, `seeders`, `pubkey`, `createdAt`) documented across `README.md`, `docs/node-setup.md`, `DOC-15`, `/cli`, and `/llms.txt`, alongside full 6-locale `NKIP-0002` Monero Xap & `nkips.org` guides (`DOC-14`, `DOC-17`).
+
+---
+
 ## v0.7.2 (2026-12-26) — Rust + SQLite-WAL Relay Fleet (`nf-relay`), 1-Click Local/LAN Relay in `nf ui` (`nf-rs v0.8.2`) & Weight X-Ray Hardening
 
 ### Rust + SQLite-WAL NostrFace Relay (`nostrface/nf-rs` `v0.8.0` → `v0.8.2`)

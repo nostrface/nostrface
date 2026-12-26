@@ -1052,7 +1052,7 @@ const GUIDE_SSR_META: Record<string, { title: string; description: string }> = {
   "lineage-3d-api": {
     title: "DOC-15: 3D Model Lineage Forest, Swarm Galaxy & Open APIs — NostrFace Field Manual",
     description:
-      "Explore 1,600+ models in the 60fps 3D Model Forest (/discover/3d), 3D Swarm Galaxy (/swarm/3d), and zero-auth public JSON, RSS, Torznab, and llms.txt endpoints.",
+      "Explore 1,600+ models in the 60fps 3D Model Forest (/discover/3d), 3D Swarm Galaxy (/swarm/3d), and zero-auth public NDJSON (/api/catalog.jsonl), JSON, RSS, Torznab, and llms.txt endpoints.",
   },
   "relay-mirror": {
     title: "DOC-16: Tor v3 .onion, Nsite & Sovereign Relay Mirrors — NostrFace Field Manual",
@@ -1246,10 +1246,10 @@ const GUIDE_OG_DETAILS: Record<
     accent: "#4DD8FF",
     cards: [
       { label: "3D VIEWS", value: "FOREST · GALAXY", sub: "60fps WebGL lineage & swarms" },
-      { label: "OPEN APIS", value: "ZERO AUTH", sub: "JSON, RSS, Torznab, llms.txt" },
-      { label: "AI AGENTS", value: "/LLMS.TXT", sub: "Machine-readable live catalog" },
+      { label: "OPEN APIS", value: "ZERO AUTH", sub: "NDJSON, JSON, RSS, Torznab" },
+      { label: "CATALOG", value: "CATALOG.JSONL", sub: "1 line/archive + /llms.txt" },
     ],
-    pills: ["DOC-15 · 3D & APIS", "/DISCOVER/3D", "/SWARM/3D", "PUBLIC JSON API"],
+    pills: ["DOC-15 · 3D & APIS", "/DISCOVER/3D", "/SWARM/3D", "/API/CATALOG.JSONL"],
   },
   "relay-mirror": {
     accent: "#4DD8FF",

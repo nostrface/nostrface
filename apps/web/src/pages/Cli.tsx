@@ -92,8 +92,8 @@ const DISCOVERY_CARDS: DiscoveryCard[] = [
   },
   {
     id: "snapshot",
-    value: "https://nostrface.co/api/catalog.json",
-    secondaryValue: "https://nostrface.co/llms.txt",
+    value: "https://nostrface.co/api/catalog.jsonl",
+    secondaryValue: "https://nostrface.co/api/catalog.json",
   },
   {
     id: "rss",
@@ -528,7 +528,7 @@ export default function Cli() {
                 </p>
               </div>
 
-              <div>
+              <div className="flex flex-wrap items-center gap-2">
                 <a
                   href="https://github.com/nostrface/nostrface/blob/main/docs/node-setup.md"
                   target="_blank"
@@ -536,6 +536,15 @@ export default function Cli() {
                   className="inline-flex items-center gap-1.5 rounded border border-edge bg-panel-subtle px-3 py-1.5 font-mono text-xs text-ink hover:border-primary hover:text-primary transition-colors"
                 >
                   {t("account.cli.agent.view")}
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                </a>
+                <a
+                  href="/llms.txt"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded border border-edge bg-panel-subtle px-3 py-1.5 font-mono text-xs text-ink hover:border-primary hover:text-primary transition-colors"
+                >
+                  /llms.txt
                   <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
               </div>
@@ -602,6 +611,7 @@ export default function Cli() {
                   type="button"
                   onClick={() => copyText(card.id, card.value)}
                   className="shrink-0 inline-flex items-center gap-1 rounded border border-edge bg-panel px-2.5 py-2 font-mono text-[11px] text-ink-dim hover:text-primary hover:border-primary transition-colors cursor-pointer"
+                  title={t("account.cli.copyValue", { value: card.value })}
                 >
                   {copiedKey === card.id ? (
                     <Check className="w-3.5 h-3.5 text-ok" aria-hidden="true" />

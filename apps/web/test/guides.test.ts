@@ -116,4 +116,23 @@ describe("Operator Field Manual (16 dossiers)", () => {
       "irm https://nostrface.co/install.ps1 | iex",
     );
   });
+
+  it("documents /api/catalog.jsonl in DOC-15 (lineage-3d-api) across all 6 locales", () => {
+    const apiGuide = findGuide("lineage-3d-api");
+    expect(apiGuide).not.toBeNull();
+    const cmds = apiGuide?.steps[1].commands?.map((c) => c.cmd) ?? [];
+    expect(cmds).toContain("curl -fsSL https://nostrface.co/api/catalog.jsonl");
+
+    try {
+      for (const locale of ["en", "fr", "de", "zh", "pt-br", "ja"] as const) {
+        setLocale(locale);
+        const localized = localizeGuide(apiGuide!);
+        expect(localized.summary).toContain("catalog.jsonl");
+        expect(localized.steps[1].commands).toHaveLength(4);
+        expect(localized.steps[1].commands?.[1].label).toContain("NDJSON");
+      }
+    } finally {
+      setLocale("en");
+    }
+  });
 });
