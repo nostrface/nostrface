@@ -120,6 +120,10 @@ export interface DownloadInput {
   seedStop?: Promise<void>;
 }
 
+/** Official verified `_@nostrface.co` indexer pubkey (takes precedence over unknown pubkeys when `--author` is unset). */
+export const OFFICIAL_NOSTRFACE_PUBKEY =
+  "abab7fb1838a7aa61cedb1398107651aba219b79c5835eb0c70b58a676d46742";
+
 /** Hosts that receive `Authorization: Bearer $HF_TOKEN` (gated repos). */
 const HF_HOSTS = new Set(["huggingface.co", "hf.co"]);
 
@@ -157,12 +161,45 @@ export function webSeedFileUrls(
   return out;
 }
 
+async function fetchWithSafeRedirects(
+  initialUrl: string,
+  baseHeaders: Record<string, string>,
+  timeoutMs = 120_000,
+): Promise<Response> {
+  let curUrl = initialUrl;
+  const initialOrigin = new URL(initialUrl).origin;
+  for (let hop = 0; hop <= 5; hop++) {
+    const hopHeaders = { ...baseHeaders };
+    if (new URL(curUrl).origin !== initialOrigin) {
+      delete hopHeaders.authorization;
+      delete hopHeaders.Authorization;
+    }
+    const res = await fetch(curUrl, {
+      headers: hopHeaders,
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      if (!loc || hop === 5) {
+        throw new Error(`Too many redirects for ${initialUrl}`);
+      }
+      curUrl = new URL(loc, curUrl).toString();
+      continue;
+    }
+    return res;
+  }
+  throw new Error(`Redirect loop for ${initialUrl}`);
+}
+
 /** Streaming download of one file with resume support. Throws on HTTP failure. */
 export async function downloadFile(
   url: string,
   destPath: string,
   expectedSha256: string,
+  expectedSize?: number,
 ): Promise<{ status: "verified" | "tampered"; size: number }> {
+  const wantHash = expectedSha256.toLowerCase();
   const partPath = destPath + ".part";
   // Ensure parent directories exist for nested files (e.g. sub/notes.txt).
   await mkdir(path.dirname(partPath), { recursive: true });
@@ -173,11 +210,34 @@ export async function downloadFile(
     existing = 0;
   }
 
-  const headers: Record<string, string> = {
+  // If an interrupted run already left a full-sized (or oversized) .part file, verify or discard it before sending Range (avoids HTTP 416)
+  if (existing > 0 && expectedSize !== undefined && existing >= expectedSize) {
+    if (existing === expectedSize) {
+      const existingSha = await sha256File(partPath);
+      if (existingSha === wantHash) {
+        await rename(partPath, destPath);
+        return { status: "verified", size: existing };
+      }
+    }
+    await unlink(partPath).catch(() => {});
+    existing = 0;
+  }
+
+  let res = await fetchWithSafeRedirects(url, {
     ...authHeadersFor(url),
     ...(existing > 0 ? { Range: "bytes=" + existing + "-" } : {}),
-  };
-  const res = await fetch(url, { headers });
+  });
+  if (existing > 0 && res.status === 416) {
+    // Check if the existing .part already matches expectedSha256; otherwise restart from byte 0
+    const existingSha = await sha256File(partPath).catch(() => "");
+    if (existingSha === wantHash && (expectedSize === undefined || existing === expectedSize)) {
+      await rename(partPath, destPath);
+      return { status: "verified", size: existing };
+    }
+    await unlink(partPath).catch(() => {});
+    existing = 0;
+    res = await fetchWithSafeRedirects(url, authHeadersFor(url));
+  }
   if (!res.ok && res.status !== 206) {
     throw new Error("HTTP " + res.status + " for " + url);
   }
@@ -206,9 +266,13 @@ export async function downloadFile(
   });
 
   const actual = hash.digest("hex");
+  if (actual !== wantHash) {
+    await unlink(partPath).catch(() => {});
+    return { status: "tampered", size: written };
+  }
   await rename(partPath, destPath);
   return {
-    status: actual === expectedSha256.toLowerCase() ? "verified" : "tampered",
+    status: "verified",
     size: written,
   };
 }
@@ -245,7 +309,7 @@ export async function downloadModelFiles(
     let done = false;
     for (const url of candidates) {
       try {
-        const r = await downloadFile(url, dest, f.sha256);
+        const r = await downloadFile(url, dest, f.sha256, f.size);
         if (r.status === "verified" && r.size === f.size) {
           results.push({ name: f.name, status: "verified", size: r.size, expected: f.sha256, url });
           done = true;
@@ -339,6 +403,12 @@ export function selectModelEvent(
     }
     if (sg) {
       if (sg.compareAuthors(p.event.pubkey, p.event.created_at, selected.event.pubkey, selected.event.created_at) < 0) {
+        selected = p;
+      }
+    } else if (!authors) {
+      const pOff = p.event.pubkey.toLowerCase() === OFFICIAL_NOSTRFACE_PUBKEY ? 1 : 0;
+      const sOff = selected.event.pubkey.toLowerCase() === OFFICIAL_NOSTRFACE_PUBKEY ? 1 : 0;
+      if (pOff > sOff || (pOff === sOff && p.event.created_at > selected.event.created_at)) {
         selected = p;
       }
     } else if (p.event.created_at > selected.event.created_at) {

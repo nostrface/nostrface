@@ -1,6 +1,6 @@
 {
   "name": "@nostrface/cli",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "type": "module",
   "description": "NostrFace CLI (nf) — pull/download/seed/publish/import/scrape open-weight models & datasets",
   "bin": {

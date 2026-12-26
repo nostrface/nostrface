@@ -1405,8 +1405,33 @@ async function fetchRangeChunkWithRetries(url, start, end, maxRetries = 8) {
         attempt--;
         continue;
       }
-      if (res.status !== 206 && res.status !== 200) throw new Error(`HTTP ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
+      if (res.status !== 206 && !(res.status === 200 && start === 0)) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const cl = Number(res.headers?.get?.("content-length") || "0");
+      const maxAcceptBytes = Math.max(wantLen * 2, 64 * 1024 * 1024);
+      if (cl > maxAcceptBytes) {
+        try {
+          await res.body?.cancel?.();
+        } catch {
+          /* ignore */
+        }
+        throw new Error(`upstream ignored Range header (Content-Length ${cl} > ${wantLen})`);
+      }
+      const parts = [];
+      let gotBytes = 0;
+      if (res.body) {
+        for await (const chunk of res.body) {
+          const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          gotBytes += b.byteLength;
+          if (gotBytes > maxAcceptBytes) {
+            throw new Error(`upstream ignored Range header (streamed > ${maxAcceptBytes} bytes)`);
+          }
+          parts.push(b);
+        }
+      }
+      const rawBuf = Buffer.concat(parts, gotBytes);
+      const buf = res.status === 200 && rawBuf.byteLength >= end + 1 ? rawBuf.subarray(start, end + 1) : rawBuf;
       if (buf.byteLength !== wantLen) {
         throw new Error(`short range: got ${buf.byteLength}, want ${wantLen}`);
       }
@@ -1526,7 +1551,9 @@ async function streamFileZeroDisk(url, totalSize, expectedSha256, pieceLength, p
           const ci = launchIdx++;
           const start = ci * RANGE_CHUNK_BYTES;
           const end = Math.min(totalSize - 1, start + RANGE_CHUNK_BYTES - 1);
-          inflight.set(ci, fetchRangeChunkWithRetries(url, start, end));
+          const p = fetchRangeChunkWithRetries(url, start, end);
+          p.catch(() => {});
+          inflight.set(ci, p);
         }
       };
       launch();
@@ -1643,15 +1670,31 @@ function saveState() {
 
 // Per-IP rate limiter & per-infohash swarm-scrape cooldown
 const ipBuckets = new Map();
+const MAX_IP_BUCKETS = 4096;
 const SCRAPE_COOLDOWN_MS = 5 * 60_000;
 const scrapeCache = new Map();
-function checkRateLimit(ip) {
-  if (!ip || ip === "127.0.0.1" || ip === "::1") return true;
+const MAX_SCRAPE_CACHE = 4096;
+function isLoopbackAddr(addr) {
+  const s = String(addr || "").trim().toLowerCase();
+  return s === "127.0.0.1" || s === "::1" || s === "::ffff:127.0.0.1";
+}
+function checkRateLimit(ip, { directLoopbackNoForward = false } = {}) {
+  if (directLoopbackNoForward) return true;
+  const key = ip || "unknown";
   const now = Date.now();
-  const prev = (ipBuckets.get(ip) || []).filter((ts) => now - ts < RATE_WINDOW_MS);
+  if (ipBuckets.size >= MAX_IP_BUCKETS && !ipBuckets.has(key)) {
+    for (const [k, tsList] of ipBuckets) {
+      if (!tsList.some((ts) => now - ts < RATE_WINDOW_MS)) ipBuckets.delete(k);
+    }
+    if (ipBuckets.size >= MAX_IP_BUCKETS) {
+      const oldest = ipBuckets.keys().next().value;
+      if (oldest !== undefined) ipBuckets.delete(oldest);
+    }
+  }
+  const prev = (ipBuckets.get(key) || []).filter((ts) => now - ts < RATE_WINDOW_MS);
   if (prev.length >= RATE_MAX_PER_IP) return false;
   prev.push(now);
-  ipBuckets.set(ip, prev);
+  ipBuckets.set(key, prev);
   return true;
 }
 
@@ -2351,7 +2394,35 @@ async function processMagnetJob(job, sk) {
   job.currentFile = "Signing & publishing NIP-35 event…";
   saveState();
 
-  const mergedTrackers = [...new Set([...parsedMagnet.trackers, ...DEFAULT_TRACKERS])];
+  const safeMagnetTrackers = [];
+  for (const tr of parsedMagnet.trackers) {
+    try {
+      const u = new URL(tr);
+      if (
+        (u.protocol === "udp:" || u.protocol === "http:" || u.protocol === "https:") &&
+        !u.username &&
+        !u.password &&
+        u.hostname &&
+        u.hostname.toLowerCase() !== "localhost" &&
+        !u.hostname.toLowerCase().endsWith(".local") &&
+        !u.hostname.toLowerCase().endsWith(".internal")
+      ) {
+        safeMagnetTrackers.push(tr);
+      }
+    } catch {
+      /* drop malformed tracker */
+    }
+  }
+  const safeWebSeeds = [];
+  for (const wsUrl of parsedMagnet.webSeeds) {
+    try {
+      await assertPublicUrl(wsUrl, { checkDns: true });
+      safeWebSeeds.push(wsUrl);
+    } catch {
+      /* drop private/non-HTTPS magnet webseed */
+    }
+  }
+  const mergedTrackers = [...new Set([...safeMagnetTrackers, ...DEFAULT_TRACKERS])];
   const filesForEvent = info.files.map((f) => ({
     name: f.name,
     size: f.size,
@@ -2370,7 +2441,7 @@ async function processMagnetJob(job, sk) {
     params: detectParams(displayTitle, null),
     description: `Archived from BitTorrent magnet swarm (btih:${infoHashV1.slice(0, 12)} · ${info.files.length} verified BEP-9 file${info.files.length === 1 ? "" : "s"}). Preserves the original publisher infohash.`,
     trackers: mergedTrackers,
-    ...(parsedMagnet.webSeeds.length > 0 ? { webSeeds: parsedMagnet.webSeeds } : {}),
+    ...(safeWebSeeds.length > 0 ? { webSeeds: safeWebSeeds } : {}),
     files: filesForEvent,
   };
 
@@ -2888,12 +2959,20 @@ function readJsonBody(req, maxBytes = 16 * 1024) {
   });
 }
 
-function clientIp(req) {
-  const cf = req.headers["cf-connecting-ip"];
-  if (typeof cf === "string" && cf.trim()) return cf.trim();
-  const xff = req.headers["x-forwarded-for"];
-  if (typeof xff === "string" && xff.trim()) return xff.split(",")[0].trim();
-  return req.socket?.remoteAddress || "";
+function clientIpInfo(req) {
+  const remote = req.socket?.remoteAddress || "";
+  if (isLoopbackAddr(remote)) {
+    const cf = req.headers["cf-connecting-ip"];
+    if (typeof cf === "string" && cf.trim()) {
+      return { ip: cf.trim(), directLoopbackNoForward: false };
+    }
+    const xff = req.headers["x-forwarded-for"];
+    if (typeof xff === "string" && xff.trim()) {
+      return { ip: xff.split(",")[0].trim(), directLoopbackNoForward: false };
+    }
+    return { ip: remote, directLoopbackNoForward: true };
+  }
+  return { ip: remote, directLoopbackNoForward: false };
 }
 
 function checkSharedSecret(req) {
@@ -3004,8 +3083,8 @@ function startServer() {
     }
 
     if (req.method === "POST" && pathname === "/scrape") {
-      const ip = clientIp(req);
-      if (!checkRateLimit(ip)) {
+      const { ip, directLoopbackNoForward } = clientIpInfo(req);
+      if (!checkRateLimit(ip, { directLoopbackNoForward })) {
         sendJson(res, 429, {
           ok: false,
           error: "Rate limit exceeded. Please wait a few minutes before scraping again.",
@@ -3028,9 +3107,6 @@ function startServer() {
         ? body.infoHashV2Hex.trim().toLowerCase()
         : undefined;
       const modelId = typeof body?.modelId === "string" ? body.modelId.trim().slice(0, 200) : undefined;
-      const reqTrackers = Array.isArray(body?.trackers)
-        ? body.trackers.filter((t) => typeof t === "string").slice(0, 10)
-        : [];
 
       const nowMs = Date.now();
       const cached = scrapeCache.get(infoHashHex);
@@ -3040,7 +3116,13 @@ function startServer() {
       }
 
       try {
-        const scraped = await scrapeSwarmCounts(infoHashHex, reqTrackers, { timeoutMs: 4500, maxTrackers: 8 });
+        // SEC-01: Only scrape trusted DEFAULT_TRACKERS when signing official archiver kind:2005 events
+        // so unauthenticated callers cannot supply an attacker tracker returning fake seeder counts.
+        const scraped = await scrapeSwarmCounts(infoHashHex, [], { timeoutMs: 4500, maxTrackers: 8 });
+        if (scrapeCache.size >= MAX_SCRAPE_CACHE) {
+          const oldest = scrapeCache.keys().next().value;
+          if (oldest !== undefined) scrapeCache.delete(oldest);
+        }
         let published = false;
         let eventId = null;
         const scrapedAt = Math.floor(Date.now() / 1000);

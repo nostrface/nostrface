@@ -155,15 +155,15 @@ export const HERO_MISSION_GOALS: HeroMissionGoal[] = [
     label: "Ollama GGUF",
     slug: "ollama-llamacpp",
     docCode: "DOC-08",
-    command: 'nf pull ggml-org/Qwen3.8-27B-GGUF --include "*Q4_K_M*" --out ./gguf',
+    command: "nf run ggml-org/Qwen3.8-27B-GGUF --file Qwen3.8-27B-Q4_K_M.gguf",
     outputLines: [
-      { text: "[filter] matched 1 of 14 files (*Q4_K_M*.gguf) · skipping 92% unused bytes", tone: "info" },
+      { text: "[slice] selected piece-aligned slice containing Qwen3.8-27B-Q4_K_M.gguf", tone: "info" },
       { text: "[http] 8 parallel range streams active (resume bitmap enabled)", tone: "dim" },
       { text: "[verify] SHA-256 matches signed kind:2003 file hash · OK", tone: "ok" },
-      { text: "[ready] run via llama-server -m ./gguf/*Q4_K_M*.gguf or Ollama Modelfile", tone: "ok" },
+      { text: "[ready] serving OpenAI API at http://127.0.0.1:8080/v1 (llama-server / Ollama)", tone: "ok" },
     ],
     badges: [
-      { label: "--include GLOB", tone: "ok" },
+      { label: "--file / --slice", tone: "ok" },
       { label: "−90% BANDWIDTH", tone: "info" },
       { label: "GGUF / MLX", tone: "warn" },
     ],
@@ -589,9 +589,9 @@ export const GUIDES: GuideItem[] = [
             note: "Pulls all verified shards and stays seeding to keep the swarm immortal.",
           },
           {
-            label: "B // SINGLE GGUF QUANTIZATION",
-            cmd: 'nf pull unsloth/Qwen3.8-27B-GGUF --include "*Q4_K_M*"',
-            note: "Downloads only matching files — skips 85–95% of unused quants.",
+            label: "B // SINGLE PIECE-ALIGNED SLICE",
+            cmd: "nf pull unsloth/Qwen3.8-27B-GGUF --slice s00",
+            note: "Downloads and seeds only a single 8 GiB piece-aligned slice — skips unused quants.",
           },
           {
             label: "C // DIRECT BEP-52 INFOHASH (SERVERLESS)",
@@ -629,7 +629,7 @@ export const GUIDES: GuideItem[] = [
     ],
     quickRefTitle: "Essential Flags",
     quickRef: [
-      { flag: "--include <glob>", description: "Download only matching filenames (e.g. \"*Q4_K_M*\" or \"*.json\")." },
+      { flag: "--slice <s00>", description: "Download and seed only a specific piece-aligned BEP-47/52 slice (inspect via nf slices)." },
       { flag: "--seed", description: "Keep seeding to the BitTorrent swarm after verification completes." },
       { flag: "--no-p2p", description: "Use HTTPS BEP-19 WebSeeds only when UDP/BitTorrent ports are blocked." },
       { flag: "--author <npub>", description: "Pin downloads strictly to releases signed by a specific Nostr publisher." },
@@ -815,18 +815,18 @@ export const GUIDES: GuideItem[] = [
     title: "Run GGUF Quants in Ollama, llama.cpp, LM Studio & MLX",
     summary:
       "Pull only the exact GGUF quantization your GPU or Apple Silicon Mac can fit — skipping tens of gigabytes of unused quants — and launch a local OpenAI-compatible server in seconds.",
-    oneLiner: 'nf pull ggml-org/Qwen3.8-27B-GGUF --include "*Q4_K_M*" --out ./gguf',
+    oneLiner: "nf run ggml-org/Qwen3.8-27B-GGUF --file Qwen3.8-27B-Q4_K_M.gguf",
     schematicTitle: "SCHEMATIC // SELECTIVE_QUANT_PIPELINE",
     schematicFigure: "FIG 8.1 // SINGLE_QUANT_INGEST",
     schematicTransport: "BANDWIDTH_SAVED: ~90%",
     diagramCaption:
-      "Selective glob filtering (--include) downloads only your target GGUF shard from the swarm and hands it straight to llama-server, Ollama, LM Studio, or Apple Silicon MLX.",
+      "Selective slice & file targeting (--slice / --file) downloads only your target GGUF shard from the swarm and hands it straight to llama-server, Ollama, LM Studio, or Apple Silicon MLX.",
     highlights: ["SINGLE-QUANT PULL", "LLAMA-SERVER", "OLLAMA MODELFILE", "APPLE MLX"],
     steps: [
       {
         shortLabel: "01 Inspect Files",
-        title: "Inspect available quants inside a GGUF archive",
-        body: "List every quant and exact byte size from the signed Nostr manifest before touching bandwidth.",
+        title: "Inspect available quants & slices inside a GGUF archive",
+        body: "List every quant, slice ID, and exact byte size from the signed Nostr manifest before touching bandwidth.",
         commands: [
           {
             cmd: "nf info ggml-org/Qwen3.8-27B-GGUF",
@@ -836,11 +836,11 @@ export const GUIDES: GuideItem[] = [
       },
       {
         shortLabel: "02 Pull One Quant",
-        title: "Download only your target quantization",
-        body: "Pass `--include` with a glob matching your VRAM budget (`Q4_K_M`, `Q6_K`, `Q8_0`, `IQ4_XS`).",
+        title: "Download only your target quantization slice",
+        body: "Pass `--slice <id>` (from `nf slices`) or use `nf run --file <quant.gguf>` matching your VRAM budget (`Q4_K_M`, `Q6_K`, `Q8_0`, `IQ4_XS`).",
         commands: [
           {
-            cmd: 'nf pull ggml-org/Qwen3.8-27B-GGUF --include "*Q4_K_M*" --out ./gguf',
+            cmd: "nf pull ggml-org/Qwen3.8-27B-GGUF --slice s00 --dir ./gguf",
             note: "Saves 85–95% bandwidth compared to pulling an entire multi-quant repo.",
           },
         ],
@@ -879,7 +879,7 @@ export const GUIDES: GuideItem[] = [
             description: "Pull directly into LM Studio's cache path with zero duplicate copy.",
             commands: [
               {
-                cmd: 'nf pull ggml-org/Qwen3.8-27B-GGUF --include "*Q4_K_M*" --out ~/.cache/lm-studio/models/ggml-org/Qwen3.8-27B-GGUF',
+                cmd: "nf pull ggml-org/Qwen3.8-27B-GGUF --slice s00 --dir ~/.cache/lm-studio/models/ggml-org/Qwen3.8-27B-GGUF",
               },
             ],
           },
@@ -888,7 +888,7 @@ export const GUIDES: GuideItem[] = [
             label: "Apple MLX",
             description: "Pull 4-bit or 8-bit MLX weights on Apple Silicon and serve via mlx_lm.",
             commands: [
-              { cmd: "nf pull mlx-community/Qwen3.8-27B-4bit --out ./mlx-qwen3.8" },
+              { cmd: "nf pull mlx-community/Qwen3.8-27B-4bit --dir ./mlx-qwen3.8" },
               { cmd: "python -m mlx_lm.server --model ./mlx-qwen3.8 --port 8080" },
             ],
           },
@@ -908,7 +908,7 @@ export const GUIDES: GuideItem[] = [
     title: "Air-Gapped & Offline GPU Cluster Verification",
     summary:
       "Pull open weights once on an internet-connected staging host, carry the weights plus the signed kind:2003 JSON event across an air gap, and cryptographically verify every tensor shard offline.",
-    oneLiner: "nf verify ./DeepSeek-V4.1-Flash-1214 --id deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    oneLiner: "nf verify ./DeepSeek-V4.1-Flash-1214 deepseek-ai/DeepSeek-V4.1-Flash-1214",
     schematicTitle: "SCHEMATIC // AIRGAP_CUSTODY_CHAIN",
     schematicFigure: "FIG 9.1 // OFFLINE_MERKLE_VERIFY",
     schematicTransport: "NETWORK: AIR_GAPPED",
@@ -923,11 +923,11 @@ export const GUIDES: GuideItem[] = [
         commands: [
           {
             label: "A // PULL & VERIFY ON STAGING HOST",
-            cmd: "nf pull deepseek-ai/DeepSeek-V4.1-Flash-1214 --out ./stage/ds41",
+            cmd: "nf pull deepseek-ai/DeepSeek-V4.1-Flash-1214 --dir ./stage/ds41",
           },
           {
             label: "B // SAVE SIGNED MANIFEST JSON",
-            cmd: "nf info deepseek-ai/DeepSeek-V4.1-Flash-1214 --json > ./stage/ds41.kind2003.json",
+            cmd: "nf info deepseek-ai/DeepSeek-V4.1-Flash-1214 > ./stage/ds41.kind2003.json",
             note: "Contains the publisher pubkey, Schnorr sig, infohash v1/v2, and per-file SHA-256 digests.",
           },
         ],
@@ -938,7 +938,7 @@ export const GUIDES: GuideItem[] = [
         body: "After moving `./stage/` via removable NVMe or one-way diode, recompute SHA-256 across every `.safetensors` shard on the offline cluster before loading into vLLM or SGLang.",
         commands: [
           {
-            cmd: "nf verify ./stage/ds41 --manifest ./stage/ds41.kind2003.json",
+            cmd: "nf verify --dir ./stage/ds41 --event-file ./stage/ds41.kind2003.json",
             note: "Checks Schnorr signature + every file hash with zero outbound packets.",
           },
           {

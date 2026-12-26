@@ -22,6 +22,8 @@ import path from "node:path";
 
 import { RelayPool, parseModelEvent, type ParsedModelEvent } from "@nostrface/core/node";
 import {
+  OFFICIAL_NOSTRFACE_PUBKEY,
+  normalizePubkey,
   resolveModelEvent,
   runDownload,
   verifyAgainstEvent,
@@ -305,24 +307,38 @@ async function resolveRunTarget(input: RunInput): Promise<{
             log: input.log,
             ...input.wot,
           });
+  const authorSet = hasExplicitAuthors
+    ? new Set(input.authors!.map(normalizePubkey))
+    : null;
   if (/^[0-9a-f]{40,64}$/i.test(clean)) {
     const want = clean.toLowerCase();
     const pool = new RelayPool(input.relays, { timeoutMs: 8000 });
     await pool.connect();
+    const rankCandidates = (list: ParsedModelEvent[]): ParsedModelEvent[] => {
+      const allowed = authorSet
+        ? list.filter((p) => authorSet.has(p.event.pubkey.toLowerCase()))
+        : filterAndRankModelsBySocialGraph(list, socialGraph);
+      if (authorSet || socialGraph) return allowed;
+      return [...allowed].sort((a, b) => {
+        const aOff = a.event.pubkey.toLowerCase() === OFFICIAL_NOSTRFACE_PUBKEY ? 1 : 0;
+        const bOff = b.event.pubkey.toLowerCase() === OFFICIAL_NOSTRFACE_PUBKEY ? 1 : 0;
+        if (aOff !== bOff) return bOff - aOff;
+        return b.event.created_at - a.event.created_at;
+      });
+    };
     try {
       const events = await pool.query({ kinds: [2003], "#x": [want] });
-      const parsed = filterAndRankModelsBySocialGraph(
+      const parsed = rankCandidates(
         events
           .map((e) => parseModelEvent(e))
           .filter((p): p is ParsedModelEvent => p !== null),
-        socialGraph,
       );
       if (parsed.length > 0) {
         return { model: parsed[0], socialGraph };
       }
       // Also allow matching v2 infohash
       const fallback = await pool.query({ kinds: [2003], limit: 1000 });
-      const hits = filterAndRankModelsBySocialGraph(
+      const hits = rankCandidates(
         fallback
           .map((e) => parseModelEvent(e))
           .filter(
@@ -330,7 +346,6 @@ async function resolveRunTarget(input: RunInput): Promise<{
               p !== null &&
               (p.infoHashHex.toLowerCase() === want || p.infoHashV2?.toLowerCase() === want),
           ),
-        socialGraph,
       );
       return { model: hits[0] ?? null, socialGraph };
     } finally {
@@ -559,7 +574,11 @@ export async function runModel(
   // If using Ollama, write a Modelfile pointing directly to the verified local GGUF and register it
   const runner = input.spawnFn ?? defaultSpawn;
   if (plan.runtime === "ollama" && plan.ollamaModelfilePath && plan.ollamaModelName) {
-    await writeFile(plan.ollamaModelfilePath, `FROM ${plan.entrypoint}\n`, "utf8");
+    if (/[\r\n\0]/.test(plan.entrypoint)) {
+      throw new Error("Refusing unsafe entrypoint path containing control characters for Ollama Modelfile");
+    }
+    const quotedEntrypoint = `"${plan.entrypoint.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+    await writeFile(plan.ollamaModelfilePath, `FROM ${quotedEntrypoint}\n`, "utf8");
     input.log?.(`run: registering verified GGUF in ollama as ${plan.ollamaModelName}…\n`);
     const createRc = await runner("ollama", ["create", plan.ollamaModelName, "-f", plan.ollamaModelfilePath], modelDir);
     if (createRc !== 0) {

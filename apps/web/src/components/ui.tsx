@@ -60,10 +60,12 @@ export const Card = Panel;
 export function Badge({
   tone,
   className = "",
+  title,
   children,
 }: {
   tone: "verified" | "wot" | "claimed" | "unverified" | "info" | "danger" | "model" | "dataset";
   className?: string;
+  title?: string;
   children: ReactNode;
 }) {
   const tones: Record<string, string> = {
@@ -78,6 +80,7 @@ export function Badge({
   };
   return (
     <span
+      title={title}
       className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider whitespace-nowrap ${tones[tone]} ${className}`}
     >
       {children}

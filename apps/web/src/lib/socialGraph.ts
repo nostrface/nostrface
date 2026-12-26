@@ -36,6 +36,7 @@ import {
   MUTES_CHANGED_EVENT,
   RELAYS_CHANGED_EVENT,
   SOCIAL_GRAPH_SETTINGS_CHANGED_EVENT,
+  allowPublicSocialRelays,
   isOnionOrigin,
   loadFollows,
   loadMutes,
@@ -838,7 +839,7 @@ async function loadBundledVerifiedSnapshot(): Promise<SocialGraph | null> {
 }
 
 function startFreshHashtreeUpgrade(embeddedGraph: SocialGraph): void {
-  if (isOnionOrigin()) return;
+  if (isOnionOrigin() || !allowPublicSocialRelays()) return;
   const settings = loadSocialGraphSettings();
   if (!settings.publicGraphSnapshot) return;
 
@@ -891,13 +892,13 @@ async function startBackgroundCatchup(): Promise<void> {
   stopCatchup?.();
   stopCatchup = null;
 
-  if (isOnionOrigin() || !isTabActive()) return;
+  if (isOnionOrigin() || !isTabActive() || !allowPublicSocialRelays()) return;
   const settings = loadSocialGraphSettings();
   if (!settings.relayGraphSync || !graphInstance) return;
 
   try {
     const { startGraphSync } = await import("nostr-social-graph/publicGraphSync");
-    if (isOnionOrigin() || !isTabActive() || !loadSocialGraphSettings().relayGraphSync || !graphInstance) return;
+    if (isOnionOrigin() || !isTabActive() || !allowPublicSocialRelays() || !loadSocialGraphSettings().relayGraphSync || !graphInstance) return;
     stopCatchup = startGraphSync({
       getGraph: () => graphInstance!,
       relays: [...PUBLIC_GRAPH_SYNC_RELAYS],
@@ -1035,8 +1036,7 @@ export async function warmSocialGraph(): Promise<SocialGraph> {
 
 function readRelaysForSocial(): string[] {
   const configured = loadRelays();
-  if (isOnionOrigin()) return configured;
-  if (!loadSocialGraphSettings().relayGraphSync) return configured;
+  if (!allowPublicSocialRelays(configured)) return configured;
   return [...new Set([...PUBLIC_SOCIAL_READ_RELAYS, ...configured])];
 }
 
@@ -1432,7 +1432,7 @@ async function reconcileRootAndSync(): Promise<void> {
   void ensureLiveRootSubscription();
   if (graphInstance) {
     await activateDesiredRoot();
-    if (!isOnionOrigin() && settings.relayGraphSync) {
+    if (!isOnionOrigin() && settings.relayGraphSync && allowPublicSocialRelays()) {
       if (!stopCatchup) await startBackgroundCatchup();
     } else {
       stopCatchup?.();
@@ -1488,7 +1488,7 @@ export async function syncSocialGraphNow(): Promise<{
     if (activeRoot) appliedEvents += await fetchRootSocialLists(activeRoot, { force: true });
     void ensureLiveRootSubscription();
 
-    if (!isOnionOrigin() && loadSocialGraphSettings().relayGraphSync) {
+    if (!isOnionOrigin() && loadSocialGraphSettings().relayGraphSync && allowPublicSocialRelays()) {
       const { syncGraphLists } = await import("nostr-social-graph/publicGraphSync");
       const stats = await syncGraphLists({
         graph,

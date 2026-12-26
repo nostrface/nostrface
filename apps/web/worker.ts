@@ -15,6 +15,7 @@ interface AssetsBinding {
 }
 
 import { Resvg } from "@cf-wasm/resvg";
+import { verifyEvent, type Event as VerifiedNostrEvent } from "nostr-tools/pure";
 import { buildModelOgSvg, buildPageOgSvg, buildProfileOgSvg } from "./og-svg.mjs";
 import {
   PINNED_MAINNET_GENESIS_LINEAGE,
@@ -94,6 +95,7 @@ interface RawEvent {
   kind: number;
   tags: string[][];
   content: string;
+  sig?: string;
 }
 
 interface RelaySnapshot {
@@ -183,6 +185,7 @@ async function queryRelayKind0(
           if (msg[0] === "EVENT" && msg[1] === "ogp0" && msg[2]) {
             const e = msg[2] as RawEvent;
             if (e.kind !== 0 || e.pubkey?.toLowerCase() !== pubkeyHex) return;
+            if (!e.sig || !verifyEvent(e as unknown as VerifiedNostrEvent)) return;
             const c = JSON.parse(e.content || "{}") as Record<string, unknown>;
             const rawName =
               (typeof c.display_name === "string" && c.display_name.trim()) ||
@@ -432,7 +435,8 @@ async function resolveProfileForOg(
       : fetchKind0Profile(pubkeyHex, ctx),
   ]);
 
-  const nip05 = registryNip05 ?? kind0?.nip05 ?? null;
+  // Only display NIP-05 handles verified against nostrface.co/.well-known/nostr.json in SSR/OG cards
+  const nip05 = registryNip05 ?? null;
   const website = kind0?.website ?? null;
 
   // Collect unique archives published by this pubkey directly from lightweight /stats.json
@@ -1012,7 +1016,7 @@ const GUIDE_SSR_META: Record<string, { title: string; description: string }> = {
   "ollama-llamacpp": {
     title: "DOC-08: Run GGUF Quants in Ollama, llama.cpp & LM Studio — NostrFace Field Manual",
     description:
-      "Pull only the exact GGUF quantization you need with --include and run locally via llama-server, Ollama Modelfiles, LM Studio, or Apple Silicon MLX.",
+      "Pull only the exact GGUF quantization slice you need with --slice and run locally via llama-server, Ollama Modelfiles, LM Studio, or Apple Silicon MLX.",
   },
   "airgapped-cluster": {
     title: "DOC-09: Air-Gapped & Offline GPU Cluster Verification — NostrFace Field Manual",
@@ -1177,11 +1181,11 @@ const GUIDE_OG_DETAILS: Record<
   "ollama-llamacpp": {
     accent: "#39FF88",
     cards: [
-      { label: "SELECTIVE PULL", value: "--INCLUDE", sub: "Fetch only your Q4_K_M GGUF" },
+      { label: "SELECTIVE PULL", value: "--SLICE", sub: "Fetch only your piece-aligned slice" },
       { label: "RUNTIMES", value: "LLAMA.CPP", sub: "Ollama, LM Studio, Apple MLX" },
       { label: "INSTANT CHAT", value: "NF RUN", sub: "Local OpenAI API + browser UI" },
     ],
-    command: "nf pull bartowski/Qwen3-8B-GGUF --include '*Q4_K_M*' && nf run",
+    command: "nf run bartowski/Qwen3-8B-GGUF --file Qwen3-8B-Q4_K_M.gguf",
   },
   "airgapped-cluster": {
     accent: "#FFB000",
@@ -1190,7 +1194,7 @@ const GUIDE_OG_DETAILS: Record<
       { label: "CRYPTO CHECK", value: "100% OFFLINE", sub: "Schnorr sig + SHA-256 Merkle" },
       { label: "TARGET", value: "GPU CLUSTERS", sub: "Zero outbound internet needed" },
     ],
-    command: "nf verify ./model-dir --manifest ./event.json --author npub1...",
+    command: "nf verify ./model-dir bartowski/Qwen3-8B-GGUF --author npub1...",
   },
   "cross-seed": {
     accent: "#39FF88",
@@ -1208,7 +1212,7 @@ const GUIDE_OG_DETAILS: Record<
       { label: "AUTOMATION", value: "RSS + TORZNAB", sub: "Native qBittorrent & Prowlarr feeds" },
       { label: "DEPLOY", value: "DOCKER / SYS", sub: "Unattended 24/7 systemd service" },
     ],
-    command: "nf pledge --endangered --max-disk 2TB",
+    command: "nf pledge --disk 2T --yes",
   },
   "publish-archive": {
     accent: "#39FF88",
@@ -1343,7 +1347,7 @@ function buildPageOgSpec(slug: string, stats: RelayStats | null): PageOgSpec | n
           { label: "PRESERVED WEIGHTS", value: bytesVal, sub: "BEP-52 Merkle + SHA-256" },
           { label: "LIVE SEEDERS", value: seedersVal, sub: "P2P swarm + WebSeed mirrors" },
         ],
-        command: "nf search qwen --verified",
+        command: "nf search qwen --type model",
         routePath: "/models",
       };
     case "datasets": {
@@ -1378,7 +1382,7 @@ function buildPageOgSpec(slug: string, stats: RelayStats | null): PageOgSpec | n
           { label: "PRESERVED WEIGHTS", value: bytesVal, sub: "BEP-52 Merkle + SHA-256" },
           { label: "LIVE SEEDERS", value: seedersVal, sub: "P2P swarm + WebSeed mirrors" },
         ],
-        command: "nf search qwen --verified",
+        command: "nf search qwen",
         routePath: "/discover",
       };
     case "discover-3d":
@@ -1876,6 +1880,7 @@ function buildReadmeBadgeSvg(rightLabel: string, rightBg: string, titleText: str
 async function handleReadmeBadge(
   pathname: string,
   origin: string,
+  searchParams: URLSearchParams,
   ctx: ExecutionCtx,
 ): Promise<Response | null> {
   if (!pathname.startsWith("/badge/") || !pathname.endsWith(".svg")) return null;
@@ -1909,8 +1914,53 @@ async function handleReadmeBadge(
   }
   if (segs.length === 2 && /^(orgs?|labs?)$/i.test(segs[0])) {
     const orgName = segs[1];
+    let verifiedClaim = false;
+    const requestedNpub = searchParams.get("npub")?.trim() || "";
+    const requestedHex = requestedNpub.startsWith("npub1")
+      ? decodeNpub(requestedNpub)
+      : /^[0-9a-f]{64}$/i.test(requestedNpub)
+        ? requestedNpub.toLowerCase()
+        : null;
+    if (/^[A-Za-z0-9._-]{1,80}$/.test(orgName)) {
+      try {
+        const claimRes = await fetch(
+          `https://huggingface.co/${encodeURIComponent(orgName)}/README/resolve/main/README.md`,
+          {
+            headers: { "User-Agent": "nostrface-worker/1.0" },
+            redirect: "follow",
+            signal: AbortSignal.timeout(3500),
+            cf: { cacheTtl: 600, cacheEverything: true },
+          } as RequestInit,
+        );
+        if (claimRes.ok) {
+          const text = (await claimRes.text()).slice(0, 65536);
+          const npubMatches = text.match(/npub1[0-9a-z]{58}/gi) || [];
+          const hexMatches =
+            text.match(/(?:nostr(?:_npub|-pubkey)?|pubkey)\s*[:=]\s*['"]?([0-9a-f]{64})/gi) || [];
+          const declaredHex = new Set<string>();
+          for (const tok of npubMatches) {
+            const h = decodeNpub(tok.toLowerCase());
+            if (h) declaredHex.add(h);
+          }
+          for (const line of hexMatches) {
+            const m = line.match(/([0-9a-f]{64})/i);
+            if (m) declaredHex.add(m[1].toLowerCase());
+          }
+          if (declaredHex.size > 0) {
+            verifiedClaim = requestedHex ? declaredHex.has(requestedHex) : true;
+          }
+        }
+      } catch {
+        verifiedClaim = false;
+      }
+    }
+    const label = verifiedClaim ? "verified lab" : "unclaimed org";
+    const color = verifiedClaim ? "#087a3e" : "#4b5563";
+    const titleText = verifiedClaim
+      ? `NostrFace Verified Lab: ${orgName}`
+      : `NostrFace Unclaimed Org: ${orgName} (declare npub in HF org README to verify)`;
     return new Response(
-      buildReadmeBadgeSvg("verified lab", "#087a3e", `NostrFace Verified Lab: ${orgName}`),
+      buildReadmeBadgeSvg(label, color, titleText),
       {
         status: 200,
         headers: {
@@ -2076,7 +2126,7 @@ export default {
     if (wsRes) return wsRes;
 
     // Live README SVG Badge (/badge/<infohash>.svg or /badge/<org>/<repo>.svg)
-    const badgeRes = await handleReadmeBadge(pathname, url.origin, ctx);
+    const badgeRes = await handleReadmeBadge(pathname, url.origin, url.searchParams, ctx);
     if (badgeRes) return badgeRes;
 
     if (pathname === "/llms.txt") {

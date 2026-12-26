@@ -702,6 +702,11 @@ export default function Swarm3D() {
  // scene (materials/uniforms/instance colors) in place; the WebGL effect
  // must NOT rebuild (no renderer.dispose / forceContextLoss on skin change)
   const galaxySkinApplyRef = useRef<((skin: GalaxySkinDef) => void) | null>(null);
+  const wakeRenderRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    wakeRenderRef.current?.();
+  });
 
   const steerKeysRef = useRef<Set<string>>(new Set());
 
@@ -1701,6 +1706,7 @@ export default function Swarm3D() {
       updatePointer(ev);
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects(pickableMeshes, false);
+      const prevHover = hoveredHashRef.current;
       if (hits.length > 0) {
         const hitNode = hits[0].object.userData.node as SwarmNode;
         hoveredHashRef.current = hitNode.m.infoHashHex.toLowerCase();
@@ -1711,6 +1717,7 @@ export default function Swarm3D() {
         renderer.domElement.style.cursor = "grab";
         setHovered(null);
       }
+      if (prevHover !== hoveredHashRef.current) wakeRender();
     };
 
     const onPointerDown = (ev: PointerEvent) => {
@@ -1729,6 +1736,7 @@ export default function Swarm3D() {
         const hitNode = hits[0].object.userData.node as SwarmNode;
         setTourActive(false);
         flyToNode(hitNode);
+        wakeRender();
                // §3.7 interaction SFX (real selection gesture; no-op while muted)
         sceneAudioRef.current?.playInteraction("tap");
       }
@@ -1746,31 +1754,59 @@ export default function Swarm3D() {
       renderer.setSize(w, h);
       composer.setSize(w, h);
       bloomPass.resolution.set(w, h);
+      wakeRender();
     };
     const ro = new ResizeObserver(onResize);
     ro.observe(container);
 
-       // 60 FPS Animation Loop
+      // 60 FPS Animation Loop (switches to on-demand rendering under prefers-reduced-motion)
+    const reducedMotionQuery =
+      typeof window !== "undefined" ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
     let rafId = 0;
     const clock = new THREE.Clock();
     let lastFrameT = 0;
+    let dirtyFrame = true;
 
-    const animate = () => {
-      rafId = requestAnimationFrame(animate);
+    function wakeRender() {
+      dirtyFrame = true;
+      if (rafId === 0) {
+        rafId = requestAnimationFrame(animate);
+      }
+    }
+    wakeRenderRef.current = wakeRender;
+
+    controls.addEventListener("change", wakeRender);
+    window.addEventListener("keydown", wakeRender);
+    reducedMotionQuery?.addEventListener?.("change", wakeRender);
+
+    function animate() {
+      rafId = 0;
+      const reduced = Boolean(reducedMotionQuery?.matches);
       const t = clock.getElapsedTime();
+      const animT = reduced ? 0 : t;
       const dtSec = Math.min(0.1, Math.max(0, t - lastFrameT));
       lastFrameT = t;
+      const hasActiveMotion =
+        !reduced ||
+        steerKeysRef.current.size > 0 ||
+        autoOrbitRef.current ||
+        tour.active ||
+        Boolean(flyTargetRef.current || flyCamPosRef.current || focusFlyRef.current);
+      if (!hasActiveMotion && !dirtyFrame) {
+        return;
+      }
+      dirtyFrame = false;
       navigation.steer(steerKeysRef.current, dtSec);
-      if (autoOrbitRef.current) orbitSeconds.current += dtSec;
+      if (autoOrbitRef.current && !reduced) orbitSeconds.current += dtSec;
       scenery.update(orbitSeconds.current);
 
            // Central dual-gimbal relay core animation
-      coreMesh.rotation.y = t * 0.24;
-      coreMesh.rotation.x = t * 0.12;
-      gimbal1.rotation.z = t * 0.35;
-      gimbal1.rotation.x = Math.sin(t * 0.4) * 0.55;
-      gimbal2.rotation.y = -t * 0.28;
-      const pulse = 1 + Math.sin(t * 2.2) * 0.07;
+      coreMesh.rotation.y = animT * 0.24;
+      coreMesh.rotation.x = animT * 0.12;
+      gimbal1.rotation.z = animT * 0.35;
+      gimbal1.rotation.x = Math.sin(animT * 0.4) * 0.55;
+      gimbal2.rotation.y = -animT * 0.28;
+      const pulse = 1 + Math.sin(animT * 2.2) * 0.07;
       innerCore.scale.setScalar(pulse);
       coreHalo.scale.set(13 * pulse, 13 * pulse, 1);
 
@@ -1788,7 +1824,7 @@ export default function Swarm3D() {
       for (const e of entries) {
         const a = e.node.angle + orbitSeconds.current * e.node.orbitSpeed;
         const x = Math.cos(a) * e.node.orbitRadius;
-        const y = e.node.yOffset + Math.sin(t * 0.75 + e.node.angle) * 0.2;
+        const y = e.node.yOffset + Math.sin(animT * 0.75 + e.node.angle) * 0.2;
         const z = Math.sin(a) * e.node.orbitRadius;
         e.group.position.set(x, y, z);
 
@@ -1802,10 +1838,10 @@ export default function Swarm3D() {
 
         // §3.1 health-driven breathing glow: emissive + halo breathe at the
         // node's health tier (per-node seeded phase so the forest feels alive)
-        e.mat.emissiveIntensity = breathGlow(e.tierSpec, t + e.breathPhase / e.tierSpec.breatheSpeed);
+        e.mat.emissiveIntensity = breathGlow(e.tierSpec, animT + e.breathPhase / e.tierSpec.breatheSpeed);
         (e.halo.material as THREE.SpriteMaterial).opacity = Math.max(
           0.05,
-          e.tierSpec.haloOpacity * (1 + Math.sin(t * e.tierSpec.breatheSpeed + e.breathPhase) * 0.35),
+          e.tierSpec.haloOpacity * (1 + Math.sin(animT * e.tierSpec.breatheSpeed + e.breathPhase) * 0.35),
         );
 
         // §3.10 "我的星系" view: dim nodes the viewer never contributed to
@@ -1817,7 +1853,7 @@ export default function Swarm3D() {
 
         for (const sat of e.satellites) {
           if (!sat.mesh.visible) continue;
-          const sa = t * sat.speed + sat.phase;
+          const sa = animT * sat.speed + sat.phase;
           sat.mesh.position.set(
             Math.cos(sa) * sat.radius,
             Math.sin(sa * 0.7) * 0.36,
@@ -1848,7 +1884,7 @@ export default function Swarm3D() {
         for (let i = 0; i < packets.length; i++) {
           const p = packets[i];
           const pos = entries[p.entryIdx].group.position;
-          const rawProgress = (p.phase + t * p.speed) % 1;
+          const rawProgress = (p.phase + animT * p.speed) % 1;
           const u = p.outward ? rawProgress : 1 - rawProgress;
           pktAttr.setXYZ(i, pos.x * u, pos.y * u, pos.z * u);
         }
@@ -1979,7 +2015,17 @@ export default function Swarm3D() {
       }
 
       composer.render();
-    };
+      const stillMoving =
+        !reduced ||
+        steerKeysRef.current.size > 0 ||
+        autoOrbitRef.current ||
+        tour.active ||
+        dirtyFrame ||
+        Boolean(flyTargetRef.current || flyCamPosRef.current || focusFlyRef.current);
+      if (stillMoving && rafId === 0) {
+        rafId = requestAnimationFrame(animate);
+      }
+    }
     animate();
 
     return () => {
@@ -1988,6 +2034,9 @@ export default function Swarm3D() {
       ro.disconnect();
       navigation.dispose();
       controls.removeEventListener("start", onControlStart);
+      controls.removeEventListener("change", wakeRender);
+      window.removeEventListener("keydown", wakeRender);
+      reducedMotionQuery?.removeEventListener?.("change", wakeRender);
       renderer.domElement.removeEventListener("pointermove", onPointerMove);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
@@ -1998,6 +2047,7 @@ export default function Swarm3D() {
       identityFxRef.current = null;
       nodeViewsRef.current = [];
       galaxySkinApplyRef.current = null; // §3.12 fix
+      wakeRenderRef.current = null;
       controls.dispose();
       // UnrealBloomPass owns its own render targets — EffectComposer.dispose()
       // only frees the composer's two ping-pong targets (no GPU leak)

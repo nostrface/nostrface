@@ -130,8 +130,74 @@ function isPrivateOrInvalidIpv4(ip) {
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT RFC 6598
   if (a >= 224) return true;
   return false;
+}
+
+export function isPrivateOrReservedTrackerIp(rawIp) {
+  const ip = String(rawIp || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!ip) return true;
+  if (ip.startsWith("::ffff:")) {
+    const mapped = ip.slice(7);
+    if (net.isIPv4(mapped)) return isPrivateOrInvalidIpv4(mapped);
+    const hexParts = mapped.split(":");
+    if (
+      hexParts.length === 2 &&
+      /^[0-9a-f]{1,4}$/.test(hexParts[0]) &&
+      /^[0-9a-f]{1,4}$/.test(hexParts[1])
+    ) {
+      const hi = parseInt(hexParts[0], 16);
+      const lo = parseInt(hexParts[1], 16);
+      return isPrivateOrInvalidIpv4(
+        `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`,
+      );
+    }
+    return true;
+  }
+  if (net.isIPv4(ip)) return isPrivateOrInvalidIpv4(ip);
+  if (net.isIPv6(ip)) {
+    if (ip === "::" || ip === "::1") return true;
+    if (ip.startsWith("fc") || ip.startsWith("fd")) return true; // ULA fc00::/7
+    if (/^fe[89ab]/.test(ip)) return true; // link-local fe80::/10
+    if (ip.startsWith("ff")) return true; // multicast
+    return false;
+  }
+  return true;
+}
+
+async function resolveSafeTrackerHost(rawHostname, { allowPrivateIps = false, ipv4Only = false } = {}) {
+  const host = String(rawHostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) throw new Error("Empty tracker hostname");
+  if (!allowPrivateIps && (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal"))) {
+    throw new Error(`Blocked internal tracker hostname "${host}"`);
+  }
+  if (net.isIP(host)) {
+    if (!allowPrivateIps && isPrivateOrReservedTrackerIp(host)) {
+      throw new Error(`Blocked private/reserved tracker IP "${host}"`);
+    }
+    if (ipv4Only && !net.isIPv4(host)) {
+      throw new Error(`IPv4 tracker required for UDP ("${host}")`);
+    }
+    return host;
+  }
+  const addrs = await dns.lookup(host, { all: true, verbatim: true });
+  if (!Array.isArray(addrs) || addrs.length === 0) {
+    throw new Error(`DNS lookup returned no addresses for "${host}"`);
+  }
+  if (!allowPrivateIps) {
+    for (const rec of addrs) {
+      if (isPrivateOrReservedTrackerIp(rec.address)) {
+        throw new Error(`Blocked tracker "${host}" resolving to private/reserved IP ${rec.address}`);
+      }
+    }
+  }
+  if (ipv4Only) {
+    const v4 = addrs.find((r) => net.isIPv4(r.address));
+    if (!v4) throw new Error(`No IPv4 address for UDP tracker "${host}"`);
+    return v4.address;
+  }
+  return addrs[0].address;
 }
 
 function parseCompactPeers(bytes, allowPrivateIps = false) {
@@ -173,13 +239,13 @@ export async function announceUdpTracker(
     return empty();
   }
   if (u.protocol !== "udp:") return empty();
+  if (u.username || u.password) return empty();
   const port = Number(u.port || "80");
   if (!Number.isInteger(port) || port <= 0 || port > 65535) return empty();
 
   let address;
   try {
-    const resolved = await dns.lookup(u.hostname, { family: 4 });
-    address = resolved.address;
+    address = await resolveSafeTrackerHost(u.hostname, { allowPrivateIps, ipv4Only: true });
   } catch {
     return empty();
   }
@@ -278,19 +344,38 @@ export async function announceHttpTracker(
     return empty();
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") return empty();
+  if (u.username || u.password) return empty();
   const sep = trackerUrl.includes("?") ? "&" : "?";
-  const url =
+  let curUrl =
     `${trackerUrl}${sep}info_hash=${percentEncodeBytes(infoHashBuf)}` +
     `&peer_id=${percentEncodeBytes(peerId)}` +
     `&port=6881&uploaded=0&downloaded=0&left=1&compact=1&numwant=50`;
 
   try {
-    const res = await fetch(url, {
-      headers: { "User-Agent": "nostrface-archiver/1.0" },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) return empty();
+    let res = null;
+    for (let hop = 0; hop <= 3; hop++) {
+      const hopUrl = new URL(curUrl);
+      if (hopUrl.protocol !== "http:" && hopUrl.protocol !== "https:") return empty();
+      if (hopUrl.username || hopUrl.password) return empty();
+      await resolveSafeTrackerHost(hopUrl.hostname, { allowPrivateIps });
+      res = await fetch(curUrl, {
+        headers: { "User-Agent": "nostrface-archiver/1.0" },
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get("location");
+        if (!loc || hop === 3) return empty();
+        curUrl = new URL(loc, curUrl).toString();
+        continue;
+      }
+      break;
+    }
+    if (!res || !res.ok) return empty();
+    const cl = Number(res.headers.get("content-length") || "0");
+    if (cl > 2 * 1024 * 1024) return empty();
     const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.byteLength > 2 * 1024 * 1024) return empty();
     const { value } = bdecode(buf);
     if (!value || typeof value !== "object" || Array.isArray(value) || value instanceof Uint8Array) {
       return empty();

@@ -22,14 +22,17 @@ verify_sha256() {
   file="$1"
   sums="$2"
   name="$3"
-  expected="$(awk -v n="$name" '$2 == n || $2 == ("*" n) { print $1; exit }' "$sums" 2>/dev/null || true)"
-  [ -n "$expected" ] || return 0
+  [ -s "$sums" ] || die "Missing or empty SHA256SUMS file while verifying $name"
+  expected="$(awk -v n="$name" '$2 == n || $2 == ("*" n) { print tolower($1); exit }' "$sums" 2>/dev/null || true)"
+  [ -n "$expected" ] || die "SHA-256 entry for $name not found in SHA256SUMS"
   if command -v sha256sum >/dev/null 2>&1; then
-    actual="$(sha256sum "$file" | awk '{print $1}')"
+    actual="$(sha256sum "$file" | awk '{print tolower($1)}')"
   elif command -v shasum >/dev/null 2>&1; then
-    actual="$(shasum -a 256 "$file" | awk '{print $1}')"
+    actual="$(shasum -a 256 "$file" | awk '{print tolower($1)}')"
+  elif command -v openssl >/dev/null 2>&1; then
+    actual="$(openssl dgst -sha256 "$file" | awk '{print tolower($NF)}')"
   else
-    return 0
+    die "sha256sum, shasum, or openssl is required to verify SHA-256 integrity"
   fi
   [ "$actual" = "$expected" ] || die "SHA-256 mismatch for $name (got $actual, expected $expected)"
   say "Verified SHA-256 ($name)"
@@ -57,9 +60,8 @@ install_rust() {
   base="https://github.com/nostrface/nf-rs/releases/download/${tag}"
   say "Downloading native Rust CLI (nf-rs ${tag}, ${target})..."
   curl -fsSL "${base}/${asset}" -o "${TMP_DIR}/${asset}" 2>/dev/null || return 1
-  if curl -fsSL "${base}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS" 2>/dev/null; then
-    verify_sha256 "${TMP_DIR}/${asset}" "${TMP_DIR}/SHA256SUMS" "$asset"
-  fi
+  curl -fsSL "${base}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS" 2>/dev/null || return 1
+  verify_sha256 "${TMP_DIR}/${asset}" "${TMP_DIR}/SHA256SUMS" "$asset" || return 1
   mkdir -p "$BIN_DIR" "${TMP_DIR}/extract"
   tar -xzf "${TMP_DIR}/${asset}" -C "${TMP_DIR}/extract"
   nf_bin="$(find "${TMP_DIR}/extract" -maxdepth 2 -type f -name nf | head -n 1 || true)"
@@ -87,9 +89,8 @@ install_go() {
   base="https://github.com/nostrface/nf-go/releases/latest/download"
   say "Downloading static Go CLI (nf-go, ${os}/${arch})..."
   curl -fsSL "${base}/${asset}" -o "${TMP_DIR}/${asset}" 2>/dev/null || return 1
-  if curl -fsSL "${base}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS" 2>/dev/null; then
-    verify_sha256 "${TMP_DIR}/${asset}" "${TMP_DIR}/SHA256SUMS" "$asset"
-  fi
+  curl -fsSL "${base}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS" 2>/dev/null || return 1
+  verify_sha256 "${TMP_DIR}/${asset}" "${TMP_DIR}/SHA256SUMS" "$asset" || return 1
   mkdir -p "$BIN_DIR"
   chmod +x "${TMP_DIR}/${asset}"
   mv -f "${TMP_DIR}/${asset}" "${BIN_DIR}/nf"
@@ -105,10 +106,22 @@ install_node() {
   fi
 
   say "Downloading NostrFace Node.js CLI + relay bundle..."
+  tarball_name="${TARBALL_URL##*/}"
   if [ -f "$TARBALL_URL" ]; then
     cp "$TARBALL_URL" "${TMP_DIR}/cli.tar.gz"
+    tarball_dir="$(dirname "$TARBALL_URL")"
+    if [ -f "${tarball_dir}/SHA256SUMS" ]; then
+      verify_sha256 "${TMP_DIR}/cli.tar.gz" "${tarball_dir}/SHA256SUMS" "$tarball_name"
+    fi
   else
     curl -fsSL "$TARBALL_URL" -o "${TMP_DIR}/cli.tar.gz"
+    if [ -n "${NOSTRFACE_TARBALL_SHA256:-}" ]; then
+      printf '%s  %s\n' "$NOSTRFACE_TARBALL_SHA256" "$tarball_name" > "${TMP_DIR}/NODE_SHA256SUMS"
+    else
+      sums_url="${TARBALL_URL%/*}/SHA256SUMS"
+      curl -fsSL "$sums_url" -o "${TMP_DIR}/NODE_SHA256SUMS" || die "Could not fetch $sums_url to verify $tarball_name"
+    fi
+    verify_sha256 "${TMP_DIR}/cli.tar.gz" "${TMP_DIR}/NODE_SHA256SUMS" "$tarball_name"
   fi
 
   rm -rf "$INSTALL_DIR"

@@ -866,10 +866,14 @@ async function fetchApiSnapshots(entry, fetchImpl) {
     if (seenPaths.has(norm)) return null;
     seenPaths.add(norm);
     const url = `${spaceHost}${norm}`;
-    const res = await fetchImpl(url, {
-      headers: { "User-Agent": USER_AGENT, Accept: "application/json,*/*" },
-      signal: AbortSignal.timeout(30_000),
-    });
+    const res = await safeFetchManualRedirects(
+      url,
+      {
+        headers: { "User-Agent": USER_AGENT, Accept: "application/json,*/*" },
+        signal: AbortSignal.timeout(30_000),
+      },
+      { allowedHostRe: HF_SPACE_HOST_RE, fetchImpl, checkDns: fetchImpl === fetch },
+    );
     if (!res.ok) {
       if (optional) return null;
       throw new Error(`Space snapshot endpoint ${url} returned HTTP ${res.status}`);
@@ -1385,7 +1389,11 @@ export async function syncOneSpace(entry, opts = {}) {
     for (const f of filesToFetch) {
       const encPath = f.srcPath.split("/").map(encodeURIComponent).join("/");
       const rawUrl = `${hfOrigin}/spaces/${entry.repoId}/resolve/${encodeURIComponent(meta.sha || "main")}/${encPath}`;
-      const res = await fetchImpl(rawUrl, { headers: hfHeaders(), signal: AbortSignal.timeout(60_000) });
+      const res = await safeFetchManualRedirects(
+        rawUrl,
+        { headers: hfHeaders(), signal: AbortSignal.timeout(60_000) },
+        { fetchImpl, checkDns: fetchImpl === fetch },
+      );
       if (!res.ok) throw new Error(`Failed to fetch ${f.srcPath} (HTTP ${res.status})`);
       await pushAndUpload(f.destPath, Buffer.from(await res.arrayBuffer()));
     }
@@ -1526,6 +1534,7 @@ async function main() {
         sk,
         dryRun,
         force,
+        enforcePublicCaps: true,
         prevState: state[entry.repoId] || null,
         publishEvent,
       });

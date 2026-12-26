@@ -14,6 +14,7 @@ import {
   createMagnet,
   parseMagnet,
   buildTorrentAsync,
+  hashBlobsPiecesAsync,
 } from "../src/browser/magnet.js";
 import { createModelEvent, parseModelEvent } from "../src/nip35.js";
 
@@ -131,6 +132,37 @@ describe("event → magnet mapping", () => {
     // bencoded dict starts with 'd' (0x64)
     expect(bytesToHex(metainfo).startsWith("64")).toBe(true);
     expect(createInfoDict({ name: "a.bin", files, pieceLength: 64 }).get("name")).toBe("a.bin");
+  });
+
+  it("hashBlobsPiecesAsync computes real BEP-3 SHA-1 pieces and keeps BEP-19 url-list out of info dict", async () => {
+    const blobA = new Blob([utf8.encode("hello ")]);
+    const blobB = new Blob([utf8.encode("open weights!")]);
+    const pieces = await hashBlobsPiecesAsync([blobA, blobB], 8);
+    // 19 bytes across 8-byte pieces => 3 pieces => 60 bytes of non-zero SHA-1 digests
+    expect(pieces.byteLength).toBe(60);
+    expect(pieces.some((b) => b !== 0)).toBe(true);
+
+    const files = [
+      { path: "part1.txt", length: 6 },
+      { path: "part2.txt", length: 13 },
+    ];
+    const withoutWebSeed = await buildTorrentAsync({
+      name: "demo",
+      files,
+      pieceLength: 8,
+      pieces,
+    });
+    const withWebSeed = await buildTorrentAsync({
+      name: "demo",
+      files,
+      pieceLength: 8,
+      pieces,
+      urlList: ["https://huggingface.co/org/demo/resolve/main/"],
+    });
+    // BEP-19 url-list lives on root metainfo dict, so infohash and info dict bytes stay identical
+    expect(withWebSeed.infoHashHex).toBe(withoutWebSeed.infoHashHex);
+    expect(createInfoDict({ name: "demo", files, pieceLength: 8, pieces, urlList: ["https://huggingface.co/org/demo/resolve/main/"] }).get("url-list")).toBeUndefined();
+    expect(new TextDecoder("latin1").decode(withWebSeed.metainfo)).toContain("8:url-listl");
   });
 });
 

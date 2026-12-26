@@ -12,7 +12,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { Event } from "nostr-tools";
 import { RelayPool, verifySignedEvent } from "@nostrface/core";
 import bundledProfileDataUrl from "nostr-social-graph/data/profileData.json?url";
-import { isOnionOrigin, loadRelays } from "./store";
+import { allowPublicSocialRelays, loadRelays } from "./store";
 
 const STORAGE_KEY = "openweights:profiles:v2";
 const PROFILE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -280,7 +280,7 @@ function needsFetch(pk: string): boolean {
 
 function profileRelays(): string[] {
   const configured = loadRelays();
-  if (isOnionOrigin()) return configured;
+  if (!allowPublicSocialRelays(configured)) return configured;
   return [...new Set([...configured, ...PUBLIC_PROFILE_RELAYS])];
 }
 

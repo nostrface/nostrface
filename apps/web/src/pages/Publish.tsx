@@ -28,6 +28,7 @@ import {
   loadOrCreateLocalKey,
   RelayPool,
   buildTorrentAsync,
+  hashBlobsPiecesAsync,
   sha256Blob,
   createMagnet,
   parseMagnet,
@@ -377,10 +378,17 @@ export default function Publish() {
       if (!architecture && inf.architecture) setArchitecture(inf.architecture);
 
       setComputing(true);
+      const pieces = await hashBlobsPiecesAsync(arr, PIECE_LENGTH);
+      const torrentRootName =
+        arr.length === 1
+          ? arr[0].name
+          : (nextId || nextTitle || "nostrface-archive").split("/").pop() || "nostrface-archive";
       const built = await buildTorrentAsync({
-        name: nextId || nextTitle || arr[0].name,
-        files: arr.map((f) => ({ path: f.name, length: f.size })),
+        name: torrentRootName,
+        files: arr.map((f) => ({ path: f.webkitRelativePath || f.name, length: f.size })),
         pieceLength: PIECE_LENGTH,
+        pieces,
+        trackers: trackers.length > 0 ? trackers : undefined,
         urlList: webSeeds.length > 0 ? webSeeds : undefined,
         comment: `NostrFace publish: ${nextId || nextTitle}`,
       });

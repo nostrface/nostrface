@@ -207,6 +207,24 @@ function extractLayerName(tensorName: string): string {
  * Strictly parse and validate a `.safetensors` binary header and classify
  * its patch format (`rank1-q4`, `lora`, `steering`, or generic `safetensors`).
  */
+const SAFETENSORS_DTYPE_BYTES: Record<string, number> = {
+  BOOL: 1,
+  U8: 1,
+  I8: 1,
+  F8_E4M3: 1,
+  F8_E5M2: 1,
+  F16: 2,
+  BF16: 2,
+  I16: 2,
+  U16: 2,
+  F32: 4,
+  I32: 4,
+  U32: 4,
+  F64: 8,
+  I64: 8,
+  U64: 8,
+};
+
 export function parseSafetensorsHeader(raw: Uint8Array): ParsedSafetensorsHeader {
   if (raw.byteLength < 10) {
     throw new Error("Safetensors payload too short");
@@ -241,29 +259,49 @@ export function parseSafetensorsHeader(raw: Uint8Array): ParsedSafetensorsHeader
       throw new Error(`Invalid tensor entry "${name}"`);
     }
     const t = val as Record<string, unknown>;
-    const dtype = typeof t.dtype === "string" ? t.dtype : "";
-    const shape = Array.isArray(t.shape) && t.shape.every((n) => typeof n === "number" && Number.isInteger(n) && n >= 0)
-      ? (t.shape as number[])
-      : null;
+    const dtype = typeof t.dtype === "string" ? t.dtype.toUpperCase() : "";
+    const elemBytes = SAFETENSORS_DTYPE_BYTES[dtype];
+    const shape =
+      Array.isArray(t.shape) &&
+      t.shape.every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0)
+        ? (t.shape as number[])
+        : null;
     const offsets =
       Array.isArray(t.data_offsets) &&
       t.data_offsets.length === 2 &&
       typeof t.data_offsets[0] === "number" &&
       typeof t.data_offsets[1] === "number" &&
+      Number.isSafeInteger(t.data_offsets[0]) &&
+      Number.isSafeInteger(t.data_offsets[1]) &&
       t.data_offsets[0] >= 0 &&
       t.data_offsets[1] >= t.data_offsets[0] &&
       t.data_offsets[1] <= dataByteLength
         ? ([t.data_offsets[0], t.data_offsets[1]] as [number, number])
         : null;
-    if (!dtype || !shape || !offsets) {
+    if (!dtype || !elemBytes || !shape || !offsets) {
       throw new Error(`Malformed safetensors descriptor for "${name}"`);
+    }
+    const byteLength = offsets[1] - offsets[0];
+    let elemCount = 1;
+    for (const dim of shape) {
+      const next = elemCount * dim;
+      if (!Number.isSafeInteger(next)) {
+        throw new Error(`Safetensors shape overflow for "${name}"`);
+      }
+      elemCount = next;
+    }
+    const expectedBytes = elemCount * elemBytes;
+    if (!Number.isSafeInteger(expectedBytes) || expectedBytes !== byteLength) {
+      throw new Error(
+        `Safetensors byte length mismatch for "${name}" (shape*${dtype}=${expectedBytes}, offsets=${byteLength})`,
+      );
     }
     tensors.push({
       name,
       dtype,
       shape,
       dataOffsets: offsets,
-      byteLength: offsets[1] - offsets[0],
+      byteLength,
     });
     const layer = extractLayerName(name);
     if (layer) layerSet.add(layer);
@@ -271,6 +309,18 @@ export function parseSafetensorsHeader(raw: Uint8Array): ParsedSafetensorsHeader
 
   if (tensors.length === 0) {
     throw new Error("Safetensors file contains no tensors");
+  }
+
+  // Reject overlapping non-empty tensor spans
+  const nonEmptySpans = tensors
+    .filter((t) => t.byteLength > 0)
+    .sort((a, b) => a.dataOffsets[0] - b.dataOffsets[0]);
+  for (let i = 1; i < nonEmptySpans.length; i++) {
+    if (nonEmptySpans[i].dataOffsets[0] < nonEmptySpans[i - 1].dataOffsets[1]) {
+      throw new Error(
+        `Overlapping safetensors data_offsets between "${nonEmptySpans[i - 1].name}" and "${nonEmptySpans[i].name}"`,
+      );
+    }
   }
 
   // Detect rank1-q4 triplets (`<layer>::u_q4`, `<layer>::v_q4`, `<layer>::scales`)
@@ -291,10 +341,15 @@ export function parseSafetensorsHeader(raw: Uint8Array): ParsedSafetensorsHeader
           dv.getFloat32(sOff + 8, true),
         ];
       }
+      const outDim = u.shape[0] * 2;
+      const inDim = v.shape[0] * 2;
+      if (!Number.isSafeInteger(outDim) || !Number.isSafeInteger(inDim)) {
+        throw new Error(`Safetensors rank1-q4 dimension overflow on layer "${layer}"`);
+      }
       rank1Layers.push({
         layer,
-        outDim: u.shape[0] * 2,
-        inDim: v.shape[0] * 2,
+        outDim,
+        inDim,
         scales,
       });
     }

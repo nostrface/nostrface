@@ -1458,7 +1458,7 @@ export async function startRelay(
             "Uncensorable open-weight AI model & dataset relay (NIP-35 kind 2003 + swarm telemetry)",
           supported_nips: [1, 9, 11, 25, 28, 35, 56],
           software: "https://github.com/nostrface/nostrface",
-          version: "0.7.0",
+          version: "0.7.1",
         }),
       );
       return;
@@ -1731,13 +1731,45 @@ export async function startRelay(
     scrapeTimers.push(first, every);
   }
 
-  wss.on("connection", (ws) => {
+  const connsByIp = new Map<string, number>();
+  const MAX_CONNS_PER_REMOTE_IP = 64;
+  const MAX_MSGS_PER_10S_WINDOW = 300;
+  const isLoopbackPeer = (ip: string): boolean =>
+    !ip || ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+
+  wss.on("connection", (ws, req) => {
+    const peerIp = String(req?.socket?.remoteAddress || "").trim();
+    const enforceIpCap = !isLoopbackPeer(peerIp);
+    if (enforceIpCap) {
+      const activeForIp = connsByIp.get(peerIp) ?? 0;
+      if (activeForIp >= MAX_CONNS_PER_REMOTE_IP) {
+        try {
+          ws.close(1008, "rate-limited: too many concurrent connections");
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      connsByIp.set(peerIp, activeForIp + 1);
+    }
+    let msgWindowStart = Date.now();
+    let msgWindowCount = 0;
+    let releasedIpSlot = false;
+    const releaseIpSlot = () => {
+      if (releasedIpSlot || !enforceIpCap) return;
+      releasedIpSlot = true;
+      const prev = connsByIp.get(peerIp) ?? 1;
+      if (prev <= 1) connsByIp.delete(peerIp);
+      else connsByIp.set(peerIp, prev - 1);
+    };
+
     subs.set(ws, new Map());
     subGen.set(ws, new Map());
     ws.on("error", () => {
       // Never let a single bad/oversized client frame crash the relay process
       subs.delete(ws);
       subGen.delete(ws);
+      releaseIpSlot();
       try {
         ws.terminate();
       } catch {
@@ -1745,6 +1777,18 @@ export async function startRelay(
       }
     });
     ws.on("message", (data) => {
+      if (enforceIpCap) {
+        const now = Date.now();
+        if (now - msgWindowStart >= 10_000) {
+          msgWindowStart = now;
+          msgWindowCount = 0;
+        }
+        msgWindowCount += 1;
+        if (msgWindowCount > MAX_MSGS_PER_10S_WINDOW) {
+          safeSend(ws, JSON.stringify(["NOTICE", "rate-limited: too many messages"]));
+          return;
+        }
+      }
       try {
         let msg: unknown;
         try {
@@ -1806,6 +1850,7 @@ export async function startRelay(
     ws.on("close", () => {
       subs.delete(ws);
       subGen.delete(ws);
+      releaseIpSlot();
     });
   });
 

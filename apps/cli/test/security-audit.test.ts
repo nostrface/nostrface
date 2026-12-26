@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import http from "node:http";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,7 +16,7 @@ import {
 import { startRelay } from "@nostrface/relay";
 import { classifyIpScope, scrapeTracker } from "@nostrface/relay/scrape";
 
-import { authHeadersFor } from "../src/download.js";
+import { OFFICIAL_NOSTRFACE_PUBKEY, authHeadersFor, downloadFile } from "../src/download.js";
 import { selectProxyEvent, startHfProxyServer } from "../src/hf-proxy.js";
 import { runVerify } from "../src/verify.js";
 
@@ -332,5 +335,72 @@ describe("Wave 1 security hardening regression suite", () => {
     const parsed = JSON.parse(out);
     expect(parsed.ok).toBe(false);
     expect(parsed.summary.noHashPublished).toBe(1);
+  });
+
+  it("SEC-02 & SEC-04: selectProxyEvent prioritizes official pubkey and downloadFile never renames before SHA-256 passes", async () => {
+    const strangerSk = generateSecretKey();
+    const now = Math.floor(Date.now() / 1000);
+    const strangerNewer = parseModelEvent(
+      createModelEvent(
+        {
+          title: "Hijack Attempt",
+          modelId: "acme/shared",
+          infoHashHex: H_V1,
+          files: [{ name: "weights.gguf", size: 5, sha256: H_SHA }],
+          createdAt: now,
+        },
+        strangerSk,
+      ),
+    )!;
+    // Clone parsed shape with OFFICIAL_NOSTRFACE_PUBKEY and older created_at
+    const officialOlder = {
+      ...strangerNewer,
+      infoHashHex: "33".repeat(20),
+      event: {
+        ...strangerNewer.event,
+        id: "44".repeat(32),
+        pubkey: OFFICIAL_NOSTRFACE_PUBKEY,
+        created_at: now - 3600,
+      },
+    };
+    const chosen = selectProxyEvent([strangerNewer, officialOlder], "model", "acme/shared");
+    expect(chosen?.event.pubkey).toBe(OFFICIAL_NOSTRFACE_PUBKEY);
+
+    // downloadFile TOCTOU check: tampered payload MUST NOT appear at destPath
+    const goodBytes = Buffer.from("verified-open-weights-payload");
+    const goodSha = createHash("sha256").update(goodBytes).digest("hex");
+    const srv = http.createServer((req, res) => {
+      if (req.url === "/tampered.bin") {
+        res.writeHead(200, { "Content-Length": String(goodBytes.length) });
+        res.end(Buffer.from("TAMPERED-open-weights-payload"));
+        return;
+      }
+      if (req.headers.range) {
+        res.writeHead(416);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Length": String(goodBytes.length) });
+      res.end(goodBytes);
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => new Promise<void>((resolve) => srv.close(() => resolve())));
+    const port = (srv.address() as { port: number }).port;
+
+    const dir = await mkdtemp(path.join(os.tmpdir(), "nf-sec-dl-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const badDest = path.join(dir, "tampered.bin");
+    const badRes = await downloadFile(`http://127.0.0.1:${port}/tampered.bin`, badDest, goodSha);
+    expect(badRes.status).toBe("tampered");
+    expect(existsSync(badDest)).toBe(false);
+    expect(existsSync(`${badDest}.part`)).toBe(false);
+
+    // Already-complete .part file with HTTP 416 verifies and promotes cleanly without crashing
+    const resumeDest = path.join(dir, "complete.bin");
+    await writeFile(`${resumeDest}.part`, goodBytes);
+    const res = await downloadFile(`http://127.0.0.1:${port}/complete.bin`, resumeDest, goodSha);
+    expect(res.status).toBe("verified");
+    expect(existsSync(resumeDest)).toBe(true);
+    expect(existsSync(`${resumeDest}.part`)).toBe(false);
   });
 });

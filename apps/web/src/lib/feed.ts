@@ -41,7 +41,12 @@ import {
   type ReportInput,
   type PublishResult,
 } from "@nostrface/core";
-import { RELAYS_CHANGED_EVENT, loadRelays } from "./store";
+import {
+  RELAYS_CHANGED_EVENT,
+  allowPublicSocialRelays,
+  loadRelays,
+  reportRelayActivity,
+} from "./store";
 import { buildHealthIndex, EMPTY_HEALTH_INDEX, type HealthIndex } from "./health";
 import { runTimeSlicedSlices, runTimeSliced } from "./incremental";
 import { cacheGet, cacheRemove, cacheSet } from "./cache";
@@ -378,6 +383,92 @@ function fetchEdgeModel(
 /** Module-level live likes/hfLikes cache keyed by lowercase infohash so
  *  Detail <-> List transitions preserve fresh counts without re-fetching. */
 const likesByHashCache = new Map<string, { likes: number; hfLikes: number }>();
+
+// ---------------------------------------------------------------------------
+// Reference-counted shared RelayPool multiplexer (prevents 9–25+ redundant
+// WebSocket handshakes/tear-downs across concurrent hooks on a single page).
+// ---------------------------------------------------------------------------
+interface SharedPoolEntry {
+  key: string;
+  pool: RelayPool;
+  connectPromise: Promise<void>;
+  refs: number;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+}
+
+const SHARED_POOL_IDLE_MS = import.meta.env.MODE === "test" ? 0 : 12_000;
+const sharedPools = new Map<string, SharedPoolEntry>();
+
+export async function withSharedRelayPool<T>(
+  relays: string[],
+  timeoutMs: number,
+  fn: (pool: RelayPool, opened: number) => Promise<T>,
+): Promise<T> {
+  const clean = Array.from(new Set(relays.map((r) => r.trim()).filter(Boolean)));
+  if (clean.length === 0) {
+    const emptyPool = new RelayPool([], { timeoutMs });
+    return fn(emptyPool, 0);
+  }
+  const key = clean.slice().sort().join(",");
+  let entry = sharedPools.get(key);
+  if (!entry) {
+    const pool = new RelayPool(clean, { timeoutMs: Math.max(timeoutMs, 6000) });
+    const connectPromise = pool.connect().catch(() => {
+      /* partial relay availability is normal; callers check pool.connectedRelays.length */
+    });
+    entry = { key, pool, connectPromise, refs: 0, idleTimer: null };
+    sharedPools.set(key, entry);
+  } else if (entry.idleTimer !== null) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+  entry.refs += 1;
+  const activeEntry = entry;
+  try {
+    await activeEntry.connectPromise;
+    let opened = activeEntry.pool.connectedRelays.length;
+    // If cached pool lost all sockets while idle, reconnect once cleanly
+    if (opened === 0 && activeEntry.refs === 1) {
+      activeEntry.pool.close();
+      const freshPool = new RelayPool(clean, { timeoutMs: Math.max(timeoutMs, 6000) });
+      activeEntry.pool = freshPool;
+      activeEntry.connectPromise = freshPool.connect().catch(() => {});
+      await activeEntry.connectPromise;
+      opened = freshPool.connectedRelays.length;
+    }
+    if (opened > 0) {
+      reportRelayActivity(opened, clean.length);
+    }
+    return await fn(activeEntry.pool, opened);
+  } finally {
+    activeEntry.refs = Math.max(0, activeEntry.refs - 1);
+    if (activeEntry.refs === 0) {
+      if (SHARED_POOL_IDLE_MS <= 0) {
+        sharedPools.delete(key);
+        activeEntry.pool.close();
+      } else {
+        activeEntry.idleTimer = setTimeout(() => {
+          if (activeEntry.refs === 0) {
+            sharedPools.delete(key);
+            activeEntry.pool.close();
+          }
+        }, SHARED_POOL_IDLE_MS);
+      }
+    }
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener(RELAYS_CHANGED_EVENT, () => {
+    for (const [k, e] of sharedPools) {
+      if (e.idleTimer !== null) clearTimeout(e.idleTimer);
+      if (e.refs === 0) {
+        sharedPools.delete(k);
+        e.pool.close();
+      }
+    }
+  });
+}
 let likesCacheVersion = 0;
 const likesCacheListeners = new Set<() => void>();
 
@@ -1151,6 +1242,7 @@ export function useModelFeed(
         setModels(merged);
         setStatus("open");
         setConnectedRelays((c) => Math.max(c, 1));
+        reportRelayActivity(1, relays.length);
       });
     } else if (
       useEdge &&
@@ -1169,6 +1261,7 @@ export function useModelFeed(
         hasSnapshot = true;
         setStatus("open");
         setConnectedRelays((c) => Math.max(c, 1));
+        reportRelayActivity(1, relays.length);
       });
     }
 
@@ -1258,6 +1351,7 @@ export function useModelFeed(
 
       const opened = pool.connectedRelays.length;
       setConnectedRelays((c) => Math.max(c, opened));
+      if (opened > 0) reportRelayActivity(opened, relays.length);
       if (opened === 0) {
         if (hasSnapshot || modelsRef.current.length > 0) {
           setStatus("degraded");
@@ -1438,6 +1532,7 @@ export function useSwarmHealth(): UseSwarmHealthResult {
 
     // SWR: hydrate health immediately from in-memory / legacy cache, or async from IndexedDB
     let hasCached = false;
+    let edgeGeneratedAt: number | null = null;
     if (useEdge) {
       if (lastHttpStats && lastHttpStats.archives.length > 0) {
         setStatsHealth(lastHttpStats);
@@ -1465,19 +1560,6 @@ export function useSwarmHealth(): UseSwarmHealthResult {
       setEvents([]);
     }
 
-    const pool = new RelayPool(relays, { timeoutMs: 12000 });
-    let edgeGeneratedAt: number | null = null;
-
-    if (!hasCached && useEdge) {
-      void readCachedCatalogStats().then((cached) => {
-        if (cancelled || edgeGeneratedAt !== null || !cached) return;
-        setStatsHealth(cached);
-        setStatus((prev) => (prev === "connecting" ? "degraded" : prev));
-        hasCached = true;
-      });
-    }
-
-    // Shares the single memoized /stats.json request (~200 KB edge-cached, zero extra fetch)
     const edgeReady = useEdge
       ? fetchDefaultHttpStats(relays).then((stats) => {
           if (cancelled || !stats || !Array.isArray(stats.archives) || stats.archives.length === 0) return;
@@ -1494,14 +1576,16 @@ export function useSwarmHealth(): UseSwarmHealthResult {
       const customRelays = relays.filter((r) => !isNostrFaceRelay(r));
       const deltaOnly = edgeGeneratedAt !== null && customRelays.length === 0;
 
-      let opened = 0;
-      try {
-        await pool.connect();
-      } catch {
-        /* partial */
-      }
-      opened = pool.connectedRelays.length;
+      const rawResult = await withSharedRelayPool(relays, 12000, async (sharedPool, opened) => {
+        if (cancelled || opened === 0) return { opened, raw: [] as Event[] };
+        const filter = deltaOnly
+          ? { kinds: [SWARM_HEALTH_KIND], since: Math.max(0, edgeGeneratedAt! - 300), limit: 1000 }
+          : { kinds: [SWARM_HEALTH_KIND], limit: HEALTH_LIMIT };
+        const raw = await sharedPool.query(filter);
+        return { opened, raw };
+      });
       if (cancelled) return;
+      const { opened, raw } = rawResult;
       if (opened === 0) {
         if (edgeGeneratedAt !== null) {
           setStatus("open");
@@ -1510,16 +1594,8 @@ export function useSwarmHealth(): UseSwarmHealthResult {
         } else {
           setStatus("error");
         }
-        pool.close();
         return;
       }
-
-      const filter = deltaOnly
-        ? { kinds: [SWARM_HEALTH_KIND], since: Math.max(0, edgeGeneratedAt! - 300), limit: 1000 }
-        : { kinds: [SWARM_HEALTH_KIND], limit: HEALTH_LIMIT };
-      const raw = await pool.query(filter);
-      pool.close();
-      if (cancelled) return;
 
       // Keep only the newest tracker-scrape report per (pubkey, infohash)
       // Relay-flood fix: time-sliced so a burst of kind-2005 reports cannot
@@ -1550,7 +1626,6 @@ export function useSwarmHealth(): UseSwarmHealthResult {
     })();
     return () => {
       cancelled = true;
-      pool.close();
     };
   }, [relaysEpoch]);
 
@@ -1721,25 +1796,17 @@ export function useModelLikes(
 
     let cancelled = false;
     const relays = loadRelays();
-    const pool = new RelayPool(relays, { timeoutMs: 5000 });
 
     (async () => {
-      try {
-        await pool.connect();
-      } catch {
-        /* partial connect ok */
-      }
-      if (cancelled || pool.connectedRelays.length === 0) {
-        pool.close();
-        return;
-      }
-      const raw = await pool.query({
-        kinds: [REACTION_EVENT_KIND],
-        "#x": [infoHash],
-        limit: 500,
+      const raw = await withSharedRelayPool(relays, 5000, async (sharedPool, opened) => {
+        if (cancelled || opened === 0) return null;
+        return sharedPool.query({
+          kinds: [REACTION_EVENT_KIND],
+          "#x": [infoHash],
+          limit: 500,
+        });
       });
-      pool.close();
-      if (cancelled) return;
+      if (cancelled || !raw) return;
 
       const byPk = new Map<string, { id: string; createdAt: number; isDislike: boolean }>();
       for (const ev of raw) {
@@ -1774,7 +1841,6 @@ export function useModelLikes(
 
     return () => {
       cancelled = true;
-      pool.close();
     };
   }, [infoHash]);
 
@@ -1894,17 +1960,16 @@ export function useComments(rootEventId: string): UseCommentsResult {
     let cancelled = false;
     const cacheKey = `comments:${rootEventId}`;
     const relays = loadRelays();
-    const pool = new RelayPool(relays, { timeoutMs: 4000 });
 
     (async () => {
-      let opened = 0;
-      try {
-        await pool.connect();
-      } catch {
-        /* partial */
-      }
-      // connect() throws when any relay fails: count the ones that did open.
-      opened = pool.connectedRelays.length;
+      const { opened, events } = await withSharedRelayPool(relays, 4000, async (sharedPool, count) => {
+        if (cancelled || count === 0) return { opened: count, events: [] as Event[] };
+        const evs = await sharedPool.query({
+          kinds: [COMMENT_EVENT_KIND],
+          "#e": [rootEventId],
+        });
+        return { opened: count, events: evs };
+      });
       if (cancelled) return;
       if (opened === 0) {
         const cached = cacheGet<ParsedCommentEvent[]>(cacheKey);
@@ -1914,14 +1979,8 @@ export function useComments(rootEventId: string): UseCommentsResult {
         } else {
           setStatus("error");
         }
-        pool.close();
         return;
       }
-      const events = await pool.query({
-        kinds: [COMMENT_EVENT_KIND],
-        "#e": [rootEventId],
-      });
-      if (cancelled) return;
       const parsed = events
         .map(parseCommentEvent)
         .filter((e): e is ParsedCommentEvent => e !== null);
@@ -1929,12 +1988,10 @@ export function useComments(rootEventId: string): UseCommentsResult {
       cacheSet(cacheKey, parsed);
       setComments(parsed);
       setStatus(opened < relays.length ? "degraded" : "open");
-      pool.close();
     })();
 
     return () => {
       cancelled = true;
-      pool.close();
     };
   }, [rootEventId]);
 
@@ -1959,17 +2016,16 @@ export function useSeedingStatus(infoHashHex: string): UseSeedingStatusResult {
     let cancelled = false;
     const cacheKey = `seeding:v2:${infoHashHex}`;
     const relays = loadRelays();
-    const pool = new RelayPool(relays, { timeoutMs: 4000 });
 
     (async () => {
-      let opened = 0;
-      try {
-        await pool.connect();
-      } catch {
-        /* partial */
-      }
-      // connect() throws when any relay fails: count the ones that did open.
-      opened = pool.connectedRelays.length;
+      const { opened, events } = await withSharedRelayPool(relays, 4000, async (sharedPool, count) => {
+        if (cancelled || count === 0) return { opened: count, events: [] as Event[] };
+        const evs = await sharedPool.query({
+          kinds: [SEEDING_STATUS_KIND],
+          "#x": [infoHashHex],
+        });
+        return { opened: count, events: evs };
+      });
       if (cancelled) return;
       if (opened === 0) {
         const cached = cacheGet<ParsedSeedingStatus[]>(cacheKey);
@@ -1979,14 +2035,8 @@ export function useSeedingStatus(infoHashHex: string): UseSeedingStatusResult {
         } else {
           setStatus("error");
         }
-        pool.close();
         return;
       }
-      const events = await pool.query({
-        kinds: [SEEDING_STATUS_KIND],
-        "#x": [infoHashHex],
-      });
-      if (cancelled) return;
       const parsed = events
         .filter(
           (e) => !e.tags.some((t) => t[0] === "source" && t[1] === TRACKER_SCRAPE_SOURCE),
@@ -1997,16 +2047,52 @@ export function useSeedingStatus(infoHashHex: string): UseSeedingStatusResult {
       cacheSet(cacheKey, parsed);
       setStatuses(parsed);
       setStatus(opened < relays.length ? "degraded" : "open");
-      pool.close();
     })();
 
     return () => {
       cancelled = true;
-      pool.close();
     };
   }, [infoHashHex]);
 
   return { statuses, status };
+}
+
+/**
+ * Fetch recent signed `kind:2005` `seed-status` events across the catalog so
+ * `/seed` credits real `nf pledge` / `nf seed` guardians alongside publishers.
+ */
+export function useCatalogSeedingStatuses(limit = 1000): ParsedSeedingStatus[] {
+  const [statuses, setStatuses] = useState<ParsedSeedingStatus[]>([]);
+  const [relaysEpoch, setRelaysEpoch] = useState(0);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onRelaysChanged = () => setRelaysEpoch((v) => v + 1);
+    window.addEventListener(RELAYS_CHANGED_EVENT, onRelaysChanged);
+    return () => window.removeEventListener(RELAYS_CHANGED_EVENT, onRelaysChanged);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const relays = loadRelays();
+    (async () => {
+      const events = await withSharedRelayPool(relays, 6000, async (sharedPool, opened) => {
+        if (cancelled || opened === 0) return [] as Event[];
+        return sharedPool.query({ kinds: [SEEDING_STATUS_KIND], limit }).catch(() => [] as Event[]);
+      });
+      if (cancelled || events.length === 0) return;
+      const parsed = events
+        .filter((e) => !e.tags.some((t) => t[0] === "source" && t[1] === TRACKER_SCRAPE_SOURCE))
+        .map(parseSeedingStatusEvent)
+        .filter((e): e is ParsedSeedingStatus => e !== null);
+      if (!cancelled) setStatuses(parsed);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [limit, relaysEpoch]);
+
+  return statuses;
 }
 
 // ---------------------------------------------------------------------------
@@ -2077,22 +2163,14 @@ async function loadPublisherLightning(
   if (profileCache.has(key)) return profileCache.get(key) ?? null;
 
   const relays = loadRelays();
-  const socialRelays =
-    typeof window !== "undefined" && window.location.hostname.endsWith(".onion")
-      ? relays
-      : [...new Set([...relays, "wss://relay.damus.io", "wss://relay.primal.net"])];
-  const pool = new RelayPool(socialRelays, { timeoutMs: 4000 });
-  try {
-    await pool.connect();
-  } catch {
-    /* partial */
-  }
-  if (pool.connectedRelays.length === 0) {
-    pool.close();
-    return null;
-  }
-  const events = await pool.query({ kinds: [0], authors: [pubkey] });
-  pool.close();
+  const socialRelays = allowPublicSocialRelays(relays)
+    ? [...new Set([...relays, "wss://relay.damus.io", "wss://relay.primal.net"])]
+    : relays;
+  const events = await withSharedRelayPool(socialRelays, 4000, async (sharedPool, opened) => {
+    if (opened === 0) return null;
+    return sharedPool.query({ kinds: [0], authors: [pubkey] });
+  });
+  if (!events) return null;
   const latest = events
     .filter((e) => e.pubkey.toLowerCase() === key)
     .sort((a, b) => b.created_at - a.created_at)[0];
@@ -2166,19 +2244,14 @@ export async function fetchProfileNames(
   if (missing.length === 0) return result;
 
   const relays = loadRelays();
-  const socialRelays =
-    typeof window !== "undefined" && window.location.hostname.endsWith(".onion")
-      ? relays
-      : [...new Set([...relays, "wss://relay.damus.io", "wss://relay.primal.net"])];
-  const pool = new RelayPool(socialRelays, { timeoutMs: 4500 });
-  try {
-    try {
-      await pool.connect();
-    } catch {
-      /* partial */
-    }
-    if (pool.connectedRelays.length === 0) return result;
-    const events = await pool.query({ kinds: [0], authors: missing, limit: missing.length * 2 });
+  const socialRelays = allowPublicSocialRelays(relays)
+    ? [...new Set([...relays, "wss://relay.damus.io", "wss://relay.primal.net"])]
+    : relays;
+  const events = await withSharedRelayPool(socialRelays, 4500, async (sharedPool, opened) => {
+    if (opened === 0) return [] as Event[];
+    return sharedPool.query({ kinds: [0], authors: missing, limit: missing.length * 2 });
+  });
+  if (events.length > 0) {
     const latestByAuthor = new Map<string, Event>();
     for (const ev of events) {
       const pk = ev.pubkey.toLowerCase();
@@ -2215,8 +2288,6 @@ export async function fetchProfileNames(
         /* malformed kind:0 JSON */
       }
     }
-  } finally {
-    pool.close();
   }
   return result;
 }
@@ -2240,51 +2311,40 @@ export function useModelPublishers(
     if (!hash && !id) return;
     let cancelled = false;
     const relays = loadRelays();
-    const pool = new RelayPool(relays, { timeoutMs: 6000 });
 
     (async () => {
-      try {
-        try {
-          await pool.connect();
-        } catch {
-          /* partial relay availability */
-        }
-        if (cancelled || pool.connectedRelays.length === 0) return;
-
+      const batches = await withSharedRelayPool(relays, 6000, async (sharedPool, opened) => {
+        if (cancelled || opened === 0) return null;
         const queries: Promise<Event[]>[] = [];
         if (hash) {
-          queries.push(pool.query({ kinds: [2003], ["#" + modelLookupTag(hash)]: [hash], limit: 25 }).catch(() => []));
+          queries.push(sharedPool.query({ kinds: [2003], ["#" + modelLookupTag(hash)]: [hash], limit: 25 }).catch(() => []));
         }
         if (id) {
-          queries.push(pool.query({ kinds: [2003], "#d": [id], limit: 25 }).catch(() => []));
+          queries.push(sharedPool.query({ kinds: [2003], "#d": [id], limit: 25 }).catch(() => []));
         }
+        return Promise.all(queries);
+      });
+      if (cancelled || !batches) return;
+      const raw = batches.flat();
+      const parsed = parseAll(raw).filter((m) => Boolean(m.event.sig));
+      if (parsed.length === 0) return;
 
-        const batches = await Promise.all(queries);
-        if (cancelled) return;
-        const raw = batches.flat();
-        const parsed = parseAll(raw).filter((m) => Boolean(m.event.sig));
-        if (parsed.length === 0) return;
-
-        // Keep newest signed event per (pubkey, infoHashHex)
-        const byPair = new Map<string, ParsedModelEvent>();
-        for (const m of parsed) {
-          const key = `${m.event.pubkey.toLowerCase()}:${m.infoHashHex.toLowerCase()}`;
-          const prev = byPair.get(key);
-          if (!prev || m.event.created_at > prev.event.created_at) {
-            byPair.set(key, m);
-          }
+      // Keep newest signed event per (pubkey, infoHashHex)
+      const byPair = new Map<string, ParsedModelEvent>();
+      for (const m of parsed) {
+        const key = `${m.event.pubkey.toLowerCase()}:${m.infoHashHex.toLowerCase()}`;
+        const prev = byPair.get(key);
+        if (!prev || m.event.created_at > prev.event.created_at) {
+          byPair.set(key, m);
         }
-        if (!cancelled) {
-          setEvents(Array.from(byPair.values()));
-        }
-      } finally {
-        pool.close();
+      }
+      if (!cancelled) {
+        setEvents(Array.from(byPair.values()));
       }
     })();
 
     return () => {
       cancelled = true;
-      pool.close();
     };
   }, [hash, id]);
 

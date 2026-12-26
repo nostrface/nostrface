@@ -10,7 +10,7 @@
  *    spamming tiny files or piling onto already-saturated swarms.
  *  - Supports `30d` rolling window (default) and `all` time.
  */
-import type { ParsedModelEvent } from "@nostrface/core";
+import type { ParsedModelEvent, ParsedSeedingStatus } from "@nostrface/core";
 import type { ModelHealth } from "./health";
 
 export const OFFICIAL_INDEXER_PUBKEYS = new Set<string>([
@@ -63,6 +63,8 @@ export function computeGuardianLeaderboard(
     window: LeaderboardWindow;
     nowSec?: number;
     limit?: number;
+    /** Signed kind:2005 seed-status events from active guardians (nf pledge / nf seed). */
+    seedingStatuses?: readonly ParsedSeedingStatus[];
   },
 ): LeaderboardResult {
   const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
@@ -70,11 +72,7 @@ export function computeGuardianLeaderboard(
   const limit = opts.limit ?? 8;
 
   const byPubkey = new Map<string, GuardianStats>();
-
-  for (const { m, health } of rows) {
-    if (cutoffSec > 0 && m.event.created_at < cutoffSec) continue;
-    const pk = m.event.pubkey.toLowerCase();
-    if (!pk) continue;
+  const ensureStat = (pk: string): GuardianStats => {
     let cur = byPubkey.get(pk);
     if (!cur) {
       cur = {
@@ -90,6 +88,54 @@ export function computeGuardianLeaderboard(
       };
       byPubkey.set(pk, cur);
     }
+    return cur;
+  };
+
+  // Deduplicate rows by infoHashHex within indexer and community buckets so duplicate
+  // kind:2003 re-announcements of the same infohash (self-spam or copycats) cannot
+  // double-farm or hijack rescueScore, while keeping the Official Indexer's pinned tally exact.
+  const seenIndexerHashes = new Set<string>();
+  const canonicalCommunityByHash = new Map<string, LeaderboardRowInput>();
+  const canonicalByHash = new Map<string, LeaderboardRowInput>();
+
+  for (const r of rows) {
+    const h = r.m.infoHashHex.toLowerCase();
+    const pk = r.m.event.pubkey.toLowerCase();
+    if (!pk || !h) continue;
+
+    const prevAny = canonicalByHash.get(h);
+    if (!prevAny || (OFFICIAL_INDEXER_PUBKEYS.has(prevAny.m.event.pubkey.toLowerCase()) && !OFFICIAL_INDEXER_PUBKEYS.has(pk))) {
+      canonicalByHash.set(h, r);
+    }
+
+    if (OFFICIAL_INDEXER_PUBKEYS.has(pk)) {
+      if (seenIndexerHashes.has(h)) continue;
+      seenIndexerHashes.add(h);
+      if (cutoffSec > 0 && r.m.event.created_at < cutoffSec) continue;
+      const cur = ensureStat(pk);
+      cur.archives += 1;
+      cur.totalBytes += r.m.totalSize;
+      cur.totalSeeders += r.health.seeders;
+      if (r.health.seeders > 0) {
+        cur.liveSwarms += 1;
+        cur.liveBytes += r.m.totalSize;
+        cur.rescueScore += swarmRescuePoints(r.m.totalSize, r.health.seeders);
+        if (r.health.seeders <= 2) cur.endangeredSaved += 1;
+      }
+    } else {
+      const prevComm = canonicalCommunityByHash.get(h);
+      // Earliest original community publisher wins canonical manifest ownership
+      if (!prevComm || r.m.event.created_at < prevComm.m.event.created_at) {
+        canonicalCommunityByHash.set(h, r);
+      }
+    }
+  }
+
+  for (const { m, health } of canonicalCommunityByHash.values()) {
+    if (cutoffSec > 0 && m.event.created_at < cutoffSec) continue;
+    const pk = m.event.pubkey.toLowerCase();
+    if (!pk) continue;
+    const cur = ensureStat(pk);
 
     cur.archives += 1;
     cur.totalBytes += m.totalSize;
@@ -101,6 +147,62 @@ export function computeGuardianLeaderboard(
       cur.rescueScore += swarmRescuePoints(m.totalSize, health.seeders);
       if (health.seeders <= 2) {
         cur.endangeredSaved += 1;
+      }
+    }
+  }
+
+  // Credit verified kind:2005 seed-status guardians (`nf pledge` / `nf seed`) on
+  // Rescuers & Disk Live tabs when backed by tracker-confirmed `health.seeders > 0`.
+  if (opts.tab !== "publishers" && opts.seedingStatuses && opts.seedingStatuses.length > 0) {
+    const latestByPair = new Map<string, ParsedSeedingStatus>();
+    for (const st of opts.seedingStatuses) {
+      const pk = st.event.pubkey.toLowerCase();
+      const h = st.infoHashHex.toLowerCase();
+      if (!pk || !h) continue;
+      const key = `${pk}:${h}`;
+      const prev = latestByPair.get(key);
+      if (!prev || st.event.created_at > prev.event.created_at) {
+        latestByPair.set(key, st);
+      }
+    }
+
+    // Group active seeders per infohash and cap credited guardians to `health.seeders` slots
+    const guardiansByHash = new Map<string, ParsedSeedingStatus[]>();
+    for (const st of latestByPair.values()) {
+      const isStopped = st.event.tags.some((t) => t[0] === "status" && t[1] === "stopped");
+      if (isStopped) continue;
+      if (cutoffSec > 0 && st.event.created_at < cutoffSec) continue;
+      const h = st.infoHashHex.toLowerCase();
+      const list = guardiansByHash.get(h) ?? [];
+      list.push(st);
+      guardiansByHash.set(h, list);
+    }
+
+    for (const [h, list] of guardiansByHash) {
+      const rowEntry = canonicalByHash.get(h);
+      if (!rowEntry || rowEntry.health.seeders <= 0) continue;
+      const manifestAuthor = rowEntry.m.event.pubkey.toLowerCase();
+      // Earliest sustained guardians get slot priority up to tracker-confirmed seeder count
+      const sorted = [...list].sort((a, b) => a.event.created_at - b.event.created_at);
+      let slotsLeft = rowEntry.health.seeders;
+      for (const st of sorted) {
+        if (slotsLeft <= 0) break;
+        const pk = st.event.pubkey.toLowerCase();
+        // Avoid double-counting if this guardian was already credited above as the manifest author
+        if (pk === manifestAuthor && !(cutoffSec > 0 && rowEntry.m.event.created_at < cutoffSec)) {
+          slotsLeft -= 1;
+          continue;
+        }
+        slotsLeft -= 1;
+        const cur = ensureStat(pk);
+        cur.liveSwarms += 1;
+        cur.liveBytes += rowEntry.m.totalSize;
+        cur.totalBytes += rowEntry.m.totalSize;
+        cur.totalSeeders += 1;
+        cur.rescueScore += swarmRescuePoints(rowEntry.m.totalSize, rowEntry.health.seeders);
+        if (rowEntry.health.seeders <= 2) {
+          cur.endangeredSaved += 1;
+        }
       }
     }
   }

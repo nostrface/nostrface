@@ -106,4 +106,38 @@ describe("kind: 2006 weight patches & QR safetensors", () => {
     expect(parseWeightPatchEvent(tampered)).toBeNull();
     expect(() => parseSafetensorsHeader(new Uint8Array([1, 2, 3]))).toThrow();
   });
+
+  it("rejects float offsets, overlapping data_offsets, and shape*dtype byte mismatches", () => {
+    const mkRaw = (headerObj: Record<string, unknown>, payloadBytes = 32): Uint8Array => {
+      const hb = new TextEncoder().encode(JSON.stringify(headerObj));
+      const out = new Uint8Array(8 + hb.length + payloadBytes);
+      new DataView(out.buffer).setUint32(0, hb.length, true);
+      out.set(hb, 8);
+      return out;
+    };
+
+    // Float offset
+    expect(() =>
+      parseSafetensorsHeader(
+        mkRaw({ t: { dtype: "F32", shape: [4], data_offsets: [0.5, 16.5] } }),
+      ),
+    ).toThrow(/Malformed safetensors descriptor|data_offsets/i);
+
+    // shape * dtypeBytes (4 * 4 = 16) != byteLength (8)
+    expect(() =>
+      parseSafetensorsHeader(
+        mkRaw({ t: { dtype: "F32", shape: [4], data_offsets: [0, 8] } }),
+      ),
+    ).toThrow(/does not match|mismatch/i);
+
+    // Overlapping tensor byte ranges [0, 16] and [8, 24]
+    expect(() =>
+      parseSafetensorsHeader(
+        mkRaw({
+          a: { dtype: "F32", shape: [4], data_offsets: [0, 16] },
+          b: { dtype: "F32", shape: [4], data_offsets: [8, 24] },
+        }),
+      ),
+    ).toThrow(/overlap/i);
+  });
 });

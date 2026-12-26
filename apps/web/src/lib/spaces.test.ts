@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Event as NostrEvent } from "nostr-tools";
+import { finalizeEvent, generateSecretKey, getPublicKey, type Event as NostrEvent } from "nostr-tools/pure";
 import {
   NAMED_NSITE_KIND,
   bestEvalVariantForBudget,
@@ -12,30 +12,35 @@ import {
   resolveSpacesWithClaimHandoff,
 } from "./spaces";
 
-const MIRROR_PUBKEY = "a".repeat(64);
-const LAB_PUBKEY = "b".repeat(64);
+const MIRROR_SK = generateSecretKey();
+const LAB_SK = generateSecretKey();
+const MIRROR_PUBKEY = getPublicKey(MIRROR_SK);
+const LAB_PUBKEY = getPublicKey(LAB_SK);
 const HASH_A = "1".repeat(64);
 const HASH_B = "2".repeat(64);
 
-function makeSpaceEvent(overrides: Partial<NostrEvent> = {}): NostrEvent {
-  return {
-    id: "e".repeat(64),
-    pubkey: MIRROR_PUBKEY,
-    created_at: 1766300000,
-    kind: NAMED_NSITE_KIND,
-    tags: [
-      ["d", "local-llm-lb"],
-      ["source", "hf:OpenEvals/local-llm-leaderboard"],
-      ["mirror", "true"],
-      ["title", "Local LLM Leaderboard"],
-      ["server", "https://blossom.primal.net"],
-      ["path", "/index.html", HASH_A],
-      ["path", "/index.json", HASH_B],
-    ],
-    content: "",
-    sig: "0".repeat(128),
-    ...overrides,
-  };
+function makeSpaceEvent(
+  overrides: Partial<NostrEvent> = {},
+  sk: Uint8Array = MIRROR_SK,
+): NostrEvent {
+  const signed = finalizeEvent(
+    {
+      created_at: overrides.created_at ?? 1766300000,
+      kind: overrides.kind ?? NAMED_NSITE_KIND,
+      tags: overrides.tags ?? [
+        ["d", "local-llm-lb"],
+        ["source", "hf:OpenEvals/local-llm-leaderboard"],
+        ["mirror", "true"],
+        ["title", "Local LLM Leaderboard"],
+        ["server", "https://blossom.primal.net"],
+        ["path", "/index.html", HASH_A],
+        ["path", "/index.json", HASH_B],
+      ],
+      content: overrides.content ?? "",
+    },
+    sk,
+  );
+  return { ...signed, ...overrides };
 }
 
 describe("NIP-5A Static Spaces", () => {
@@ -66,22 +71,27 @@ describe("NIP-5A Static Spaces", () => {
       makeSpaceEvent({ tags: [["d", "invalid_tag"], ["path", "/index.html", HASH_A]] }),
     );
     expect(badD).toBeNull();
+
+    // Reject forged/tampered signature
+    const forged = makeSpaceEvent({ sig: "0".repeat(128) });
+    expect(parseSpaceEvent(forged)).toBeNull();
   });
 
   it("prefers claimed lab pubkey over mirrored event automatically", () => {
-    const mirrorEv = parseSpaceEvent(makeSpaceEvent({ created_at: 1766300100 }))!;
+    const mirrorEv = parseSpaceEvent(makeSpaceEvent({ created_at: 1766300100 }, MIRROR_SK))!;
     const labEv = parseSpaceEvent(
-      makeSpaceEvent({
-        id: "f".repeat(64),
-        pubkey: LAB_PUBKEY,
-        created_at: 1766300050, // even if older, verified lab wins!
-        tags: [
-          ["d", "local-llm-lb"],
-          ["source", "hf:OpenEvals/local-llm-leaderboard"],
-          ["title", "Local LLM Leaderboard (Official)"],
-          ["path", "/index.html", HASH_A],
-        ],
-      }),
+      makeSpaceEvent(
+        {
+          created_at: 1766300050, // even if older, verified lab wins!
+          tags: [
+            ["d", "local-llm-lb"],
+            ["source", "hf:OpenEvals/local-llm-leaderboard"],
+            ["title", "Local LLM Leaderboard (Official)"],
+            ["path", "/index.html", HASH_A],
+          ],
+        },
+        LAB_SK,
+      ),
     )!;
 
     // Without claim: mirrored event is active
@@ -229,15 +239,16 @@ describe("NIP-5A Static Spaces", () => {
 
     // Unrelated kind:35128 Nsites without hf: source are filtered out of /spaces
     const strayNsite = parseSpaceEvent(
-      makeSpaceEvent({
-        id: "9".repeat(64),
-        pubkey: "c".repeat(64),
-        tags: [
-          ["d", "sh-viewer"],
-          ["source", "nostr://npub1foo/seedhammer"],
-          ["path", "/index.html", HASH_A],
-        ],
-      }),
+      makeSpaceEvent(
+        {
+          tags: [
+            ["d", "sh-viewer"],
+            ["source", "nostr://npub1foo/seedhammer"],
+            ["path", "/index.html", HASH_A],
+          ],
+        },
+        generateSecretKey(),
+      ),
     )!;
     const filtered = resolveSpacesWithClaimHandoff([strayNsite], {});
     expect(filtered.every((s) => s.dTag !== "sh-viewer")).toBe(true);

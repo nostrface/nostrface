@@ -4,6 +4,30 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
+## v0.7.1 (2026-12-26) — Full-Stack Security, Protocol Parity, Supply-Chain & UX Hardening (`nostrface`, `nf-rs` & `nf-go` Unified `v0.7.1`)
+
+### Archiver, Relay & Supply-Chain Security Hardening
+- **Archiver SSRF & official-key `kind:2005`/`kind:2003` anti-forgery (`scripts/hf-archiver.mjs`, `scripts/magnet-metadata.mjs`)**: Restrict `/scrape` `kind:2005` signing strictly to trusted `DEFAULT_TRACKERS` (ignoring caller-supplied `trackers`), enforce pre-flight `resolveSafeTrackerHost` DNS/private-IP guards + `redirect: "manual"` on HTTP and UDP tracker announces, validate magnet `ws=` WebSeed URLs (`assertPublicUrl`), bound `ipBuckets` & `scrapeCache`, and trust `CF-Connecting-IP`/`X-Forwarded-For` only from loopback reverse proxies.
+- **Zero-disk worker resilience (`scripts/hf-hash-worker.mjs`, `scripts/sync-hf-spaces.mjs`)**: Strip `Authorization: Bearer $HF_TOKEN` on cross-origin redirects, validate redirect target IPs, bound `200 OK` responses when an upstream ignores `Range` (`readBoundedBuffer`), catch prefetched chunk rejections in `orderedChunks`, route `sync-hf-spaces.mjs` snapshot/resolve fetches through `safeFetchManualRedirects`, and enable `enforcePublicCaps` by default.
+- **Fail-closed `install.sh` & verified CLI bundle (`apps/web/public/install.sh`, `scripts/build-cli-bundle.sh`)**: Require `SHA256SUMS` verification (`sha256sum` / `shasum` / `openssl`) across Rust, Go, and Node tarball (`nostrface-cli.tar.gz`) installs — failing closed on missing/404 `SHA256SUMS` or missing checksum entries.
+- **Relay & Tor mirror defense-in-depth (`server/relay/src/index.ts`, `deploy/tor-mirror/nginx.conf`, `apps/web/worker.ts`)**: Add per-IP concurrent WebSocket caps (`64`) and message-rate limits (`300 / 10s`) on `server/relay`, verify Schnorr signatures on Worker SSR `kind:0` and `spaces.ts` `kind:35128` events, verify HF org README claims before issuing green `/badge/org/*.svg` badges, and add full `Content-Security-Policy` + `X-Frame-Options: DENY` inheritance across all `.onion` nginx locations.
+
+### Protocol Integrity & Unified CLI Parity (`@nostrface/cli`, `nf-rs` & `nf-go` `v0.7.1`)
+- **Real piece hashing on `/publish` (`packages/core`, `Publish.tsx`, `nf-rs`)**: Stream piece-aligned BEP-3 SHA-1 `pieces` (`hashBlobsPiecesAsync`) when publishing local files in the browser instead of a 20-byte placeholder, and place BEP-19 `url-list` at the metainfo root dictionary across TS and Rust.
+- **Strict `--author` pinning & publisher precedence (`apps/cli`, `nf-rs`, `nf-go`)**: Route `nf-rs` `nf run` through `resolve_model_event` (honoring `--author` / `NF_TRUSTED_AUTHORS` and `OFFICIAL_NOSTRFACE_PUBKEY`), enforce `--author` on infohash targets in `apps/cli` & `nf-go`, and add official-key + WoT precedence to `apps/cli` `nf serve`.
+- **Native CLI parity & hardening (`nf-rs v0.7.1`, `nf-go v0.7.1`, `apps/cli v0.7.1`)**:
+  - Implement SOCKS5/SOCKS5h/HTTP `--nostr-proxy` tunneling in `nf-rs` (`RelayPool` + `ureq`) and suppress background 24h update checks whenever `--nostr-proxy` is configured across `nf-rs` and `nf-go`.
+  - Fix `nf-rs`: prepend `resolve_nf_binary()` in `nf pledge` launchd/systemd autostart, walk subdirectories recursively in `nf publish`, deduplicate identical `pieces_root` keys in BEP-52 `piece layers`, block `../` shard traversal in `nf patch apply` (`model.safetensors.index.json`), align default `nf pull` output dir to `./<org>/<name>`, and require live tracker verification on `nf scrape --publish`.
+  - Bring `nf-rs` & `nf-go` `parse_model_event` to full OpenFace / `btmh` / `base_model` tag parity, validate full Monero Base58 + Keccak-256 checksums in `nf profile --xmr`, verify `.part` SHA-256 before `rename`, cap bencode recursion depth (`64`), validate non-overlapping `safetensors` `data_offsets` & `shape × dtype` bounds, quote/sanitize `.Modelfile.nostrface` `FROM` paths, and standardize Torznab `<torznab:attr>` XML + `/api/torznab`.
+
+### Web Performance, Accessibility & CI Gate
+- **Shared `RelayPool` & `Strict Relay Isolation` (`feed.ts`, `store.ts`, `Settings.tsx`, `TopNavBar.tsx`)**: Multiplex concurrent page hooks over a reference-counted `RelayPool` (eliminating 20+ duplicate WebSocket handshakes per page), sync filtered-query relay activity to `TopNavBar`, fall back to `wss://relay.nostrface.co` in local Vite dev, and add a `Strict Relay Isolation` privacy toggle gating third-party profile/social relays.
+- **Universal & bounded `ParquetViewer` (`ParquetViewer.tsx`)**: Add direct CORS `Range` fallback (working in Vite dev and static NIP-5A Nsites), cap initial preview to 32 columns and 16 MiB Range budget per shard, and cap native `<select>` shard options.
+- **Honest telemetry, UX & a11y (`Home.tsx`, `Seed.tsx`, `Donate.tsx`, `Spaces.tsx`, `ModelDetail.tsx`, `Swarm3D.tsx`, `CatalogTree.tsx`, `PandoraCanopy.tsx`, `guides.ts`)**: Verify Schnorr sigs before rendering `SIG VALID` on `Home.tsx`, credit verified `kind:2005` seeders on `/seed` Community Guardians, fix `/seed` SI GB budget math & light-mode contrast, fix `%20` URI encoding + ARIA roving tabs + offline rate notices on `/donate`, gate `nf run` snippets to runnable LLM formats, switch `Swarm3D` to on-demand rendering under `prefers-reduced-motion: reduce`, add focus outlines & `aria-label`s on `PandoraCanopy`, and fix CLI flags across all 6 guide locales.
+- **CI & Worker typecheck (`.github/workflows/ci.yml`, `tsconfig.worker.json`)**: Add GitHub Actions CI running builds, `worker.ts` + SPA typechecking, and all `@nostrface/core`, `@nostrface/relay` (all 4 test files), `@nostrface/cli`, and `@nostrface/web` test suites.
+
+---
+
 ## v0.7.0 (2026-12-25) — Zero-Download Parquet Viewer, NKIP-0002 Monero Xaps, NIP-5A Spaces, Weight X-Ray, Security Hardening & Native CLIs `v0.6.0`
 
 ### Zero-Download Parquet Dataset Viewer (`527` Live Datasets)

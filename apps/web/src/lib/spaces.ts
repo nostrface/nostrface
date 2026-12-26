@@ -2,7 +2,7 @@
  * Decentralized Static Spaces (NIP-5A kind:35128) + Mirror-First / Claim-Later Handoff
  * + OpenEvals/local-llm-leaderboard Local Index integration.
  */
-import type { Event as NostrEvent } from "nostr-tools";
+import { verifyEvent, type Event as NostrEvent } from "nostr-tools/pure";
 import { SimplePool } from "nostr-tools/pool";
 import { loadRelays } from "./store";
 import { extractDeclaredLabPubkeys, fetchUpstreamLabClaim } from "./publishers";
@@ -217,7 +217,23 @@ export function parseHfSourceTag(source: string | null): { repoId: string; org: 
 
 export function parseSpaceEvent(ev: NostrEvent): ParsedSpaceEvent | null {
   if (!ev || ev.kind !== NAMED_NSITE_KIND || !HEX64_RE.test(ev.pubkey || "")) return null;
+  if (!ev.id || !HEX64_RE.test(ev.id) || !ev.sig || ev.sig.length !== 128) return null;
   const tags = Array.isArray(ev.tags) ? ev.tags : [];
+  try {
+    // Strip nostr-tools cached [verifiedSymbol] so mutated/deserialized events always undergo real Schnorr verification
+    const rawForVerify: NostrEvent = {
+      id: ev.id,
+      pubkey: ev.pubkey,
+      created_at: ev.created_at,
+      kind: ev.kind,
+      tags,
+      content: typeof ev.content === "string" ? ev.content : "",
+      sig: ev.sig,
+    };
+    if (!verifyEvent(rawForVerify)) return null;
+  } catch {
+    return null;
+  }
   const first = (name: string): string | null => {
     const hit = tags.find((t) => t[0] === name && typeof t[1] === "string" && t[1].trim() !== "");
     return hit ? hit[1].trim() : null;

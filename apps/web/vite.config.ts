@@ -31,6 +31,12 @@ function loadActiveLineageJson(): string {
 
 export default defineConfig(({ command }) => ({
   server: {
+    host: "127.0.0.1",
+    cors: false,
+    fs: {
+      strict: true,
+      deny: [".env", ".env.*", "*.{crt,pem,key}", ".dev.vars", "data/**"],
+    },
     proxy: {
       "/api/archive": {
         target: ["http:", "//", "127.0.0.1:7778"].join(""),
@@ -38,6 +44,10 @@ export default defineConfig(({ command }) => ({
         rewrite: (p) => p.replace(/^\/api\/archive/, "/archive"),
       },
     },
+  },
+  preview: {
+    host: "127.0.0.1",
+    cors: false,
   },
   plugins: [
     react(),

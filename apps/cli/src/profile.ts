@@ -12,7 +12,100 @@ import { decodeSecretKey } from "./nsec.js";
 export const NIP_A3_KIND = 10133;
 
 const LUD16_RE = /^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const BASE58_RE = /^[123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz]+$/;
+const BASE58_MAP = new Map<string, bigint>(
+  Array.from(BASE58_ALPHABET).map((ch, idx) => [ch, BigInt(idx)]),
+);
+const ENCODED_BLOCK_SIZES = [0, 2, 3, 5, 6, 7, 9, 10, 11];
+
+const KECCAK_RC: readonly bigint[] = [
+  0x0000000000000001n, 0x0000000000008082n, 0x800000000000808an, 0x8000000080008000n,
+  0x000000000000808bn, 0x0000000080000001n, 0x8000000080008081n, 0x8000000000008009n,
+  0x000000000000008an, 0x0000000000000088n, 0x0000000080008009n, 0x000000008000000an,
+  0x000000008000808bn, 0x800000000000008bn, 0x8000000000008089n, 0x8000000000008003n,
+  0x8000000000008002n, 0x8000000000000080n, 0x000000000000800an, 0x800000008000000an,
+  0x8000000080008081n, 0x8000000000008080n, 0x0000000080000001n, 0x8000000080008008n,
+];
+const KECCAK_ROTC = [1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44];
+const KECCAK_PILN = [10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1];
+const MASK64 = 0xffffffffffffffffn;
+
+function rotl64(x: bigint, s: number): bigint {
+  const b = BigInt(s);
+  return ((x << b) | (x >> (64n - b))) & MASK64;
+}
+
+function keccak256(input: Uint8Array): Uint8Array {
+  const rate = 136;
+  const state = new Array<bigint>(25).fill(0n);
+  const padLen = rate - (input.length % rate);
+  const padded = new Uint8Array(input.length + padLen);
+  padded.set(input);
+  padded[input.length] ^= 0x01;
+  padded[padded.length - 1] ^= 0x80;
+  const bc = new Array<bigint>(5);
+  for (let off = 0; off < padded.length; off += rate) {
+    for (let i = 0; i < 17; i++) {
+      let lane = 0n;
+      for (let b = 0; b < 8; b++) lane |= BigInt(padded[off + i * 8 + b]) << BigInt(8 * b);
+      state[i] ^= lane;
+    }
+    for (let round = 0; round < 24; round++) {
+      for (let x = 0; x < 5; x++) bc[x] = state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20];
+      for (let x = 0; x < 5; x++) {
+        const t = bc[(x + 4) % 5] ^ rotl64(bc[(x + 1) % 5], 1);
+        for (let y = 0; y < 25; y += 5) state[y + x] ^= t;
+      }
+      let t = state[1];
+      for (let i = 0; i < 24; i++) {
+        const j = KECCAK_PILN[i];
+        bc[0] = state[j];
+        state[j] = rotl64(t, KECCAK_ROTC[i]);
+        t = bc[0];
+      }
+      for (let y = 0; y < 25; y += 5) {
+        for (let x = 0; x < 5; x++) bc[x] = state[y + x];
+        for (let x = 0; x < 5; x++) state[y + x] ^= ~bc[(x + 1) % 5] & bc[(x + 2) % 5] & MASK64;
+      }
+      state[0] ^= KECCAK_RC[round];
+    }
+  }
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 4; i++) {
+    for (let b = 0; b < 8; b++) out[i * 8 + b] = Number((state[i] >> BigInt(8 * b)) & 0xffn);
+  }
+  return out;
+}
+
+function decodeMoneroBase58(addr: string): Uint8Array | null {
+  const fullBlocks = Math.floor(addr.length / 11);
+  const remChars = addr.length % 11;
+  const remBytes = ENCODED_BLOCK_SIZES.indexOf(remChars);
+  if (remBytes === -1) return null;
+  const out = new Uint8Array(fullBlocks * 8 + remBytes);
+  let outPos = 0;
+  const decodeBlock = (chunk: string, byteLen: number): boolean => {
+    let num = 0n;
+    for (let i = 0; i < chunk.length; i++) {
+      const d = BASE58_MAP.get(chunk[i]);
+      if (d === undefined) return false;
+      num = num * 58n + d;
+    }
+    if (num >= 1n << BigInt(byteLen * 8)) return false;
+    for (let i = byteLen - 1; i >= 0; i--) {
+      out[outPos + i] = Number(num & 0xffn);
+      num >>= 8n;
+    }
+    outPos += byteLen;
+    return true;
+  };
+  for (let b = 0; b < fullBlocks; b++) {
+    if (!decodeBlock(addr.slice(b * 11, b * 11 + 11), 8)) return null;
+  }
+  if (remChars > 0 && !decodeBlock(addr.slice(fullBlocks * 11), remBytes)) return null;
+  return out;
+}
 
 export function isValidLud16(addr: string): boolean {
   return LUD16_RE.test(addr.trim());
@@ -24,6 +117,22 @@ export function isValidMoneroAddressShape(addr: string): boolean {
   if (s.length === 95 && (s.startsWith("4") || s.startsWith("8"))) return true;
   if (s.length === 106 && s.startsWith("4")) return true;
   return false;
+}
+
+/** Full Monero mainnet Base58 + network-byte (18/42/19) + 4-byte Keccak-256 checksum validation. */
+export function isValidMoneroAddress(addr: string): boolean {
+  const s = addr.trim();
+  if (!isValidMoneroAddressShape(s)) return false;
+  const decoded = decodeMoneroBase58(s);
+  if (!decoded) return false;
+  const netByte = decoded[0];
+  const validNet =
+    (decoded.length === 69 && (netByte === 18 || netByte === 42)) ||
+    (decoded.length === 77 && netByte === 19);
+  if (!validNet) return false;
+  const hash = keccak256(decoded.subarray(0, decoded.length - 4));
+  const csum = decoded.subarray(decoded.length - 4);
+  return csum[0] === hash[0] && csum[1] === hash[1] && csum[2] === hash[2] && csum[3] === hash[3];
 }
 
 export function resolvePublisherKeyPath(explicit?: string): string {
@@ -133,9 +242,9 @@ export async function runProfile(opts: ProfileRunOptions): Promise<ProfileRunRes
   if (opts.lud16 !== undefined && !isValidLud16(opts.lud16)) {
     throw new Error(`profile: invalid Lightning address --lud16 "${opts.lud16}" (expected user@domain)`);
   }
-  if (opts.xmr !== undefined && !isValidMoneroAddressShape(opts.xmr)) {
+  if (opts.xmr !== undefined && !isValidMoneroAddress(opts.xmr)) {
     throw new Error(
-      "profile: invalid Monero mainnet address --xmr (expected 95-char 4.../8... or 106-char 4... base58)",
+      "profile: invalid Monero mainnet address --xmr (expected checksum-valid 95-char 4.../8... or 106-char 4... base58)",
     );
   }
   if (opts.website !== undefined && !opts.website.trim().startsWith("https://")) {
@@ -159,9 +268,11 @@ export async function runProfile(opts: ProfileRunOptions): Promise<ProfileRunRes
   const pool = new RelayPool(relays, { timeoutMs: 6000 });
   try {
     await pool.connect().catch(() => {});
-    const events = (await pool
-      .query({ kinds: [0, NIP_A3_KIND], authors: [pubkey], limit: 8 })
-      .catch(() => [])) as unknown as Event[];
+    const [k0Raw, a3Raw] = await Promise.all([
+      pool.query({ kinds: [0], authors: [pubkey], limit: 4 }).catch(() => []),
+      pool.query({ kinds: [NIP_A3_KIND], authors: [pubkey], limit: 4 }).catch(() => []),
+    ]);
+    const events = [...k0Raw, ...a3Raw] as unknown as Event[];
     for (const ev of events) {
       if (ev.pubkey.toLowerCase() !== pubkey.toLowerCase()) continue;
       if (ev.kind === 0 && (!latestK0 || ev.created_at > latestK0.created_at)) latestK0 = ev;

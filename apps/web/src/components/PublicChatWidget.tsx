@@ -830,13 +830,13 @@ export default function PublicChatWidget({
           type="button"
           onClick={() => openPublicChat(contextualChannel?.slug)}
           data-testid="public-chat-launcher"
-          className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-edge-strong bg-panel/95 px-3.5 py-2 font-mono text-xs font-semibold text-ink shadow-lg backdrop-blur hover:border-primary hover:text-primary transition-all cursor-pointer ow-glow"
+          className="pointer-events-auto inline-flex items-center gap-1.5 sm:gap-2 rounded-full border border-edge-strong bg-panel/95 px-2.5 py-2 sm:px-3.5 font-mono text-xs font-semibold text-ink shadow-lg backdrop-blur hover:border-primary hover:text-primary transition-all cursor-pointer ow-glow"
           aria-label={t("chat.nav.openAria")}
           title={t("chat.nav.openAria")}
         >
           <StatusDot state={connState} />
           <MessageSquare className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-          <span>{t("chat.launcher.label")}</span>
+          <span className="hidden sm:inline">{t("chat.launcher.label")}</span>
           <span className="hidden sm:inline text-[10px] font-normal text-ink-faint">
             {contextualChannel ? contextualChannel.fallbackLabel : "#general"}
           </span>

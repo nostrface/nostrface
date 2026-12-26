@@ -64,16 +64,20 @@ export default function Spaces() {
     try {
       const events = await fetchLiveSpaceEvents();
       setLiveEvents(events);
-      const orgs = [
-        ...PILOT_SPACES.map((p) => p.org),
-        ...events.map((e) => e.hfOrg).filter((o): o is string => Boolean(o)),
-      ];
-      const spaceIds = [
-        ...PILOT_SPACES.map((p) => p.repoId),
-        ...events.map((e) => e.hfRepoId).filter((r): r is string => Boolean(r)),
-      ];
-      const claims = await resolveSpaceOrgClaims(orgs, spaceIds);
-      setOrgClaims(claims);
+      // Only probe upstream HF READMEs for orgs/spaces that actually have a non-mirror
+      // candidate kind:35128 event on relays (prevents 7x 401 console errors & direct HF
+      // traffic when viewing mirrored pilot Spaces).
+      const candidateClaimEvents = events.filter((e) => !e.mirror);
+      if (candidateClaimEvents.length > 0) {
+        const orgs = candidateClaimEvents
+          .map((e) => e.hfOrg)
+          .filter((o): o is string => Boolean(o));
+        const spaceIds = candidateClaimEvents
+          .map((e) => e.hfRepoId)
+          .filter((r): r is string => Boolean(r));
+        const claims = await resolveSpaceOrgClaims(orgs, spaceIds);
+        setOrgClaims(claims);
+      }
     } finally {
       setLoading(false);
     }
@@ -127,7 +131,10 @@ export default function Spaces() {
       <Panel className="p-5 sm:p-6">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="space-y-1.5 min-w-0">
-            <div className="inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-widest text-primary">
+            <div
+              className="inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-widest text-primary"
+              title="NIP-5A (kind:35128): signed Nostr manifest mapping static SHA-256 Blossom files to an isolated *.nsite.lol subdomain"
+            >
               <Globe className="w-4 h-4" aria-hidden="true" />
               <span>NIP-5A NAMED NSITES // KIND:35128</span>
             </div>
@@ -341,6 +348,18 @@ export default function Spaces() {
           role="dialog"
           aria-modal="true"
           aria-label={`Claim ${claimTarget.title}`}
+          tabIndex={-1}
+          ref={(el) => {
+            if (el && !el.contains(document.activeElement)) {
+              el.focus();
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              setClaimTarget(null);
+            }
+          }}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setClaimTarget(null);
           }}

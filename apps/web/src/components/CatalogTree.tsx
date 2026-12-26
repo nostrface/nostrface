@@ -3194,40 +3194,53 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     const rightVec = new THREE.Vector3();
     const moveVec = new THREE.Vector3();
     let prevSearchKey = "";
+    const reducedMotionMq =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    let reducedMotion = Boolean(reducedMotionMq?.matches);
+    const onReducedMotionChange = (ev: MediaQueryListEvent) => {
+      reducedMotion = ev.matches;
+    };
+    reducedMotionMq?.addEventListener?.("change", onReducedMotionChange);
 
     const animate = (now: number) => {
       rafId = requestAnimationFrame(animate);
       const frameMs = now - lastTs;
       const dt = Math.min(0.05, frameMs / 1000);
       lastTs = now;
-      elapsedSec += dt;
-      if (currentSkin.id === "pandora-night") garden?.update(elapsedSec);
+      if (!reducedMotion) {
+        elapsedSec += dt;
+        if (currentSkin.id === "pandora-night") garden?.update(elapsedSec);
+      }
 
       // §3.4 weather & seasons: advance the engine at ~1 Hz, render the FX
       // every frame, and let weather fog density drive the scene fog + the
       // bark/leaf shader fog (sky palette stays skin-driven).
       const cyber = currentSkin.id === "cyber-mech-forest";
-      if (cyber) {
-        city?.update(elapsedSec);
-      } else if (currentSkin.id === "abyss-coral-forest") {
-        ocean?.update(elapsedSec, camera.position);
-      } else if (weatherInputRef.current) {
-        weatherClock += dt;
-        if (weatherClock - lastWeatherSec >= 1) {
-          lastWeatherSec = weatherClock;
-          weatherFrame = weatherEngine.advance(Date.now() / 1000, weatherInputRef.current);
+      if (!reducedMotion) {
+        if (cyber) {
+          city?.update(elapsedSec);
+        } else if (currentSkin.id === "abyss-coral-forest") {
+          ocean?.update(elapsedSec, camera.position);
+        } else if (weatherInputRef.current) {
+          weatherClock += dt;
+          if (weatherClock - lastWeatherSec >= 1) {
+            lastWeatherSec = weatherClock;
+            weatherFrame = weatherEngine.advance(Date.now() / 1000, weatherInputRef.current);
+          }
+          if (weatherFrame) {
+            const density = forestFogDensity(currentSkin, weatherFrame.fogDensity);
+            if (scene.fog instanceof THREE.FogExp2) scene.fog.density = density;
+            barkMat.uniforms.fogDensity.value = density;
+            leafMat.uniforms.fogDensity.value = density;
+            weatherFx.update(elapsedSec, weatherFrame);
+          }
         }
-        if (weatherFrame) {
-          const density = forestFogDensity(currentSkin, weatherFrame.fogDensity);
-          if (scene.fog instanceof THREE.FogExp2) scene.fog.density = density;
-          barkMat.uniforms.fogDensity.value = density;
-          leafMat.uniforms.fogDensity.value = density;
-          weatherFx.update(elapsedSec, weatherFrame);
-        }
+        holidayFx.update(elapsedSec, dt, camera.position, currentSkin.id !== "sunlit-forest");
       }
-      holidayFx.update(elapsedSec, dt, camera.position, currentSkin.id !== "sunlit-forest");
 
-      if (windOnRef.current) {
+      if (windOnRef.current && !reducedMotion) {
         // §3.4 wind strength (WIND_BY_SKY) modulates the sway clock
         windTime += dt * (weatherFrame ? 0.5 + weatherFrame.windStrength : 1);
         if (currentSkin.id === "sunlit-forest") meadow?.update(windTime);
@@ -3356,11 +3369,13 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       if (handoff !== null) controls.enabled = handoff;
 
  // §3.9 rescue FX pulse (endanger markers + recovery celebration)
-      rescueFx.update(elapsedSec);
+      if (!reducedMotion) {
+        rescueFx.update(elapsedSec);
+      }
 
  // §3.2 drift pollen particles along their flow arcs
  // (single BufferAttribute update — no per-frame allocation)
-      if (!cyber && pollenGeo && pollenParticles.length > 0) {
+      if (!reducedMotion && !cyber && pollenGeo && pollenParticles.length > 0) {
         const attr = pollenGeo.getAttribute("position") as THREE.BufferAttribute;
         const arr = attr.array as Float32Array;
         for (let i = 0; i < pollenParticles.length; i++) {
@@ -3413,6 +3428,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
 
     return () => {
       cancelAnimationFrame(rafId);
+      reducedMotionMq?.removeEventListener?.("change", onReducedMotionChange);
       raceView?.dispose();
       orbitView.current = beforeRace.current ?? { position: camera.position.clone(), target: controls.target.clone() };
       ro.disconnect();

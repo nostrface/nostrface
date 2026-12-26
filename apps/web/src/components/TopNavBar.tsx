@@ -30,7 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { isImportedLocalKey, isNip07Available, loadOrCreateLocalKey } from "@nostrface/core";
-import { loadRelays, probeRelay, RELAYS_CHANGED_EVENT } from "../lib/store";
+import { loadRelays, probeRelay, RELAY_ACTIVITY_EVENT, RELAYS_CHANGED_EVENT } from "../lib/store";
 import { getSocialRelation, setSocialGraphViewer, useSocialGraph } from "../lib/socialGraph";
 import { useProfile } from "../lib/profiles";
 import { coolName } from "../lib/coolName";
@@ -311,10 +311,21 @@ export default function TopNavBar() {
     const onChanged = () => {
       probeAll();
     };
+    const onActivity = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ online: number; total: number }>).detail;
+      if (!detail || cancelled) return;
+      setRelayStats((prev) => ({
+        online: Math.max(prev.online, detail.online),
+        total: detail.total || prev.total,
+        checking: false,
+      }));
+    };
     window.addEventListener(RELAYS_CHANGED_EVENT, onChanged);
+    window.addEventListener(RELAY_ACTIVITY_EVENT, onActivity);
     return () => {
       cancelled = true;
       window.removeEventListener(RELAYS_CHANGED_EVENT, onChanged);
+      window.removeEventListener(RELAY_ACTIVITY_EVENT, onActivity);
     };
   }, []);
 

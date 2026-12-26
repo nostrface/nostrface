@@ -8,6 +8,8 @@
  */
 
 import { createHash } from "node:crypto";
+import dns from "node:dns/promises";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parentPort } from "node:worker_threads";
@@ -29,6 +31,116 @@ function parseRetryAfterMs(res, fallbackMs = 65_000) {
   return fallbackMs;
 }
 
+function isPrivateOrReservedIp(rawIp) {
+  const ip = String(rawIp || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!ip) return true;
+  if (ip.startsWith("::ffff:")) {
+    const mapped = ip.slice(7);
+    if (net.isIPv4(mapped)) return isPrivateOrReservedIp(mapped);
+    const hexParts = mapped.split(":");
+    if (
+      hexParts.length === 2 &&
+      /^[0-9a-f]{1,4}$/.test(hexParts[0]) &&
+      /^[0-9a-f]{1,4}$/.test(hexParts[1])
+    ) {
+      const hi = parseInt(hexParts[0], 16);
+      const lo = parseInt(hexParts[1], 16);
+      return isPrivateOrReservedIp(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+    }
+    return true;
+  }
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split(".").map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    if (ip === "::" || ip === "::1") return true;
+    if (ip.startsWith("fc") || ip.startsWith("fd")) return true;
+    if (/^fe[89ab]/.test(ip)) return true;
+    if (ip.startsWith("ff")) return true;
+    return false;
+  }
+  return true;
+}
+
+const safeHostCache = new Map();
+async function assertSafeWorkerUrl(rawUrl) {
+  const u = new URL(rawUrl);
+  if (u.protocol !== "https:") {
+    throw new Error(`Disallowed worker fetch protocol "${u.protocol}"`);
+  }
+  if (u.username || u.password) {
+    throw new Error("Credentials in URL are not allowed");
+  }
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+    throw new Error(`Blocked internal hostname "${host}"`);
+  }
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) throw new Error(`Blocked private/reserved IP "${host}"`);
+    return u;
+  }
+  const now = Date.now();
+  const cached = safeHostCache.get(host);
+  if (cached && now - cached < 60_000) return u;
+  const addrs = await dns.lookup(host, { all: true, verbatim: true });
+  if (!Array.isArray(addrs) || addrs.length === 0) {
+    throw new Error(`DNS lookup returned no addresses for "${host}"`);
+  }
+  for (const rec of addrs) {
+    if (isPrivateOrReservedIp(rec.address)) {
+      throw new Error(`Blocked SSRF target "${host}" resolving to ${rec.address}`);
+    }
+  }
+  if (safeHostCache.size > 512) safeHostCache.clear();
+  safeHostCache.set(host, now);
+  return u;
+}
+
+function headersForTarget(originUrl, targetUrl, baseHeaders) {
+  const out = { ...(baseHeaders || {}) };
+  try {
+    if (new URL(originUrl).origin !== new URL(targetUrl).origin) {
+      delete out.Authorization;
+      delete out.authorization;
+    }
+  } catch {
+    delete out.Authorization;
+    delete out.authorization;
+  }
+  return out;
+}
+
+async function readBoundedBuffer(res, maxBytes) {
+  const cl = Number(res.headers?.get?.("content-length") || "0");
+  if (cl > maxBytes) {
+    try {
+      await res.body?.cancel?.();
+    } catch {
+      /* ignore */
+    }
+    throw new Error(`response Content-Length ${cl} exceeds chunk bound ${maxBytes}`);
+  }
+  if (!res.body) return Buffer.alloc(0);
+  const chunks = [];
+  let total = 0;
+  for await (const part of res.body) {
+    const buf = Buffer.isBuffer(part) ? part : Buffer.from(part);
+    total += buf.byteLength;
+    if (total > maxBytes) {
+      throw new Error(`streamed response exceeded chunk bound ${maxBytes} (upstream ignored Range)`);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total);
+}
+
 /**
  * Resolve Hugging Face 302 redirect ONCE per file to the underlying signed CDN / Xet URL
  * so multi-GB Range fetches don't hit huggingface.co's rate-limited redirect tier per chunk.
@@ -36,11 +148,12 @@ function parseRetryAfterMs(res, fallbackMs = 65_000) {
 async function resolveDirectUrl(url, headers) {
   let cur = url;
   for (let hop = 0; hop < 5; hop++) {
+    await assertSafeWorkerUrl(cur);
     let rateWaits = 0;
     while (true) {
       const res = await fetch(cur, {
         method: "HEAD",
-        headers,
+        headers: headersForTarget(url, cur, headers),
         redirect: "manual",
         signal: AbortSignal.timeout(30_000),
       });
@@ -53,7 +166,9 @@ async function resolveDirectUrl(url, headers) {
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get("location");
         if (!loc) return cur;
-        cur = new URL(loc, cur).href;
+        const next = new URL(loc, cur).href;
+        await assertSafeWorkerUrl(next);
+        cur = next;
         break;
       }
       return cur;
@@ -63,17 +178,30 @@ async function resolveDirectUrl(url, headers) {
 }
 
 async function fetchRangeChunkWithRetries(urlState, start, end, headers) {
+  const want = end - start + 1;
+  const maxAcceptBytes = Math.max(want * 2, 64 * 1024 * 1024);
   let lastErr;
   let rateWaits = 0;
   let refreshedUrl = false;
   for (let attempt = 1; attempt <= 6; attempt++) {
     try {
-      const targetUrl = urlState.directUrl || urlState.originUrl;
-      const res = await fetch(targetUrl, {
-        headers: { ...headers, Range: `bytes=${start}-${end}` },
-        redirect: "follow",
-        signal: AbortSignal.timeout(90_000),
-      });
+      let curUrl = urlState.directUrl || urlState.originUrl;
+      let res = null;
+      for (let hop = 0; hop <= 4; hop++) {
+        await assertSafeWorkerUrl(curUrl);
+        res = await fetch(curUrl, {
+          headers: { ...headersForTarget(urlState.originUrl, curUrl, headers), Range: `bytes=${start}-${end}` },
+          redirect: "manual",
+          signal: AbortSignal.timeout(90_000),
+        });
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get("location");
+          if (!loc || hop === 4) throw new Error(`Too many redirects fetching range ${start}-${end}`);
+          curUrl = new URL(loc, curUrl).href;
+          continue;
+        }
+        break;
+      }
       if (res.status === 429 && rateWaits < 5) {
         rateWaits++;
         const waitMs = parseRetryAfterMs(res, 65_000) + Math.floor(Math.random() * 4000);
@@ -82,16 +210,14 @@ async function fetchRangeChunkWithRetries(urlState, start, end, headers) {
         continue;
       }
       // Signed CDN URL expired mid-file -> re-resolve once from origin URL
-      if ((res.status === 401 || res.status === 403 || res.status === 410) && targetUrl !== urlState.originUrl && !refreshedUrl) {
+      if ((res.status === 401 || res.status === 403 || res.status === 410) && curUrl !== urlState.originUrl && !refreshedUrl) {
         refreshedUrl = true;
         urlState.directUrl = await resolveDirectUrl(urlState.originUrl, headers).catch(() => urlState.originUrl);
         attempt--;
         continue;
       }
       if (res.status === 206 || (res.status === 200 && start === 0)) {
-        const ab = await res.arrayBuffer();
-        const buf = Buffer.from(ab);
-        const want = end - start + 1;
+        const buf = await readBoundedBuffer(res, maxAcceptBytes);
         if (buf.byteLength === want) return buf;
         if (res.status === 200 && buf.byteLength >= end + 1) {
           return buf.subarray(start, end + 1);
@@ -189,7 +315,9 @@ parentPort.on("message", async (msg) => {
           const ci = launchIdx++;
           const start = ci * chunkBytes;
           const end = Math.min(totalSize - 1, start + chunkBytes - 1);
-          inflight.set(ci, fetchRangeChunkWithRetries(urlState, start, end, headers));
+          const p = fetchRangeChunkWithRetries(urlState, start, end, headers);
+          p.catch(() => {}); // prevent unhandled rejection if an earlier chunk fails first
+          inflight.set(ci, p);
         }
       };
       launch();

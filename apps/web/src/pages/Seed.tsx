@@ -30,10 +30,11 @@ import {
   Terminal,
   Zap,
 } from "lucide-react";
-import { useModelFeed, useSwarmHealth } from "../lib/feed";
+import { DEFAULT_TRACKERS } from "@nostrface/core";
+import { useCatalogSeedingStatuses, useModelFeed, useSwarmHealth } from "../lib/feed";
 import { resolveHealth } from "../lib/health";
 import { getSocialRelation, shouldHideAuthor, useSocialGraph } from "../lib/socialGraph";
-import { GIB } from "../lib/facets";
+import { loadRelays } from "../lib/store";
 import { downloadCommandFor, humanSize, relativeTime, toNpub, truncHex } from "../lib/format";
 import { coolName } from "../lib/coolName";
 import {
@@ -84,6 +85,9 @@ interface ArchiverJobLite {
 interface ArchiverQueueLite {
   ok?: boolean;
   jobs?: ArchiverJobLite[];
+  actives?: ArchiverJobLite[];
+  queued?: ArchiverJobLite[];
+  history?: ArchiverJobLite[];
 }
 
 const ECG_PATH =
@@ -178,6 +182,7 @@ export default function Seed() {
 
   const { models, status, connectedRelays } = useModelFeed();
   const { index } = useSwarmHealth();
+  const seedingStatuses = useCatalogSeedingStatuses();
   const sg = useSocialGraph();
 
   const dialInputId = useId();
@@ -194,7 +199,8 @@ export default function Seed() {
     queued: number;
     recent: ArchiverJobLite[];
     loaded: boolean;
-  }>({ running: [], queued: 0, recent: [], loaded: false });
+    offline: boolean;
+  }>({ running: [], queued: 0, recent: [], loaded: false, offline: false });
 
   // Duolingo-inspired spring-bounce copy toast state (accessible live region)
   const [toast, setToast] = useState<{ open: boolean; text: string; key: number }>({
@@ -247,18 +253,31 @@ export default function Seed() {
     const poll = async () => {
       try {
         const res = await fetch("/api/archive/queue", { signal: AbortSignal.timeout(6000) });
-        if (!res.ok) return;
+        if (!res.ok) {
+          if (alive) setArchiver((prev) => (prev.loaded ? prev : { ...prev, offline: true }));
+          return;
+        }
         const data = (await res.json()) as ArchiverQueueLite;
-        if (!alive || !Array.isArray(data.jobs)) return;
-        const running = data.jobs.filter((j) => j.status === "running");
-        const queued = data.jobs.filter((j) => j.status === "queued").length;
-        const recent = data.jobs
-          .filter((j) => j.status === "done" && j.infoHash)
-          .sort((a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0))
-          .slice(0, 6);
-        setArchiver({ running, queued, recent, loaded: true });
+        if (!alive) return;
+        if (Array.isArray(data.jobs)) {
+          const running = data.jobs.filter((j) => j.status === "running");
+          const queued = data.jobs.filter((j) => j.status === "queued").length;
+          const recent = data.jobs
+            .filter((j) => (j.status === "done" || j.status === "completed") && j.infoHash)
+            .sort((a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0))
+            .slice(0, 6);
+          setArchiver({ running, queued, recent, loaded: true, offline: false });
+        } else if (Array.isArray(data.actives) || Array.isArray(data.history)) {
+          const running = data.actives ?? [];
+          const queued = Array.isArray(data.queued) ? data.queued.length : 0;
+          const recent = (data.history ?? [])
+            .filter((j) => (j.status === "done" || j.status === "completed") && j.infoHash)
+            .sort((a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0))
+            .slice(0, 6);
+          setArchiver({ running, queued, recent, loaded: true, offline: false });
+        }
       } catch {
-        /* non-fatal */
+        if (alive) setArchiver((prev) => (prev.loaded ? prev : { ...prev, offline: true }));
       }
     };
     void poll();
@@ -336,8 +355,14 @@ export default function Seed() {
   }, [rows]);
 
   const leaderboard = useMemo(
-    () => computeGuardianLeaderboard(rows, { tab: boardTab, window: boardWindow, limit: 8 }),
-    [rows, boardTab, boardWindow],
+    () =>
+      computeGuardianLeaderboard(rows, {
+        tab: boardTab,
+        window: boardWindow,
+        limit: 8,
+        seedingStatuses,
+      }),
+    [rows, boardTab, boardWindow, seedingStatuses],
   );
 
   // Priority rescue pool: 1-2 seeder endangered models first (closest to dying),
@@ -357,9 +382,12 @@ export default function Seed() {
 
   const currentDetent = DISK_DETENTS[detentIdx] ?? DISK_DETENTS[3];
 
-  // Greedy budget allocation matching `nf pledge --disk` behavior
+  // Greedy budget allocation matching `nf pledge --disk` behavior (SI decimal bytes matching humanSize labels)
   const plan = useMemo(() => {
-    const budgetBytes = currentDetent.gb * GIB;
+    const budgetBytes =
+      currentDetent.gb >= 1024
+        ? (currentDetent.gb / 1024) * 1_000_000_000_000
+        : currentDetent.gb * 1_000_000_000;
     let used = 0;
     const selected: typeof rescuePool = [];
     const selectedHashes = new Set<string>();
@@ -409,7 +437,7 @@ export default function Seed() {
     <main className="mx-auto max-w-[1440px] px-4 sm:px-6 py-6 space-y-5">
       {/* Hero Panel with Linear Logo Blur-Scale Glow (appsites/047) */}
       <Panel className="relative overflow-hidden p-5 sm:p-6">
-        <div className="nf-hero-emblem-wrap" data-motion={motionOn ? "on" : "off"} aria-hidden="true">
+        <div className="nf-hero-emblem-wrap hidden sm:block" data-motion={motionOn ? "on" : "off"} aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" className="w-full h-full">
             <rect x="1.5" y="1.5" width="21" height="21" rx="4" fill="#39ff88" />
             <rect x="4" y="4" width="16" height="16" rx="2" fill="#07090b" />
@@ -801,19 +829,19 @@ export default function Seed() {
 
               <div className="mt-2 pt-2 border-t border-white/10 grid grid-cols-3 gap-2 font-mono text-[11px]">
                 <div>
-                  <div className="text-[10px] uppercase text-ink-faint">S:L Ratio</div>
-                  <div className="font-bold text-ink tabular-nums">
+                  <div className="text-[10px] uppercase text-slate-400">S:L Ratio</div>
+                  <div className="font-bold text-slate-100 tabular-nums">
                     {summary.leechers > 0 ? `${(summary.seeders / summary.leechers).toFixed(2)}:1` : "∞"}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase text-ink-faint">P2P Swarms</div>
+                  <div className="text-[10px] uppercase text-slate-400">P2P Swarms</div>
                   <div className="font-bold text-primary tabular-nums">
                     {summary.p2pLive.toLocaleString()} ({summary.p2pPct}%)
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase text-ink-faint">Endangered Mass</div>
+                  <div className="text-[10px] uppercase text-slate-400">Endangered Mass</div>
                   <div className="font-bold text-warn tabular-nums">
                     {humanSize(summary.endangeredBytes)}
                   </div>
@@ -824,7 +852,9 @@ export default function Seed() {
             <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-ink-faint">
               <span className="inline-flex items-center gap-1.5">
                 <Radio className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
-                <span>3-relay mesh + 7 public BitTorrent trackers</span>
+                <span>
+                  {Math.max(1, loadRelays().length)}-relay mesh + {DEFAULT_TRACKERS.length} public BitTorrent trackers
+                </span>
               </span>
               <Link to="/swarm/3d" className="text-primary hover:underline">
                 3D Galaxy →
@@ -839,10 +869,22 @@ export default function Seed() {
                 <Server className="w-4 h-4 text-info" aria-hidden="true" />
                 <h2 className="font-display text-base font-bold text-ink">Zero-Disk Torrent Builder</h2>
               </div>
-              <Badge tone={archiver.running.length > 0 ? "verified" : "info"}>
+              <Badge
+                tone={
+                  archiver.running.length > 0
+                    ? "verified"
+                    : archiver.loaded
+                      ? "wot"
+                      : "info"
+                }
+              >
                 {archiver.running.length > 0
                   ? `${archiver.running.length} BUILDING`
-                  : "IDLE · READY (4 TiB)"}
+                  : archiver.loaded
+                    ? "IDLE · READY (4 TiB)"
+                    : archiver.offline
+                      ? "ARCHIVER OFFLINE"
+                      : "CHECKING QUEUE…"}
               </Badge>
             </div>
 
@@ -1130,7 +1172,7 @@ export default function Seed() {
               </code>
             </div>
             <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
-              <Link to="/guides/cross-seeding" className="text-primary hover:underline">
+              <Link to="/guides/cross-seed" className="text-primary hover:underline">
                 Zero-copy cross-seeding guide →
               </Link>
               <Link to="/donate" className="text-warn hover:underline">

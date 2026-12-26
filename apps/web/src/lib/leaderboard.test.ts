@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyHealth, type ParsedModelEvent } from "@nostrface/core";
+import { classifyHealth, type ParsedModelEvent, type ParsedSeedingStatus } from "@nostrface/core";
 import {
   computeGuardianLeaderboard,
   OFFICIAL_INDEXER_PUBKEYS,
@@ -15,7 +15,13 @@ const POPULAR_PK = "9b5f1bb300000000000000000000000000000000000000000000000000ca
 
 const NOW = 1_798_000_000;
 
-function row(pubkey: string, sizeGb: number, seeders: number, ageDays = 2) {
+function row(
+  pubkey: string,
+  sizeGb: number,
+  seeders: number,
+  ageDays = 2,
+  infoHashHex = `${pubkey.slice(0, 8)}${String(Math.round(sizeGb)).padStart(8, "0")}${"a".repeat(24)}`.slice(0, 40),
+) {
   const m: ParsedModelEvent = {
     event: {
       id: `${pubkey.slice(0, 8)}-${sizeGb}-${seeders}-${ageDays}`,
@@ -27,7 +33,7 @@ function row(pubkey: string, sizeGb: number, seeders: number, ageDays = 2) {
       sig: "sig",
     },
     type: "model",
-    infoHashHex: "a".repeat(40),
+    infoHashHex,
     modelId: "lab/model",
     title: "Model",
     files: [],
@@ -82,5 +88,57 @@ describe("Guardian leaderboard scoring", () => {
 
     const allRes = computeGuardianLeaderboard(rows, { tab: "rescuers", window: "all", nowSec: NOW });
     expect(allRes.community.some((c) => c.pubkey === RESCUER_PK)).toBe(true);
+  });
+
+  it("blocks duplicate kind:2003 farming and credits kind:2005 seed-status guardians up to tracker seeder slots", () => {
+    const sharedHash = "f".repeat(40);
+    const deadHash = "0".repeat(40);
+    const rows = [
+      row(INDEXER_PK, 100, 2, 5, sharedHash),
+      row(TESKE_PK, 100, 2, 4, sharedHash),
+      row(TESKE_PK, 100, 2, 3, sharedHash), // self-duplicate
+      row(POPULAR_PK, 100, 2, 1, sharedHash), // later copycat re-publish
+      row(INDEXER_PK, 80, 0, 2, deadHash), // 0 tracker seeders
+    ];
+
+    const mkStatus = (pubkey: string, infoHashHex: string, createdAt: number): ParsedSeedingStatus => ({
+      event: {
+        id: `${pubkey.slice(0, 8)}-${infoHashHex.slice(0, 8)}`,
+        pubkey,
+        created_at: createdAt,
+        kind: 2005,
+        tags: [["x", infoHashHex], ["t", "lab/model"]],
+        content: "",
+        sig: "sig",
+      },
+      infoHashHex,
+      modelId: "lab/model",
+      note: "",
+      slices: [],
+    });
+
+    const GUARDIAN_A = "aa11000000000000000000000000000000000000000000000000000000000001";
+    const GUARDIAN_B = "bb22000000000000000000000000000000000000000000000000000000000002";
+    const FAKE_SEEDER = "cc33000000000000000000000000000000000000000000000000000000000003";
+
+    const res = computeGuardianLeaderboard(rows, {
+      tab: "rescuers",
+      window: "30d",
+      nowSec: NOW,
+      seedingStatuses: [
+        mkStatus(RESCUER_PK, sharedHash, NOW - 3600), // slot 1
+        mkStatus(GUARDIAN_A, sharedHash, NOW - 1800), // slot 2 (swarm has seeders=2)
+        mkStatus(GUARDIAN_B, sharedHash, NOW - 900), // exceeds seeders=2 cap -> not credited
+        mkStatus(FAKE_SEEDER, deadHash, NOW - 600), // dead swarm (seeders=0) -> not credited
+      ],
+    });
+
+    const teske = res.community.find((c) => c.pubkey === TESKE_PK);
+    expect(teske?.archives).toBe(1); // duplicate kind:2003 collapsed to 1
+    expect(res.community.find((c) => c.pubkey === POPULAR_PK)).toBeUndefined(); // copycat blocked
+    expect(res.community.find((c) => c.pubkey === RESCUER_PK)?.rescueScore).toBeGreaterThan(0);
+    expect(res.community.find((c) => c.pubkey === GUARDIAN_A)?.rescueScore).toBeGreaterThan(0);
+    expect(res.community.find((c) => c.pubkey === GUARDIAN_B)).toBeUndefined();
+    expect(res.community.find((c) => c.pubkey === FAKE_SEEDER)).toBeUndefined();
   });
 });

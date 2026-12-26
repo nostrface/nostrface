@@ -1336,6 +1336,21 @@ export default function Settings() {
                   </div>
                   <Badge tone="verified" className="shrink-0">{t("account.settings.enforced")}</Badge>
                 </div>
+                <label className={`flex items-start justify-between gap-4 rounded border border-edge bg-panel-subtle px-3.5 py-2.5 ${onion ? "opacity-60" : "cursor-pointer"}`}>
+                  <div className="min-w-0">
+                    <div className="text-ink font-semibold">{t("account.settings.strictIsolation")}</div>
+                    <div className="text-[11px] text-ink-faint break-words">
+                      {onion ? t("account.settings.strictIsolationOnion") : t("account.settings.strictIsolationHelp")}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    disabled={onion}
+                    checked={onion || Boolean(graphSettings.strictRelayIsolation)}
+                    onChange={(e) => saveSocialGraphSettings({ strictRelayIsolation: e.target.checked })}
+                    className="mt-1 accent-primary shrink-0"
+                  />
+                </label>
                 <div className="flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2.5 rounded border border-edge bg-panel-subtle px-3.5 py-2.5">
                   <div className="min-w-0">
                     <div className="text-ink font-semibold">{t("account.settings.torTitle")}</div>

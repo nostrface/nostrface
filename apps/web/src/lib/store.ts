@@ -23,15 +23,19 @@ export function isOnionOrigin(): boolean {
   return typeof window !== "undefined" && window.location.hostname.endsWith(".onion");
 }
 
+export const CLEARNET_DEFAULT_RELAYS = [
+  "wss://relay.nostrface.co",
+  "wss://relay2.nostrface.co",
+  "wss://relay3.nostrface.co",
+];
+
 export const DEFAULT_RELAYS: string[] = isOnionOrigin()
   ? [`ws://${window.location.host}/relay`, ONION_RELAY2_URL]
-  : import.meta.env.DEV
+  : import.meta.env.MODE === "test"
     ? ["ws://127.0.0.1:7777"]
-    : [
-        "wss://relay.nostrface.co",
-        "wss://relay2.nostrface.co",
-        "wss://relay3.nostrface.co",
-      ];
+    : import.meta.env.DEV
+      ? ["ws://127.0.0.1:7777", "wss://relay.nostrface.co"]
+      : [...CLEARNET_DEFAULT_RELAYS];
 
 /** Default Web-of-Trust follow list: NostrFace's primary swarm scraper/importer
  *  pubkey so fresh visitors see Trusted swarm health on first load (users can
@@ -49,6 +53,8 @@ export interface SocialGraphSettings {
   relayGraphSync: boolean;
   /** Hide unfollowed authors marked overmuted by the social graph. */
   hideOvermuted: boolean;
+  /** Strict relay isolation: never contact third-party profile/social relays or CDNs outside configured relays. */
+  strictRelayIsolation?: boolean;
 }
 
 export function defaultSocialGraphSettings(): SocialGraphSettings {
@@ -103,9 +109,50 @@ export function loadRelays(): string[] {
 }
 
 export const RELAYS_CHANGED_EVENT = "ow:relays-changed";
+export const RELAY_ACTIVITY_EVENT = "ow:relay-activity";
 export const FOLLOWS_CHANGED_EVENT = "ow:follows-changed";
 export const MUTES_CHANGED_EVENT = "ow:mutes-changed";
 export const SOCIAL_GRAPH_SETTINGS_CHANGED_EVENT = "ow:social-graph-settings-changed";
+
+export function reportRelayActivity(online: number, total: number): void {
+  if (typeof window !== "undefined" && online > 0 && total > 0) {
+    window.dispatchEvent(
+      new CustomEvent<{ online: number; total: number }>(RELAY_ACTIVITY_EVENT, {
+        detail: { online, total },
+      }),
+    );
+  }
+}
+
+/**
+ * Returns false on `.onion` origins, when `strictRelayIsolation` is enabled,
+ * or when the user replaced the relay list strictly with custom/private/loopback/.onion
+ * relays (preventing unintended third-party clearnet connections to damus/primal/purplepag.es/cdn.iris.to).
+ */
+export function allowPublicSocialRelays(configuredRelays?: string[]): boolean {
+  if (isOnionOrigin()) return false;
+  const settings = loadSocialGraphSettings();
+  if (settings.strictRelayIsolation || !settings.relayGraphSync) return false;
+  const relays = configuredRelays ?? loadRelays();
+  if (relays.length === 0) return false;
+  // If every configured relay is `.onion` or private/loopback (and none is a public wss:// relay), stay isolated
+  const hasPublicClearnetRelay = relays.some((r) => {
+    try {
+      const u = new URL(r);
+      const h = u.hostname.toLowerCase();
+      return (
+        u.protocol === "wss:" &&
+        !h.endsWith(".onion") &&
+        h !== "localhost" &&
+        h !== "127.0.0.1" &&
+        h !== "::1"
+      );
+    } catch {
+      return false;
+    }
+  });
+  return hasPublicClearnetRelay;
+}
 
 export function saveRelays(relays: string[]): void {
   ls()?.setItem(RELAYS_KEY, JSON.stringify(relays));
@@ -175,6 +222,11 @@ export function loadSocialGraphSettings(): SocialGraphSettings {
         typeof parsed.hideOvermuted === "boolean"
           ? parsed.hideOvermuted
           : defaults.hideOvermuted,
+      strictRelayIsolation: onion
+        ? true
+        : typeof parsed.strictRelayIsolation === "boolean"
+          ? parsed.strictRelayIsolation
+          : false,
     };
   } catch {
     return defaults;
@@ -198,6 +250,9 @@ export function saveSocialGraphSettings(
       : patch.publicGraphSnapshot ?? current.publicGraphSnapshot,
     relayGraphSync: onion ? false : patch.relayGraphSync ?? current.relayGraphSync,
     hideOvermuted: patch.hideOvermuted ?? current.hideOvermuted,
+    strictRelayIsolation: onion
+      ? true
+      : patch.strictRelayIsolation ?? current.strictRelayIsolation ?? false,
   };
   ls()?.setItem(SOCIAL_GRAPH_SETTINGS_KEY, JSON.stringify(next));
   emitWindowEvent(SOCIAL_GRAPH_SETTINGS_CHANGED_EVENT);

@@ -100,17 +100,21 @@ export function buildCapsXml(): string {
 
 export function buildSearchXml(items: TorznabItem[]): string {
   const rows = items.map((it) => {
-    const attrs = [
-      `      <attr name=\"infohash\">${xmlEscape(it.infoHash)}</attr>`,
-      `      <attr name=\"modelId\">${xmlEscape(it.modelId)}</attr>`,
-      it.license ? `      <attr name=\"license\">${xmlEscape(it.license)}</attr>` : null,
-      it.sha256 ? `      <attr name=\"sha256\">${xmlEscape(it.sha256)}</attr>` : null,
-      it.pubkey ? `      <attr name=\"pubkey\">${xmlEscape(it.pubkey)}</attr>` : null,
-      it.socialDistance !== undefined && it.socialDistance !== null
-        ? `      <attr name=\"wotDistance\">${it.socialDistance}</attr>`
-        : null,
-    ]
-      .filter(Boolean)
+    const pairs: [string, string][] = [
+      ["infohash", it.infoHash],
+      ["modelId", it.modelId],
+      ...(it.license ? ([["license", it.license]] as [string, string][]) : []),
+      ...(it.sha256 ? ([["sha256", it.sha256]] as [string, string][]) : []),
+      ...(it.pubkey ? ([["pubkey", it.pubkey]] as [string, string][]) : []),
+      ...(it.socialDistance !== undefined && it.socialDistance !== null
+        ? ([["wotDistance", String(it.socialDistance)]] as [string, string][])
+        : []),
+    ];
+    const attrs = pairs
+      .flatMap(([k, v]) => [
+        `      <torznab:attr name=\"${k}\" value=\"${xmlEscape(v)}\" />`,
+        `      <attr name=\"${k}\">${xmlEscape(v)}</attr>`,
+      ])
       .join("\n");
     return [
       "    <item>",
@@ -128,7 +132,7 @@ export function buildSearchXml(items: TorznabItem[]): string {
   });
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    "<rss version=\"2.0\" xmlns:attr=\"http://www.newznab.com/DTD/2010/feeds/attributes/\">",
+    "<rss version=\"2.0\" xmlns:torznab=\"http://torznab.com/schemas/2015/feed\" xmlns:attr=\"http://www.newznab.com/DTD/2010/feeds/attributes/\">",
     '  <channel>',
     "    <title>NostrFace</title>",
     "    <description>Nostr-native open-weight model index (NIP-35 kind 2003)</description>",
@@ -219,7 +223,7 @@ export async function runTorznabServer(opts: TorznabServerOptions): Promise<Torz
   const server: Server = createServer((req, res) => {
     const handle = async (): Promise<void> => {
       const url = new URL(req.url ?? "/", "http://localhost");
-      if (url.pathname !== "/api") {
+      if (url.pathname !== "/api" && url.pathname !== "/api/torznab") {
         res.writeHead(404, { "content-type": "application/json" });
         res.end(JSON.stringify({ ok: false, error: "not found; try /api?t=caps" }));
         return;

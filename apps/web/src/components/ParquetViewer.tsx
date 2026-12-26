@@ -49,6 +49,10 @@ interface ExpandedCell {
 }
 
 const PAGE_SIZE = 25;
+const MAX_PREVIEW_COLUMNS = 32;
+const MAX_SHARD_RANGE_BUDGET_BYTES = 16 * 1024 * 1024; // 16 MiB per shard view
+const MAX_SELECT_SHARDS = 250;
+let workerParquetProxyAvailable: boolean | null = null;
 
 function ParquetImageThumb({ bytes, mime, alt }: { bytes: Uint8Array; mime: string; alt: string }) {
   const [src, setSrc] = useState<string | null>(null);
@@ -146,18 +150,58 @@ export default function ParquetViewer({
       for (const mirrorUrl of candidates) {
         if (cancelled) return;
         let fetchedForMirror = 0;
+        const fetchDirectRange = async (clampedStart: number, clampedEnd: number): Promise<ArrayBuffer> => {
+          const directRes = await fetch(mirrorUrl, {
+            headers: { Range: `bytes=${clampedStart}-${clampedEnd - 1}` },
+            credentials: "omit",
+            referrerPolicy: "no-referrer",
+          });
+          if (directRes.status !== 206 && !(directRes.status === 200 && clampedStart === 0)) {
+            throw new Error(`HTTP ${directRes.status} reading Parquet bytes ${clampedStart}-${clampedEnd - 1}`);
+          }
+          const ab = await directRes.arrayBuffer();
+          const wantLen = clampedEnd - clampedStart;
+          return ab.byteLength > wantLen ? ab.slice(0, wantLen) : ab;
+        };
+
         const asyncFile = cachedAsyncBuffer({
           byteLength: activeFile.size,
           slice: async (start: number, end?: number) => {
             const clampedStart = Math.max(0, Math.floor(start));
             const clampedEnd = Math.min(activeFile.size, Math.floor(end ?? activeFile.size));
             if (clampedEnd <= clampedStart) return new ArrayBuffer(0);
-            const rangeUrl = `/api/parquet-range?url=${encodeURIComponent(mirrorUrl)}&start=${clampedStart}&end=${clampedEnd - 1}`;
-            const res = await fetch(rangeUrl, { headers: { Accept: "application/octet-stream" } });
-            if (!res.ok) {
-              throw new Error(`HTTP ${res.status} reading Parquet bytes ${clampedStart}-${clampedEnd - 1}`);
+            const wantBytes = clampedEnd - clampedStart;
+            if (fetchedForMirror + wantBytes > MAX_SHARD_RANGE_BUDGET_BYTES) {
+              throw new Error(
+                `Parquet preview exceeded ${(MAX_SHARD_RANGE_BUDGET_BYTES / (1024 * 1024)).toFixed(0)} MiB HTTP-Range safety budget — pull locally via nf pull to inspect large row groups`,
+              );
             }
-            const ab = await res.arrayBuffer();
+
+            let ab: ArrayBuffer;
+            if (workerParquetProxyAvailable === false) {
+              ab = await fetchDirectRange(clampedStart, clampedEnd);
+            } else {
+              const rangeUrl = `/api/parquet-range?url=${encodeURIComponent(mirrorUrl)}&start=${clampedStart}&end=${clampedEnd - 1}`;
+              try {
+                const res = await fetch(rangeUrl, { headers: { Accept: "application/octet-stream" } });
+                const ct = (res.headers.get("content-type") || "").toLowerCase();
+                if (res.ok && !ct.includes("text/html")) {
+                  workerParquetProxyAvailable = true;
+                  ab = await res.arrayBuffer();
+                } else if (res.status === 404 || ct.includes("text/html")) {
+                  // Vite dev, static Nsite gateway, or non-Worker host -> fall back to direct CORS HTTP Range
+                  workerParquetProxyAvailable = false;
+                  ab = await fetchDirectRange(clampedStart, clampedEnd);
+                } else {
+                  throw new Error(`HTTP ${res.status} reading Parquet bytes ${clampedStart}-${clampedEnd - 1}`);
+                }
+              } catch (proxyErr) {
+                if (workerParquetProxyAvailable === true) throw proxyErr;
+                workerParquetProxyAvailable = false;
+                ab = await fetchDirectRange(clampedStart, clampedEnd);
+              }
+            }
+
             fetchedForMirror += ab.byteLength;
             if (!cancelled) setBytesFetched(fetchedForMirror);
             return ab;
@@ -168,10 +212,11 @@ export default function ParquetViewer({
           const metadata = await parquetMetadataAsync(asyncFile);
           if (cancelled) return;
           const schemaTree = parquetSchema(metadata);
-          const cols: ParquetColumnMeta[] = (schemaTree.children ?? []).map((child) => ({
+          const allCols: ParquetColumnMeta[] = (schemaTree.children ?? []).map((child) => ({
             name: child.element.name,
             typeLabel: parquetColumnTypeLabel(child.element),
           }));
+          const cols = allCols.slice(0, MAX_PREVIEW_COLUMNS);
           const numRows = Number(metadata.num_rows ?? 0);
           const rowStart = page * PAGE_SIZE;
           const rowEnd = Math.min(numRows, rowStart + PAGE_SIZE);
@@ -181,6 +226,7 @@ export default function ParquetViewer({
                   file: asyncFile,
                   metadata,
                   compressors,
+                  columns: allCols.length > MAX_PREVIEW_COLUMNS ? cols.map((c) => c.name) : undefined,
                   rowStart,
                   rowEnd,
                 })
@@ -283,7 +329,7 @@ export default function ParquetViewer({
           <span className="font-mono text-xs font-semibold uppercase tracking-wider text-ink">
             Parquet Dataset Viewer
           </span>
-          <Badge tone="verified">HTTP-RANGE · ZERO FULL DOWNLOAD</Badge>
+          <Badge tone="info">HTTP-RANGE · PARTIAL STREAM</Badge>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
@@ -301,7 +347,15 @@ export default function ParquetViewer({
                 }}
                 className="max-w-[280px] rounded border border-edge-strong bg-panel-subtle px-2 py-1 font-mono text-[11px] text-ink focus:border-primary focus:outline-none"
               >
-                {files.map((f) => (
+                {(files.length > MAX_SELECT_SHARDS
+                  ? [
+                      ...files.slice(0, MAX_SELECT_SHARDS),
+                      ...(files.slice(0, MAX_SELECT_SHARDS).some((f) => f.name === activeFile.name)
+                        ? []
+                        : [activeFile]),
+                    ]
+                  : files
+                ).map((f) => (
                   <option key={f.name} value={f.name}>
                     {f.name} ({humanSize(f.size)})
                   </option>

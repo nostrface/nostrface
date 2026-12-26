@@ -283,7 +283,7 @@ export default function Donate() {
     }
     const trimmed = memo.trim();
     if (trimmed) params.set("tx_description", `NostrFace: ${trimmed}`);
-    const qs = params.toString();
+    const qs = params.toString().replace(/\+/g, "%20");
     return qs ? `monero:${XMR_ADDRESS}?${qs}` : `monero:${XMR_ADDRESS}`;
   }, [xmrAmount, memo]);
 
@@ -295,7 +295,7 @@ export default function Donate() {
     }
     const trimmed = memo.trim();
     if (trimmed) params.set("message", trimmed);
-    return `bitcoin:${BTC_ADDRESS}?${params.toString()}`;
+    return `bitcoin:${BTC_ADDRESS}?${params.toString().replace(/\+/g, "%20")}`;
   }, [btcAmount, memo]);
 
   const lnQrValue = invoice ? `lightning:${invoice}`.toUpperCase() : `lightning:${LIGHTNING_ADDRESS}`;
@@ -414,12 +414,26 @@ export default function Donate() {
           <div
             role="tablist"
             aria-label="Cryptocurrency donation rails"
+            onKeyDown={(e) => {
+              const order: RailId[] = ["lightning", "monero", "bitcoin"];
+              const idx = order.indexOf(rail);
+              if (e.key === "ArrowRight") {
+                e.preventDefault();
+                setRail(order[(idx + 1) % order.length]);
+              } else if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                setRail(order[(idx - 1 + order.length) % order.length]);
+              }
+            }}
             className="inline-flex rounded-md border border-edge-strong bg-panel-subtle p-1 gap-1"
           >
             <button
+              id="donate-tab-lightning"
               type="button"
               role="tab"
               aria-selected={rail === "lightning"}
+              aria-controls="donate-panel-active"
+              tabIndex={rail === "lightning" ? 0 : -1}
               onClick={() => setRail("lightning")}
               className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 font-mono text-xs font-semibold transition-colors cursor-pointer ${
                 rail === "lightning"
@@ -431,9 +445,12 @@ export default function Donate() {
               <span>Lightning</span>
             </button>
             <button
+              id="donate-tab-monero"
               type="button"
               role="tab"
               aria-selected={rail === "monero"}
+              aria-controls="donate-panel-active"
+              tabIndex={rail === "monero" ? 0 : -1}
               onClick={() => setRail("monero")}
               className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 font-mono text-xs font-semibold transition-colors cursor-pointer ${
                 rail === "monero"
@@ -445,9 +462,12 @@ export default function Donate() {
               <span>Monero (XMR)</span>
             </button>
             <button
+              id="donate-tab-bitcoin"
               type="button"
               role="tab"
               aria-selected={rail === "bitcoin"}
+              aria-controls="donate-panel-active"
+              tabIndex={rail === "bitcoin" ? 0 : -1}
               onClick={() => setRail("bitcoin")}
               className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 font-mono text-xs font-semibold transition-colors cursor-pointer ${
                 rail === "bitcoin"
@@ -482,7 +502,12 @@ export default function Donate() {
 
         {/* TAB 1: LIGHTNING / NIP-57 */}
         {rail === "lightning" && (
-          <div className="flex flex-col md:flex-row items-center md:items-start gap-6 pt-1">
+          <div
+            id="donate-panel-active"
+            role="tabpanel"
+            aria-labelledby="donate-tab-lightning"
+            className="flex flex-col md:flex-row items-center md:items-start gap-6 pt-1"
+          >
             <div className="flex flex-col items-center gap-2 shrink-0">
               <PaymentQr
                 value={lnQrValue}
@@ -615,7 +640,12 @@ export default function Donate() {
 
         {/* TAB 2: MONERO (XMR) */}
         {rail === "monero" && (
-          <div className="flex flex-col md:flex-row items-center md:items-start gap-6 pt-1">
+          <div
+            id="donate-panel-active"
+            role="tabpanel"
+            aria-labelledby="donate-tab-monero"
+            className="flex flex-col md:flex-row items-center md:items-start gap-6 pt-1"
+          >
             <div className="flex flex-col items-center gap-2 shrink-0">
               <PaymentQr value={xmrUri} label="Monero (XMR) donation QR code" />
               <span className="font-mono text-[10px] uppercase tracking-wider text-primary tabular-nums">
@@ -716,7 +746,12 @@ export default function Donate() {
 
         {/* TAB 3: BITCOIN (BTC) */}
         {rail === "bitcoin" && (
-          <div className="flex flex-col md:flex-row items-center md:items-start gap-6 pt-1">
+          <div
+            id="donate-panel-active"
+            role="tabpanel"
+            aria-labelledby="donate-tab-bitcoin"
+            className="flex flex-col md:flex-row items-center md:items-start gap-6 pt-1"
+          >
             <div className="flex flex-col items-center gap-2 shrink-0">
               <PaymentQr value={btcUri} label="Bitcoin (BTC) on-chain donation QR code" />
               <span className="font-mono text-[10px] uppercase tracking-wider text-info tabular-nums">
@@ -818,9 +853,19 @@ export default function Donate() {
         {/* Live spot conversion reference + Compact Secondary Multi-Coin Rail (pwa.cash) */}
         <div className="pt-4 border-t border-edge space-y-3">
           <div className="font-mono text-[10px] text-ink-faint tabular-nums">
-            {rates.live ? "Live edge spot rate" : "Reference spot rate"}: 1 BTC = $
-            {Math.round(rates.btcUsd).toLocaleString()} · 1 XMR = ${rates.xmrUsd.toFixed(2)} (via
-            first-party <code>/api/rates.json</code>, zero third-party client tracking)
+            {rates.live ? (
+              <>
+                Live edge spot rate: 1 BTC = ${Math.round(rates.btcUsd).toLocaleString()} · 1 XMR = $
+                {rates.xmrUsd.toFixed(2)} (via first-party <code>/api/rates.json</code>, zero third-party
+                client tracking)
+              </>
+            ) : (
+              <span className="text-warn">
+                Offline fallback estimate (<code>/api/rates.json</code> unreachable): 1 BTC ≈ $
+                {Math.round(rates.btcUsd).toLocaleString()} · 1 XMR ≈ ${rates.xmrUsd.toFixed(2)} — verify
+                exact crypto amount in your wallet before sending
+              </span>
+            )}
           </div>
           <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="space-y-0.5 font-mono text-[11px]">

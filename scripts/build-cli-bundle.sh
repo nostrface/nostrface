@@ -33,4 +33,9 @@ if tar --version 2>/dev/null | grep -qi bsdtar; then
 else
   COPYFILE_DISABLE=1 tar -czf "$OUT_FILE" -C "$STAGE" .
 fi
-ls -lh "$OUT_FILE"
+if command -v sha256sum >/dev/null 2>&1; then
+  (cd "$OUT_DIR" && sha256sum "$(basename "$OUT_FILE")" > SHA256SUMS)
+else
+  (cd "$OUT_DIR" && shasum -a 256 "$(basename "$OUT_FILE")" > SHA256SUMS)
+fi
+ls -lh "$OUT_FILE" "$OUT_DIR/SHA256SUMS"

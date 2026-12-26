@@ -39,7 +39,7 @@ import {
   type WebSeed,
 } from "@nostrface/core/node";
 
-import { downloadModelFiles, normalizePubkey, safeJoin } from "./download.js";
+import { OFFICIAL_NOSTRFACE_PUBKEY, downloadModelFiles, normalizePubkey, safeJoin } from "./download.js";
 import { loadEngine, type EngineFactory, type EngineOptions, type TorrentEngine } from "./engine/index.js";
 import { magnetForEvent } from "./magnet.js";
 
@@ -150,8 +150,13 @@ export function selectProxyEvent(
     matches = exact;
   }
 
-  // Prefer newest event with SHA-256 file hashes published
+  // Prefer official publisher (when no explicit --author allowlist), then SHA-256 file hashes, then newest created_at
   matches.sort((a, b) => {
+    if (!authorSet) {
+      const aOfficial = a.event.pubkey.toLowerCase() === OFFICIAL_NOSTRFACE_PUBKEY ? 1 : 0;
+      const bOfficial = b.event.pubkey.toLowerCase() === OFFICIAL_NOSTRFACE_PUBKEY ? 1 : 0;
+      if (aOfficial !== bOfficial) return bOfficial - aOfficial;
+    }
     const aHasHash = a.files.some((f) => Boolean(f.sha256)) ? 1 : 0;
     const bHasHash = b.files.some((f) => Boolean(f.sha256)) ? 1 : 0;
     if (aHasHash !== bHasHash) return bHasHash - aHasHash;

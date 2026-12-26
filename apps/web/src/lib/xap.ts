@@ -27,7 +27,7 @@ import {
   RelayPool,
   signWithNip07,
 } from "@nostrface/core";
-import { loadRelays } from "./store";
+import { allowPublicSocialRelays, loadRelays } from "./store";
 
 export const XAP_PAYTO_KIND = 10133;
 export const XAP_RECEIPT_KIND = 9042;
@@ -254,11 +254,20 @@ export function formatXmrCompact(pico: bigint): string {
 /**
  * NKIP-0002 R13: adds 1–999,999 random piconero to a chosen XMR amount so the
  * exact 12-decimal transfer amount is unique for wallet-match verification.
+ * Truncates sub-micro-XMR digits (decimals 7..12) first so jitter never carries into digit 6.
  */
 export function makeUniqueXmrAmount(baseXmr: number | string, randomPico?: number): string {
-  const baseStr = typeof baseXmr === "number" ? baseXmr.toFixed(6) : String(baseXmr).trim();
-  const basePico = parseXmrToPiconero(baseStr);
-  if (!basePico) throw new Error("Invalid XMR amount");
+  const baseStr =
+    typeof baseXmr === "number"
+      ? Number.isFinite(baseXmr) && baseXmr > 0
+        ? baseXmr.toFixed(12)
+        : ""
+      : String(baseXmr).trim();
+  const parsedPico = parseXmrToPiconero(baseStr);
+  if (!parsedPico) throw new Error("Invalid XMR amount");
+  // Floor to 1e6 piconero (6 decimals) when >= 1e-6 XMR so adding 1..999,999 never carries into digit 6
+  const basePico =
+    parsedPico >= 1_000_000n ? (parsedPico / 1_000_000n) * 1_000_000n : parsedPico;
 
   let jitter: number;
   if (typeof randomPico === "number" && Number.isInteger(randomPico) && randomPico >= 1 && randomPico <= 999_999) {
@@ -282,7 +291,7 @@ export function buildMoneroUri(address: string, exactAmountXmr?: string, descrip
   const params = new URLSearchParams();
   if (exactAmountXmr) params.set("tx_amount", exactAmountXmr);
   if (description && description.trim()) params.set("tx_description", description.trim().slice(0, 120));
-  const qs = params.toString();
+  const qs = params.toString().replace(/\+/g, "%20");
   return qs ? `monero:${address}?${qs}` : `monero:${address}`;
 }
 
@@ -323,21 +332,37 @@ export function extractMoneroFromKind0(ev: Event): string | null {
   return null;
 }
 
-const xapAddressCache = new Map<string, XapAddressResult | null>();
+const XAP_ADDRESS_TTL_MS = 15 * 60_000;
+const XAP_ADDRESS_NEGATIVE_TTL_MS = 2 * 60_000;
+const MAX_XAP_ADDRESS_CACHE = 512;
+const xapAddressCache = new Map<string, { value: XapAddressResult | null; expiresAt: number }>();
 const xapAddressInFlight = new Map<string, Promise<XapAddressResult | null>>();
+
+function setCachedXapAddress(key: string, value: XapAddressResult | null): void {
+  if (xapAddressCache.size >= MAX_XAP_ADDRESS_CACHE && !xapAddressCache.has(key)) {
+    const oldest = xapAddressCache.keys().next().value;
+    if (oldest !== undefined) xapAddressCache.delete(oldest);
+  }
+  xapAddressCache.set(key, {
+    value,
+    expiresAt: Date.now() + (value ? XAP_ADDRESS_TTL_MS : XAP_ADDRESS_NEGATIVE_TTL_MS),
+  });
+}
 
 function xapQueryRelays(): string[] {
   const configured = loadRelays().filter((r) => /^wss?:\/\//i.test(r));
-  const isOnion =
-    typeof window !== "undefined" && window.location.hostname.toLowerCase().endsWith(".onion");
-  if (isOnion) return configured;
+  if (!allowPublicSocialRelays(configured)) return configured;
   return Array.from(new Set([...configured, ...PUBLIC_PROFILE_RELAYS]));
 }
 
 export function fetchXapAddress(pubkey: string): Promise<XapAddressResult | null> {
   const key = pubkey.trim().toLowerCase();
   if (!HEX64.test(key)) return Promise.resolve(null);
-  if (xapAddressCache.has(key)) return Promise.resolve(xapAddressCache.get(key) ?? null);
+  const hit = xapAddressCache.get(key);
+  if (hit && hit.expiresAt > Date.now()) {
+    return Promise.resolve(hit.value);
+  }
+  if (hit) xapAddressCache.delete(key);
   let pending = xapAddressInFlight.get(key);
   if (!pending) {
     pending = loadXapAddress(key).finally(() => xapAddressInFlight.delete(key));
@@ -366,14 +391,13 @@ async function loadXapAddress(pubkey: string): Promise<XapAddressResult | null> 
   const pool = await connectXapPool(relays, 4000);
   if (!pool) return null;
   try {
-    const events = await pool.query({
-      kinds: [XAP_PAYTO_KIND, 0],
-      authors: [pubkey],
-      limit: 8,
-    });
+    const [a3Events, k0Events] = await Promise.all([
+      pool.query({ kinds: [XAP_PAYTO_KIND], authors: [pubkey], limit: 4 }),
+      pool.query({ kinds: [0], authors: [pubkey], limit: 4 }),
+    ]);
     let bestA3: Event | null = null;
     let bestK0: Event | null = null;
-    for (const raw of events) {
+    for (const raw of [...a3Events, ...k0Events]) {
       const ev = raw as unknown as Event;
       if (ev.pubkey.toLowerCase() !== pubkey || !verifyEvent(ev)) continue;
       if (ev.kind === XAP_PAYTO_KIND && (!bestA3 || ev.created_at > bestA3.created_at)) {
@@ -386,7 +410,7 @@ async function loadXapAddress(pubkey: string): Promise<XapAddressResult | null> 
       const addr = extractMoneroFromNipA3(bestA3);
       if (addr) {
         const res: XapAddressResult = { address: addr, source: "nip-a3" };
-        xapAddressCache.set(pubkey, res);
+        setCachedXapAddress(pubkey, res);
         return res;
       }
     }
@@ -394,11 +418,11 @@ async function loadXapAddress(pubkey: string): Promise<XapAddressResult | null> 
       const addr = extractMoneroFromKind0(bestK0);
       if (addr) {
         const res: XapAddressResult = { address: addr, source: "kind-0" };
-        xapAddressCache.set(pubkey, res);
+        setCachedXapAddress(pubkey, res);
         return res;
       }
     }
-    xapAddressCache.set(pubkey, null);
+    setCachedXapAddress(pubkey, null);
     return null;
   } catch {
     return null;
@@ -657,17 +681,24 @@ export async function fetchXapTally(opts: {
       ? { kinds: [XAP_RECEIPT_KIND], "#e": [opts.noteId.toLowerCase()], "#p": [recipient], limit: 200 }
       : { kinds: [XAP_RECEIPT_KIND], "#p": [recipient], limit: 200 };
     const confirmFilter: Record<string, unknown> = {
-      kinds: [XAP_CONFIRM_KIND, 5],
+      kinds: [XAP_CONFIRM_KIND],
       authors: [recipient],
       limit: 200,
     };
-    const [receiptsRaw, confirmsRaw] = await Promise.all([
+    const deleteFilter: Record<string, unknown> = {
+      kinds: [5],
+      authors: [recipient],
+      "#k": [String(XAP_CONFIRM_KIND)],
+      limit: 200,
+    };
+    const [receiptsRaw, confirmsRaw, deletesRaw] = await Promise.all([
       pool.query(receiptFilter),
       pool.query(confirmFilter),
+      pool.query(deleteFilter),
     ]);
     const receipts = receiptsRaw as unknown as Event[];
     const confirmations = (confirmsRaw as unknown as Event[]).filter((e) => e.kind === XAP_CONFIRM_KIND);
-    const deletions = (confirmsRaw as unknown as Event[]).filter((e) => e.kind === 5);
+    const deletions = (deletesRaw as unknown as Event[]).filter((e) => e.kind === 5);
 
     return tallyXapReceipts({
       receipts,

@@ -1128,6 +1128,7 @@ function AtlasTreeSlot({
   return (
     <Link
       to={`/families/${encodeURIComponent(item.family.id)}`}
+      aria-label={`${item.family.name} (${spec.speciesLabel}, ${item.count} archives)`}
       onMouseEnter={() => {
         setHovered(true);
         onHover();
@@ -1144,7 +1145,7 @@ function AtlasTreeSlot({
         setHovered(false);
         onLeave();
       }}
-      className="cursor-pointer outline-none"
+      className="cursor-pointer focus:outline-none focus-visible:outline-2 focus-visible:outline-primary"
     >
       <g opacity={isDimmed ? 0.56 : 1}>
         <PandoraTreeDrawing3D
@@ -1475,7 +1476,7 @@ export function PandoraCanopyAtlas({
         <svg
           viewBox="0 0 1260 274"
           className="w-full min-w-[880px] h-auto block select-none"
-          role="img"
+          role="group"
           aria-label={t("browse.families.canopyTitle")}
         >
           <defs>

@@ -541,8 +541,13 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     [activeModel],
   );
 
+  const [fileFilter, setFileFilter] = useState("");
+  const [filesShownCount, setFilesShownCount] = useState(100);
+
   useEffect(() => {
     setSelectedParquetFile(null);
+    setFileFilter("");
+    setFilesShownCount(100);
   }, [routeKey]);
 
   const neventStr = useMemo(() => {
@@ -1660,9 +1665,13 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                   </div>
                 </div>
 
-                {m.type !== "dataset" && (
-                  <CopyCommand command={runCommandFor(m)} />
-                )}
+                {m.type !== "dataset" &&
+                  (m.formats.some((f) => /^(?:gguf|ggml|mlx)$/i.test(f)) ||
+                    m.files.some((f) => /\.(?:gguf|mlx)$/i.test(f.name)) ||
+                    (m.formats.includes("safetensors") &&
+                      !/(?:clip|vit|dino|siglip|whisper|wav2vec|bert|roberta|bge|e5|embed|rerank|vae|unet|flux|sdxl)/i.test(
+                        `${m.architecture ?? ""} ${m.modelId}`,
+                      ))) && <CopyCommand command={runCommandFor(m)} />}
 
                 <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5 font-mono text-[11px] text-ink-faint">
                   <div className="flex items-center gap-2 flex-wrap">
@@ -2035,19 +2044,44 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
               )}
               {m.files.length === 0 ? (
                 <p className="font-mono text-xs text-ink-dim">{t("detail.files.empty")}</p>
-              ) : (
-                <div tabIndex={0} role="region" aria-label={t("detail.files.regionAria")} className="table-wrapper">
-                  <table className="w-full text-left border-collapse min-w-[600px]">
-                    <thead>
-                      <tr className="border-b border-edge font-mono text-[10px] uppercase tracking-widest text-ink-faint">
-                        <th scope="col" className="py-2 pr-3">{t("detail.files.path")}</th>
-                        <th scope="col" className="py-2 px-3 text-right">{t("detail.files.size")}</th>
-                        <th scope="col" className="py-2 px-3">{t("detail.files.sha")}</th>
-                        <th scope="col" className="py-2 pl-3 text-right">{t("detail.files.status")}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-edge/70 font-mono text-xs">
-                      {m.files.map((f) => {
+              ) : (() => {
+                const needle = fileFilter.trim().toLowerCase();
+                const filteredFiles = needle
+                  ? m.files.filter((f) => f.name.toLowerCase().includes(needle))
+                  : m.files;
+                const visibleFiles = filteredFiles.slice(0, filesShownCount);
+                const remainingCount = filteredFiles.length - visibleFiles.length;
+                return (
+                <div className="space-y-3">
+                  {m.files.length > 25 && (
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <MonoInput
+                        value={fileFilter}
+                        onChange={(e) => {
+                          setFileFilter(e.target.value);
+                          setFilesShownCount(100);
+                        }}
+                        placeholder={`Filter ${m.files.length.toLocaleString()} files by path…`}
+                        aria-label="Filter files by path"
+                        className="max-w-sm text-xs"
+                      />
+                      <span className="font-mono text-[11px] text-ink-faint tabular-nums">
+                        {visibleFiles.length.toLocaleString()} / {filteredFiles.length.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                  <div tabIndex={0} role="region" aria-label={t("detail.files.regionAria")} className="table-wrapper">
+                    <table className="w-full text-left border-collapse min-w-[600px]">
+                      <thead>
+                        <tr className="border-b border-edge font-mono text-[10px] uppercase tracking-widest text-ink-faint">
+                          <th scope="col" className="py-2 pr-3">{t("detail.files.path")}</th>
+                          <th scope="col" className="py-2 px-3 text-right">{t("detail.files.size")}</th>
+                          <th scope="col" className="py-2 px-3">{t("detail.files.sha")}</th>
+                          <th scope="col" className="py-2 pl-3 text-right">{t("detail.files.status")}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-edge/70 font-mono text-xs">
+                        {visibleFiles.map((f) => {
                         const isParquet = isParquetFile(f.name) && f.size > 0;
                         const canPreview = isPreviewableFile(f.name, f.size);
                         const isOpen = previewFile?.name === f.name;
@@ -2155,10 +2189,32 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                           </tr>
                         );
                       })}
-                    </tbody>
-                  </table>
+                      </tbody>
+                    </table>
+                  </div>
+                  {remainingCount > 0 && (
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setFilesShownCount((c) => c + 100)}
+                      >
+                        Show {Math.min(100, remainingCount)} more ({visibleFiles.length.toLocaleString()} / {filteredFiles.length.toLocaleString()})
+                      </Button>
+                      {filteredFiles.length <= 600 && remainingCount > 100 && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setFilesShownCount(filteredFiles.length)}
+                        >
+                          Show all {filteredFiles.length.toLocaleString()}
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </div>
-              )}
+                );
+              })()}
               <p className="font-mono text-[11px] text-ink-faint">
                 {fill(t("detail.files.digestNote", { shaCount, total: m.files.length }), {
                   pull: <code className="text-ink-dim">nf pull</code>,

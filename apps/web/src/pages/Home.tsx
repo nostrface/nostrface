@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
+import { verifyEvent } from "nostr-tools/pure";
 import type { ParsedModelEvent } from "@nostrface/core";
 import { archiveFileCount, useModelFeed, useSwarmHealth } from "../lib/feed";
 import { resolveHealth } from "../lib/health";
@@ -216,6 +217,16 @@ export default function Home() {
     )[0];
   }, [catalog, flagshipModel]);
 
+  const sampleSigVerified = useMemo(() => {
+    const ev = sampleEvent?.m.event;
+    if (!ev || !ev.sig || ev.sig.length !== 128) return false;
+    try {
+      return verifyEvent(ev);
+    } catch {
+      return false;
+    }
+  }, [sampleEvent]);
+
   // Swarming Now: 4 active swarms (include datasets too, avoid repeating all 3 featured when possible)
   const swarmingRows = useMemo(() => {
     const featuredIds = new Set(featuredModels.map((r) => r.m.infoHashHex.toLowerCase()));
@@ -345,13 +356,13 @@ export default function Home() {
           {/* Single centered terminal widget: Search Catalog | Install nf CLI */}
           <Panel className="max-w-[660px] mx-auto text-left overflow-hidden shadow-sm">
             <div className="flex items-center justify-between gap-2 px-4 border-b border-edge bg-panel-subtle/60">
-              <div role="tablist" aria-label={t("home.hero.tablist")} className="flex items-center gap-4">
+              <div role="tablist" aria-label={t("home.hero.tablist")} className="flex items-center gap-3 sm:gap-4 overflow-x-auto min-w-0">
                 <button
                   type="button"
                   role="tab"
                   aria-selected={heroTab === "search"}
                   onClick={() => setHeroTab("search")}
-                  className={`ow-tab py-2.5 font-mono text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`ow-tab py-2.5 font-mono text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     heroTab === "search" ? "text-primary" : "text-ink-dim hover:text-ink"
                   }`}
                 >
@@ -362,7 +373,7 @@ export default function Home() {
                   role="tab"
                   aria-selected={heroTab === "seed"}
                   onClick={() => setHeroTab("seed")}
-                  className={`ow-tab py-2.5 font-mono text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`ow-tab py-2.5 font-mono text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     heroTab === "seed" ? "text-primary" : "text-ink-dim hover:text-ink"
                   }`}
                 >
@@ -373,14 +384,19 @@ export default function Home() {
                   role="tab"
                   aria-selected={heroTab === "install"}
                   onClick={() => setHeroTab("install")}
-                  className={`ow-tab py-2.5 font-mono text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`ow-tab py-2.5 font-mono text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     heroTab === "install" ? "text-primary" : "text-ink-dim hover:text-ink"
                   }`}
                 >
                   {t("home.hero.tab.install")}
                 </button>
               </div>
-              <span className="font-mono text-[11px] text-ink-faint">kind:2003</span>
+              <span
+                className="font-mono text-[11px] text-ink-faint whitespace-nowrap shrink-0"
+                title="NIP-35 signed Nostr torrent manifest event (SHA-256 + BitTorrent infohash)"
+              >
+                kind:2003
+              </span>
             </div>
 
             <div className="p-4">
@@ -954,10 +970,18 @@ export default function Home() {
         <Panel className="p-6 space-y-5">
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-edge">
             <span className="font-mono text-xs text-ink-faint">{t("home.event.title")}</span>
-            <Badge tone="verified">
-              <ShieldCheck className="w-3 h-3" aria-hidden="true" />
-              {t("home.event.sigValid")}
-            </Badge>
+            {sampleSigVerified ? (
+              <Badge tone="verified">
+                <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                {t("home.event.sigValid")}
+              </Badge>
+            ) : sampleEvent ? (
+              <Badge tone="info" title="Edge catalog summary; open model page to verify full Schnorr event signature">
+                EDGE SNAPSHOT
+              </Badge>
+            ) : (
+              <Badge tone="info">AWAITING RELAY</Badge>
+            )}
           </div>
 
           {sampleEvent ? (
