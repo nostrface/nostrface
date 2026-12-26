@@ -10,7 +10,7 @@
  *     scoreboard with 4 KPI cards, license/quant/uncensored filters, chronological
  *     toggle, and all flagship 3-Ring Shockwave cards.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowRight,
@@ -22,6 +22,8 @@ import {
   Film,
   Flame,
   GitBranch,
+  Pause,
+  Play,
   ShieldCheck,
   Sparkles,
   Terminal,
@@ -34,10 +36,12 @@ import {
 import type { Row } from "../lib/facets";
 import { downloadCommandFor, humanSize } from "../lib/format";
 import { useT } from "../lib/i18n";
+import { useTabActive } from "../lib/tabActivity";
 import { AsciiHealthBar, Badge, Chip, Panel } from "./ui";
 
 const DROP_DAY_SET = new Set<number>(DECEMBER_DROP_DAYS);
 const MAX_SCALE_PARAMS_B = 1100; // 1.1T Ergo 1.0 reference bar ceiling
+const AUTO_SLIDE_MS = 5200;
 
 type DeckFilter = "all" | "open" | "quant" | "uncensored";
 
@@ -51,11 +55,13 @@ function ShockwaveCard({
   copiedKey,
   onCopy,
   checkXray = false,
+  slideDir,
 }: {
   sw: FlagshipShockwave;
   copiedKey: string | null;
   onCopy: (key: string, cmd: string) => void;
   checkXray?: boolean;
+  slideDir?: "next" | "prev";
 }) {
   const t = useT();
   const { spec, baseRow, runnableQuant, uncensoredFork } = sw;
@@ -95,7 +101,11 @@ function ShockwaveCard({
   );
 
   return (
-    <div id={`flagship-${spec.id}`}>
+    <div
+      id={`flagship-${spec.id}`}
+      className={slideDir ? "ow-shockwave-slide" : undefined}
+      data-dir={slideDir}
+    >
     <Panel className="p-4 sm:p-5 border-edge-strong bg-gradient-to-br from-panel via-panel to-primary-tint/15 space-y-4">
       {/* Top Identity & MoE Scale Row */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -173,14 +183,14 @@ function ShockwaveCard({
               })}
             >
               <div
-                className={`h-full rounded-full ${
+                className={`ow-moe-bar-fill h-full rounded-full ${
                   spec.isOpenLicense ? "bg-ok/75" : "bg-warn/75"
                 }`}
                 style={{ width: `${totalPct}%` }}
               />
               {spec.isMoe && (
                 <div
-                  className="absolute inset-y-0 left-0 rounded-full bg-ink"
+                  className="ow-moe-bar-fill absolute inset-y-0 left-0 rounded-full bg-ink"
                   style={{ width: `${activePct}%` }}
                 />
               )}
@@ -200,7 +210,10 @@ function ShockwaveCard({
       {/* 3-Ring Ecosystem Shockwave Grid */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
         {/* Ring 1 — Official Base Checkpoint */}
-        <div className="rounded-md border border-edge bg-panel-subtle/75 p-3.5 flex flex-col justify-between gap-3">
+        <div
+          className="ow-shockwave-ring rounded-md border border-edge bg-panel-subtle/75 p-3.5 flex flex-col justify-between gap-3"
+          style={{ "--ring-delay": "0ms" } as CSSProperties}
+        >
           <div className="space-y-1.5 min-w-0">
             <div className="flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-wider">
               <span className="font-bold text-primary">{t("flagship.ring1.label")}</span>
@@ -256,7 +269,10 @@ function ShockwaveCard({
         </div>
 
         {/* Ring 2 — Best Runnable Local Quant ("Fits Your Rig") */}
-        <div className="rounded-md border border-edge bg-panel-subtle/75 p-3.5 flex flex-col justify-between gap-3">
+        <div
+          className="ow-shockwave-ring rounded-md border border-edge bg-panel-subtle/75 p-3.5 flex flex-col justify-between gap-3"
+          style={{ "--ring-delay": "55ms" } as CSSProperties}
+        >
           <div className="space-y-1.5 min-w-0">
             <div className="flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-wider">
               <span className="font-bold text-info inline-flex items-center gap-1">
@@ -328,7 +344,10 @@ function ShockwaveCard({
         </div>
 
         {/* Ring 3 — Uncensored / Abliterated Community Fork */}
-        <div className="rounded-md border border-edge bg-panel-subtle/75 p-3.5 flex flex-col justify-between gap-3">
+        <div
+          className="ow-shockwave-ring rounded-md border border-edge bg-panel-subtle/75 p-3.5 flex flex-col justify-between gap-3"
+          style={{ "--ring-delay": "110ms" } as CSSProperties}
+        >
           <div className="space-y-1.5 min-w-0">
             <div className="flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-wider">
               <span className="font-bold text-warn inline-flex items-center gap-1">
@@ -407,11 +426,51 @@ export default function FlagshipShockwaveDeck({
   variant,
 }: FlagshipShockwaveDeckProps) {
   const t = useT();
+  const tabActive = useTabActive();
   const shockwavesChrono = useMemo(() => resolveFlagshipShockwaves(rows), [rows]);
   const [selectedId, setSelectedId] = useState<string>(() => "ling-3.3-flash");
+  const [slideDir, setSlideDir] = useState<"next" | "prev">("next");
+  const [autoPlay, setAutoPlay] = useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : true,
+  );
+  const [hovered, setHovered] = useState(false);
+  const [focusedWithin, setFocusedWithin] = useState(false);
+  const [cycleNonce, setCycleNonce] = useState(0);
+  const pillRailRef = useRef<HTMLDivElement>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [filter, setFilter] = useState<DeckFilter>("all");
   const [newestFirst, setNewestFirst] = useState(true);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (ev: MediaQueryListEvent) => {
+      if (ev.matches) setAutoPlay(false);
+    };
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+
+  // Horizontally center the active flagship pill inside the rail without scrolling the page
+  useEffect(() => {
+    if (variant !== "home") return;
+    const rail = pillRailRef.current;
+    if (!rail) return;
+    const activePill = rail.querySelector<HTMLElement>('[data-active-pill="true"]');
+    if (!activePill) return;
+    const targetLeft =
+      activePill.offsetLeft - rail.clientWidth / 2 + activePill.offsetWidth / 2;
+    const reduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    rail.scrollTo({
+      left: Math.max(0, targetLeft),
+      behavior: reduced ? "auto" : "smooth",
+    });
+  }, [selectedId, variant]);
 
   const openCount = useMemo(
     () => shockwavesChrono.filter((s) => s.spec.isOpenLicense).length,
@@ -453,19 +512,38 @@ export default function FlagshipShockwaveDeck({
     );
     const active = ordered[activeIdx] ?? ordered[0];
     const activeDay = active.spec.dayOfMonth;
+    const isTemporarilyPaused = hovered || focusedWithin || !tabActive || copiedKey !== null;
+
+    const goToIndex = (nextIdx: number, dir: "next" | "prev") => {
+      const wrapped = (nextIdx + ordered.length) % ordered.length;
+      setSlideDir(dir);
+      setSelectedId(ordered[wrapped].spec.id);
+      setCycleNonce((n) => n + 1);
+    };
 
     const selectDay = (day: number) => {
-      const hit = ordered.find((s) => s.spec.dayOfMonth === day);
-      if (hit) setSelectedId(hit.spec.id);
+      const hitIdx = ordered.findIndex((s) => s.spec.dayOfMonth === day);
+      if (hitIdx >= 0 && hitIdx !== activeIdx) {
+        goToIndex(hitIdx, hitIdx > activeIdx ? "next" : "prev");
+      }
     };
 
     const step = (delta: number) => {
-      const next = (activeIdx + delta + ordered.length) % ordered.length;
-      setSelectedId(ordered[next].spec.id);
+      goToIndex(activeIdx + delta, delta >= 0 ? "next" : "prev");
     };
 
     return (
-      <div className="space-y-3">
+      <div
+        className="space-y-3"
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
+        onFocusCapture={() => setFocusedWithin(true)}
+        onBlurCapture={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setFocusedWithin(false);
+          }
+        }}
+      >
         {/* Top Banner: Eyebrow + Cadence Strip + 3D EoY Time-Lapse CTA */}
         <Panel className="p-4 sm:p-5 space-y-3.5 border-primary/40">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -512,6 +590,22 @@ export default function FlagshipShockwaveDeck({
               <div className="inline-flex items-center gap-1">
                 <button
                   type="button"
+                  onClick={() => {
+                    setAutoPlay((p) => !p);
+                    setCycleNonce((n) => n + 1);
+                  }}
+                  aria-label={autoPlay ? t("flagship.autoPause") : t("flagship.autoPlay")}
+                  title={autoPlay ? t("flagship.autoPause") : t("flagship.autoPlay")}
+                  className="rounded border border-edge bg-panel-subtle p-1 text-ink-dim hover:border-primary hover:text-primary transition-colors cursor-pointer"
+                >
+                  {autoPlay ? (
+                    <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => step(-1)}
                   aria-label={t("flagship.prevDrop")}
                   className="rounded border border-edge bg-panel-subtle p-1 text-ink-dim hover:border-primary hover:text-primary transition-colors cursor-pointer"
@@ -550,9 +644,9 @@ export default function FlagshipShockwaveDeck({
                     key={day}
                     type="button"
                     onClick={() => selectDay(day)}
-                    className={`h-4 flex-1 rounded-[3px] font-mono text-[9.5px] font-bold tabular-nums transition-colors cursor-pointer ${
+                    className={`h-4 flex-1 rounded-[3px] font-mono text-[9.5px] font-bold tabular-nums transition-all duration-200 cursor-pointer ${
                       isCur
-                        ? "bg-primary text-on-primary ring-1 ring-ink"
+                        ? "bg-primary text-on-primary ring-1 ring-ink scale-105"
                         : "border border-primary/40 bg-primary-tint text-primary hover:bg-primary hover:text-on-primary"
                     }`}
                     title={`DEC ${String(day).padStart(2, "0")}`}
@@ -563,17 +657,25 @@ export default function FlagshipShockwaveDeck({
               })}
             </div>
 
-            {/* Horizontal 12-Flagship Selector Pills */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 pt-0.5">
-              {ordered.map((sw) => {
+            {/* Horizontal 12-Flagship Auto-Sliding Selector Rail */}
+            <div
+              ref={pillRailRef}
+              className="ow-no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1 pt-0.5 scroll-smooth"
+            >
+              {ordered.map((sw, pillIdx) => {
                 const isActive = sw.spec.id === active.spec.id;
                 return (
                   <button
                     key={sw.spec.id}
                     type="button"
+                    data-active-pill={isActive ? "true" : undefined}
                     aria-pressed={isActive}
-                    onClick={() => setSelectedId(sw.spec.id)}
-                    className={`shrink-0 inline-flex items-center gap-1.5 rounded border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
+                    onClick={() => {
+                      if (pillIdx !== activeIdx) {
+                        goToIndex(pillIdx, pillIdx > activeIdx ? "next" : "prev");
+                      }
+                    }}
+                    className={`relative overflow-hidden shrink-0 inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 font-mono text-[11px] transition-colors cursor-pointer ${
                       isActive
                         ? "border-primary bg-primary-tint text-primary font-bold"
                         : "border-edge bg-panel-subtle text-ink-dim hover:border-edge-strong hover:text-ink"
@@ -586,6 +688,19 @@ export default function FlagshipShockwaveDeck({
                         {t("flagship.newBadge")}
                       </span>
                     )}
+                    {isActive && autoPlay && (
+                      <span
+                        key={`${sw.spec.id}-${cycleNonce}`}
+                        data-running="true"
+                        data-paused={isTemporarilyPaused ? "true" : "false"}
+                        style={{ "--ow-cycle-ms": `${AUTO_SLIDE_MS}ms` } as CSSProperties}
+                        onAnimationEnd={(e) => {
+                          if (e.target === e.currentTarget) step(1);
+                        }}
+                        className="ow-pill-progress pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-primary"
+                        aria-hidden="true"
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -594,10 +709,12 @@ export default function FlagshipShockwaveDeck({
         </Panel>
 
         <ShockwaveCard
+          key={active.spec.id}
           sw={active}
           copiedKey={copiedKey}
           onCopy={copyCmd}
           checkXray
+          slideDir={slideDir}
         />
       </div>
     );
