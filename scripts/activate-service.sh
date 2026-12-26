@@ -132,6 +132,9 @@ else
   fi
 fi
 cp -p "$state" "$backup/state.json"
+if [[ "$role" == relay && -f /var/lib/nostrface/events.db ]]; then
+  cp -p /var/lib/nostrface/events.db "$backup/events.db"
+fi
 
 rollback() {
   local rc=$?
@@ -178,10 +181,14 @@ for attempt in {1..75}; do
 done
 [[ "$healthy" == 1 ]]
 if [[ "$role" == relay ]]; then
-  version=$(node -p 'require("./server/relay/package.json").version')
+  if [[ -x /usr/local/bin/nf-relay ]] && systemctl cat "$unit" 2>/dev/null | grep -q '/usr/local/bin/nf-relay'; then
+    version=$(/usr/local/bin/nf-relay --version | awk '{print $2}')
+  else
+    version=$(node -p 'require("./server/relay/package.json").version')
+  fi
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+[-.a-zA-Z0-9]*$ ]]
-  sed -i -E '/"supported_nips"/{s/"version":"[^"]+"/"version":"'"$version"'"/;s/\[1,9,11,35,56\]/[1,9,11,28,35,56]/;}' "$config"
-  grep '"supported_nips":\[1,9,11,28,35,56\]' "$config" | grep -F "\"version\":\"$version\"" >/dev/null
+  sed -i -E '/"supported_nips"/{s/"version":"[^"]+"/"version":"'"$version"'"/;s/\[1,9,11,35,56\]/[1,9,11,25,28,35,56]/;}' "$config"
+  grep -E '"supported_nips":\[1,9,11,(25,)?28,35,56\]' "$config" | grep -F "\"version\":\"$version\"" >/dev/null
   nginx -t
   systemctl reload nginx
 fi

@@ -1,7 +1,7 @@
 #!/bin/sh
 # NostrFace CLI installer — https://nostrface.co/install.sh
-# Default: installs the zero-runtime native `nf` binary (Rust `nf-rs`, fallback Go `nf-go`).
-# Override runtime via NF_FLAVOR=rust|go|node (use NF_FLAVOR=node for `nf-relay`).
+# Default: installs zero-runtime native `nf` + `nf-relay` binaries (Rust `nf-rs`, fallback Go `nf-go`).
+# Override runtime via NF_FLAVOR=rust|go|node.
 set -eu
 
 FLAVOR="${NF_FLAVOR:-auto}"
@@ -68,7 +68,14 @@ install_rust() {
   [ -n "$nf_bin" ] && [ -f "$nf_bin" ] || return 1
   chmod +x "$nf_bin"
   mv -f "$nf_bin" "${BIN_DIR}/nf"
-  say "Installed: ${BIN_DIR}/nf (nf-rs ${tag}, zero runtime)"
+  nf_relay_bin="$(find "${TMP_DIR}/extract" -maxdepth 2 -type f -name nf-relay | head -n 1 || true)"
+  if [ -n "$nf_relay_bin" ] && [ -f "$nf_relay_bin" ]; then
+    chmod +x "$nf_relay_bin"
+    mv -f "$nf_relay_bin" "${BIN_DIR}/nf-relay"
+    say "Installed: ${BIN_DIR}/nf + ${BIN_DIR}/nf-relay (nf-rs ${tag}, zero runtime)"
+  else
+    say "Installed: ${BIN_DIR}/nf (nf-rs ${tag}, zero runtime)"
+  fi
   return 0
 }
 

@@ -111,8 +111,16 @@ function trimHistory(events: Event[], limits: typeof retentionLimits): Event[] {
 }
 /** Reject oversized frames (ws default is ~100 MB). */
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
-/** Reject single serialized events above 512 KiB (plenty for 4,000-file models). */
+/** Reject single serialized non-manifest events above 512 KiB; 5,500+ file manifests allow up to ~2 MiB. */
 const MAX_EVENT_BYTES = 512 * 1024;
+const MAX_MANIFEST_EVENT_BYTES = MAX_PAYLOAD_BYTES - 4096;
+function maxEventBytesForKind(kind: number): number {
+  return kind === 2003 ||
+    kind === OAP_MANIFEST_EVENT_KIND ||
+    kind === OAP_LEGACY_MANIFEST_EVENT_KIND
+    ? MAX_MANIFEST_EVENT_BYTES
+    : MAX_EVENT_BYTES;
+}
 /** Reject events dated more than 10 minutes in the future (prevents newest-wins hijacking). */
 const MAX_FUTURE_SKEW_SEC = 600;
 const MAX_FILTERS_PER_REQ = 10;
@@ -1684,7 +1692,7 @@ export async function startRelay(
     if (!Number.isFinite(event.created_at) || event.created_at > nowSec + MAX_FUTURE_SKEW_SEC) {
       return { ok: false, reason: "invalid: created_at too far in the future" };
     }
-    if (Buffer.byteLength(JSON.stringify(event), "utf8") > MAX_EVENT_BYTES) {
+    if (Buffer.byteLength(JSON.stringify(event), "utf8") > maxEventBytesForKind(event.kind)) {
       return { ok: false, reason: "invalid: event too large" };
     }
     if (!verifyEvent(event)) {
