@@ -33,15 +33,17 @@ import { getPublicKey, nip19, verifyEvent, type Event } from "nostr-tools";
 import { fileURLToPath } from "node:url";
 import {
   appendFileSync,
+  closeSync,
   createWriteStream,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
   statSync,
   unlinkSync,
-  writeFileSync,
+  writeSync,
 } from "node:fs";
 import { appendFile as appendFileAsync, rename as renameAsync, unlink as unlinkAsync } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
@@ -71,15 +73,29 @@ import {
   type ModelScrapeReport,
 } from "./scrape.js";
 
-// Independent budgets keep chat, reactions, health updates and native OAP copies from
-// displacing kind-2003 archives. Preserve the original 20k archive capacity.
-const retentionLimits = { archive: 20_000, catalog: 20_000, location: 20_000, reactions: 50_000, patches: 5_000, chat: 2_000, other: 20_000 };
+// Independent budgets keep chat, reactions, health updates, Spaces, gift-wraps and native OAP
+// copies from displacing kind-2003 archives or kind-2005 swarm health.
+const retentionLimits = {
+  archive: 20_000,
+  catalog: 20_000,
+  location: 20_000,
+  health: 25_000,
+  reactions: 50_000,
+  patches: 5_000,
+  spaces: 2_000,
+  giftwrap: 2_000,
+  chat: 2_000,
+  other: 10_000,
+};
 function retentionGroup(kind: number): keyof typeof retentionLimits {
   if (kind === 2003) return "archive";
   if (kind === OAP_MANIFEST_EVENT_KIND || kind === OAP_LEGACY_MANIFEST_EVENT_KIND) return "catalog";
   if (kind === OAP_LOCATION_EVENT_KIND) return "location";
+  if (kind === SWARM_HEALTH_KIND) return "health";
   if (kind === REACTION_EVENT_KIND) return "reactions";
   if (kind === WEIGHT_PATCH_EVENT_KIND) return "patches";
+  if (kind === 15128 || kind === 34128 || kind === 35128) return "spaces";
+  if (kind === 1059) return "giftwrap";
   if (kind === 40 || kind === 41 || kind === 42) return "chat";
   return "other";
 }
@@ -583,6 +599,50 @@ function isValidReactionEvent(event: Event): boolean {
   return HEX40_OR_64_RE.test(x);
 }
 
+const MAX_GIFTWRAP_CONTENT_CHARS = 8192;
+const PARTICIPANT_KINDS = new Set<number>([
+  2003,
+  2004,
+  2005,
+  WEIGHT_PATCH_EVENT_KIND,
+  10133,
+  15128,
+  34128,
+  35128,
+  OAP_MANIFEST_EVENT_KIND,
+  OAP_LEGACY_MANIFEST_EVENT_KIND,
+  OAP_LOCATION_EVENT_KIND,
+]);
+
+/**
+ * Structural & recipient validator for NIP-59 Gift-Wrap (`kind:1059`), accepted solely
+ * for NKIP-0002 encrypted Xap payment proofs (`kind:9043`) addressed to active NostrFace
+ * publishers/seeders/Xap recipients. Rejects generic cloud-sync / DM abuse (e.g. `nym-sync`).
+ */
+function isValidNip59GiftWrap(
+  event: Event,
+  knownParticipants?: ReadonlySet<string>,
+): boolean {
+  if (typeof event.content !== "string") return false;
+  const trimmed = event.content.trim();
+  if (trimmed.length === 0 || event.content.length > MAX_GIFTWRAP_CONTENT_CHARS) {
+    return false;
+  }
+  if (!Array.isArray(event.tags) || event.tags.length < 1 || event.tags.length > 4) {
+    return false;
+  }
+  let hasKnownRecipient = knownParticipants === undefined;
+  for (const t of event.tags) {
+    if (!Array.isArray(t) || t[0] !== "p" || typeof t[1] !== "string" || !HEX64_TAG_RE.test(t[1])) {
+      return false;
+    }
+    if (!hasKnownRecipient && knownParticipants!.has(t[1].toLowerCase())) {
+      hasKnownRecipient = true;
+    }
+  }
+  return hasKnownRecipient;
+}
+
 /** Deduplication key for replaceable/singleton-per-key events:
  * - kind:7 -> keep newest per (pubkey, infohash) (1 like per pubkey per archive)
  * - kind:2003 -> keep newest per (pubkey, infohash) (preserves revisions & multi-publisher co-signers)
@@ -968,18 +1028,23 @@ export async function startRelay(
   if (!Number.isSafeInteger(limits.chat) || limits.chat < 1) throw new Error("Invalid chat limit");
   const storedById = new Map<string, Event>();
   const storedByRepKey = new Map<string, Event>();
+  const knownParticipantPubkeys = new Set<string>();
   const groupCounts: Record<keyof typeof retentionLimits, number> = {
     archive: 0,
     catalog: 0,
     location: 0,
+    health: 0,
     reactions: 0,
     patches: 0,
+    spaces: 0,
+    giftwrap: 0,
     chat: 0,
     other: 0,
   };
   const rebuildIndexes = (events: Event[]): void => {
     storedById.clear();
     storedByRepKey.clear();
+    knownParticipantPubkeys.clear();
     for (const k of Object.keys(groupCounts) as (keyof typeof retentionLimits)[]) {
       groupCounts[k] = 0;
     }
@@ -987,6 +1052,9 @@ export async function startRelay(
       storedById.set(ev.id, ev);
       const rk = replacementKey(ev);
       if (rk) storedByRepKey.set(rk, ev);
+      if (PARTICIPANT_KINDS.has(ev.kind)) {
+        knownParticipantPubkeys.add(ev.pubkey.toLowerCase());
+      }
       groupCounts[retentionGroup(ev.kind)] += 1;
     }
   };
@@ -1065,12 +1133,23 @@ export async function startRelay(
           if (e.kind === REACTION_EVENT_KIND && !isValidReactionEvent(e)) {
             continue;
           }
+          if (e.kind === 1059 && !isValidNip59GiftWrap(e)) {
+            continue;
+          }
           if (verifyOnLoad && !verifyEvent(e)) continue;
           seenIds.add(e.id);
           cleaned.push(e);
           if (e.kind === DELETION_KIND) deletions.push(e);
         }
-        let reconciled = cleaned;
+        const bootParticipants = new Set<string>();
+        for (const e of cleaned) {
+          if (PARTICIPANT_KINDS.has(e.kind)) {
+            bootParticipants.add(e.pubkey.toLowerCase());
+          }
+        }
+        let reconciled = cleaned.filter(
+          (e) => e.kind !== 1059 || isValidNip59GiftWrap(e, bootParticipants),
+        );
         for (const del of deletions) {
           reconciled = applyDeletion(reconciled, del);
         }
@@ -1157,7 +1236,18 @@ export async function startRelay(
     try {
       mkdirSync(path.dirname(options.dataPath), { recursive: true });
       const tmp = options.dataPath + ".tmp";
-      writeFileSync(tmp, JSON.stringify(Array.from(storedById.values())));
+      const fd = openSync(tmp, "w");
+      try {
+        writeSync(fd, "[");
+        let first = true;
+        for (const ev of storedById.values()) {
+          writeSync(fd, (first ? "" : ",") + JSON.stringify(ev));
+          first = false;
+        }
+        writeSync(fd, "]");
+      } finally {
+        closeSync(fd);
+      }
       renameSync(tmp, options.dataPath); // atomic replace
       if (walPath && existsSync(walPath)) {
         try {
@@ -1632,6 +1722,12 @@ export async function startRelay(
     if (event.kind === WEIGHT_PATCH_EVENT_KIND && !parseWeightPatchEvent(event)) {
       return { ok: false, reason: "invalid: malformed kind-2006 weight patch event" };
     }
+    if (event.kind === 1059 && !isValidNip59GiftWrap(event, knownParticipantPubkeys)) {
+      return {
+        ok: false,
+        reason: "restricted: kind-1059 gift-wrap must be <=8KB NIP-59 addressed to a NostrFace participant",
+      };
+    }
     // O(1) duplicate check so replaying the same event cannot evict stored models.
     if (storedById.has(event.id)) {
       return { ok: true, reason: "duplicate: already stored" };
@@ -1654,6 +1750,9 @@ export async function startRelay(
     // (NIP-09), bounded like everything else
     storedById.set(event.id, event);
     if (repKey) storedByRepKey.set(repKey, event);
+    if (PARTICIPANT_KINDS.has(event.kind)) {
+      knownParticipantPubkeys.add(event.pubkey.toLowerCase());
+    }
     const group = retentionGroup(event.kind);
     groupCounts[group] += 1;
     if (groupCounts[group] > limits[group]) {
