@@ -7,6 +7,8 @@ import {
   GUIDES,
   HERO_MISSION_GOALS,
 } from "../src/lib/guides";
+import { localizeGuide } from "../src/lib/guideI18n";
+import { setLocale } from "../src/lib/i18n";
 
 describe("Operator Field Manual (16 dossiers)", () => {
   it("starts with fundamentals and contains 16 unique dossiers with sequential DOC codes", () => {
@@ -65,6 +67,38 @@ describe("Operator Field Manual (16 dossiers)", () => {
       expect(
         workerSrc.includes(`"${g.slug}":`) || workerSrc.includes(`${g.slug}:`),
       ).toBe(true);
+    }
+  });
+
+  it("documents NKIP-0002 Monero Xaps and nkips.org across DOC-14, DOC-17, Hero Mission Goals, and all 6 locales", () => {
+    const zapsGuide = findGuide("zaps-bounties");
+    expect(zapsGuide).not.toBeNull();
+    expect(zapsGuide?.title).toContain("NKIP-0002");
+    expect(zapsGuide?.summary).toContain("nkips.org");
+    expect(zapsGuide?.steps).toHaveLength(3);
+    expect(zapsGuide?.steps[2].commands?.[0].cmd).toBe("https://nkips.org");
+    expect(zapsGuide?.steps[2].body).toContain("https://nkips.org/nkip-0002/");
+
+    const labGuide = findGuide("lab-self-publishing");
+    expect(labGuide?.highlights.join(" ")).toContain("NKIP-0002");
+    expect(labGuide?.steps[1].commands?.[1].cmd).toContain("--xmr");
+    expect(labGuide?.steps[1].commands?.[1].note).toContain("nkips.org");
+
+    const zapsHero = HERO_MISSION_GOALS.find((g) => g.id === "zaps");
+    expect(zapsHero?.badges.map((b) => b.label)).toContain("NKIP-0002 XAPS");
+    expect(zapsHero?.badges.map((b) => b.label)).toContain("NKIPS.ORG");
+
+    try {
+      for (const locale of ["en", "fr", "de", "zh", "pt-br", "ja"] as const) {
+        setLocale(locale);
+        const localized = localizeGuide(zapsGuide!);
+        expect(localized.title).toContain("NKIP-0002");
+        expect(localized.summary).toContain("nkips.org");
+        expect(localized.steps[2].body).toContain("https://nkips.org");
+        expect(localized.steps[2].body).toContain("https://nkips.org/nkip-0002/");
+      }
+    } finally {
+      setLocale("en");
     }
   });
 });

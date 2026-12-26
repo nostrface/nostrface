@@ -41,9 +41,9 @@ import { Button, Panel } from "../components/ui";
 import { localizeCategoryLabel, localizeGuide, localizeHeroGoal } from "../lib/guideI18n";
 import { usePageTitle, useT } from "../lib/i18n";
 
-/** Safely render inline `code` and **bold** spans without raw HTML injection. */
+/** Safely render inline `code`, **bold**, and allowlisted `[label](https://...)` links without raw HTML injection. */
 function RichInline({ text }: { text: string }) {
-  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\((?:https:\/\/[^\s)]+|\/[^\s)]*)\))/g);
   return (
     <>
       {parts.map((part, i) => {
@@ -62,6 +62,28 @@ function RichInline({ text }: { text: string }) {
             <strong key={i} className="font-semibold text-ink">
               {part.slice(2, -2)}
             </strong>
+          );
+        }
+        const linkMatch = part.match(/^\[([^\]]+)\]\((https:\/\/[^\s)]+|\/[^\s)]*)\)$/);
+        if (linkMatch) {
+          const [, label, href] = linkMatch;
+          if (href.startsWith("/")) {
+            return (
+              <Link key={i} to={href} className="font-medium text-primary hover:underline">
+                {label}
+              </Link>
+            );
+          }
+          return (
+            <a
+              key={i}
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-primary hover:underline"
+            >
+              {label}
+            </a>
           );
         }
         return <Fragment key={i}>{part}</Fragment>;

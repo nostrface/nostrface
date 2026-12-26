@@ -1044,9 +1044,9 @@ const GUIDE_SSR_META: Record<string, { title: string; description: string }> = {
       "How NostrFace protects downloads with Nostr Schnorr signatures, NIP-05 identity, --author pinning, and BitTorrent v2 SHA-256 Merkle trees.",
   },
   "zaps-bounties": {
-    title: "DOC-14: Lightning Zaps (NIP-57) & Publisher Identity — NostrFace Field Manual",
+    title: "DOC-14: Lightning Zaps (NIP-57) & Monero Xaps (NKIP-0002) — NostrFace Field Manual",
     description:
-      "Attach a Lightning Address (lud16) to your Nostr kind:0 profile to receive non-custodial WebLN/QR Zaps and verified kind:9735 receipt tallies on every model you sign.",
+      "Configure NIP-57 Lightning Zaps (lud16) and NKIP-0002 verifiable Monero Xaps (nkips.org, kind:10133 + kind:9042) in one nf profile command for zero-KYC publisher & seeder tips.",
   },
   "lineage-3d-api": {
     title: "DOC-15: 3D Model Lineage Forest, Swarm Galaxy & Open APIs — NostrFace Field Manual",
@@ -1235,11 +1235,11 @@ const GUIDE_OG_DETAILS: Record<
   "zaps-bounties": {
     accent: "#FFB000",
     cards: [
-      { label: "PROTOCOL", value: "NIP-57 ZAPS", sub: "Non-custodial Lightning tips" },
-      { label: "SETUP", value: "LUD16 PROFILE", sub: "Add LN address to Nostr kind:0" },
-      { label: "PROOF", value: "KIND:9735", sub: "Verified zap receipts per model" },
+      { label: "LIGHTNING", value: "NIP-57 ZAPS", sub: "lud16 + verified kind:9735" },
+      { label: "MONERO", value: "NKIP-0002 XAPS", sub: "kind:10133 + 9042 (nkips.org)" },
+      { label: "CLI SETUP", value: "NF PROFILE", sub: "--lud16 & --xmr in 1 command" },
     ],
-    pills: ["DOC-14 · INCENTIVES", "LIGHTNING NETWORK", "WEBLN + QR", "PER-SEEDER ZAPS"],
+    pills: ["DOC-14 · INCENTIVES", "NIP-57 LIGHTNING", "NKIP-0002 MONERO", "NKIPS.ORG"],
   },
   "lineage-3d-api": {
     accent: "#4DD8FF",
