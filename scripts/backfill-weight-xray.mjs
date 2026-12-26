@@ -36,16 +36,49 @@ const SNAPSHOT_URL = argVal(
   process.env.XRAY_BACKFILL_SNAPSHOT || "https://relay.nostrface.co/snapshot.json",
 );
 const XRAY_DIR = argVal("--dir", process.env.ARCHIVER_XRAY_DIR || "/var/lib/nostrface/weight-xray");
+const SKIPPED_MEMO_PATH = argVal(
+  "--skipped-file",
+  path.join(path.dirname(XRAY_DIR), "weight-xray-skipped.json"),
+);
 const XRAY_BIN = argVal("--bin", process.env.ARCHIVER_XRAY_BIN || "/opt/weight-xray-venv/bin/weight-xray");
 const XRAY_MAX_GB = argVal("--max-gb", process.env.ARCHIVER_XRAY_MAX_GB || "0.35");
 const LIMIT = Math.max(1, Number(argVal("--limit", "100")) || 100);
 const DELAY_MS = Math.max(0, Number(argVal("--delay-ms", "1500")) || 1500);
 const TIMEOUT_MS = Math.max(30_000, Number(argVal("--timeout-ms", "180000")) || 180_000);
 const DRY_RUN = process.argv.includes("--dry-run");
+const RETRY_SKIPPED = process.argv.includes("--retry-skipped");
 
 function firstTag(ev, name) {
   const found = (ev?.tags || []).find((t) => Array.isArray(t) && t[0] === name && typeof t[1] === "string");
   return found ? found[1].trim() : "";
+}
+
+function allTags(ev, name) {
+  return (ev?.tags || [])
+    .filter((t) => Array.isArray(t) && t[0] === name && typeof t[1] === "string")
+    .map((t) => t[1].trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function loadSkippedMemo() {
+  if (RETRY_SKIPPED || !existsSync(SKIPPED_MEMO_PATH)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(SKIPPED_MEMO_PATH, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSkippedMemo(memo) {
+  try {
+    mkdirSync(path.dirname(SKIPPED_MEMO_PATH), { recursive: true });
+    const tmp = `${SKIPPED_MEMO_PATH}.tmp.${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(memo, null, 2));
+    renameSync(tmp, SKIPPED_MEMO_PATH);
+  } catch {
+    /* non-fatal */
+  }
 }
 
 function xrayExitStatus(code, summary = null) {
@@ -181,8 +214,9 @@ async function main() {
     if (!/^[0-9a-f]{40}$/.test(infoHash)) continue;
     const hfRepoId = extractHfRepoId(ev);
     if (!hfRepoId) continue;
-    const format = firstTag(ev, "format").toLowerCase();
-    if (format && format !== "safetensors" && format !== "gguf") continue;
+    const formats = allTags(ev, "format");
+    if (formats.length > 0 && !formats.some((f) => f === "safetensors" || f === "gguf")) continue;
+    const format = formats.find((f) => f === "safetensors" || f === "gguf") || "";
 
     const prev = byHash.get(infoHash);
     if (prev && prev.createdAt >= ev.created_at) continue;
@@ -201,8 +235,9 @@ async function main() {
     });
   }
 
-  // Keep only unscanned models, ranked by seeders DESC, hfLikes DESC, createdAt DESC
-  // Deduplicate by hfRepoId so we don't scan duplicate snapshots of the exact same repo twice in one batch
+  // Keep only unscanned & non-memoized-skipped models, ranked by seeders DESC, hfLikes DESC, createdAt DESC
+  // Deduplicate by hfRepoId@revision so we don't scan duplicate snapshots of the exact same repo twice in one batch
+  const skippedMemo = loadSkippedMemo();
   const allCandidates = Array.from(byHash.values())
     .sort((a, b) => b.seeders - a.seeders || b.hfLikes - a.hfLikes || b.createdAt - a.createdAt);
 
@@ -210,6 +245,7 @@ async function main() {
   const seenRepos = new Set();
   for (const c of allCandidates) {
     if (existsSync(path.join(XRAY_DIR, `${c.infoHash}.json`))) continue;
+    if (!RETRY_SKIPPED && skippedMemo[c.infoHash]) continue;
     const key = `${c.hfRepoId.toLowerCase()}@${(c.commitSha || "").slice(0, 12)}`;
     if (seenRepos.has(key)) continue;
     seenRepos.add(key);
@@ -218,7 +254,7 @@ async function main() {
   }
 
   console.log(
-    `[xray-backfill] candidates=${allCandidates.length}, selected=${targets.length} (limit=${LIMIT}, dir=${XRAY_DIR})`,
+    `[xray-backfill] candidates=${allCandidates.length}, memoSkipped=${Object.keys(skippedMemo).length}, selected=${targets.length} (limit=${LIMIT}, dir=${XRAY_DIR})`,
   );
 
   if (DRY_RUN) {
@@ -241,6 +277,12 @@ async function main() {
       const r = await scanOne(item);
       if (r.status === "skipped") {
         skipped++;
+        skippedMemo[item.infoHash] = {
+          hfRepoId: item.hfRepoId,
+          reason: String(r.reason || "").slice(0, 160),
+          skippedAt: new Date().toISOString(),
+        };
+        saveSkippedMemo(skippedMemo);
         console.log(
           `[xray-backfill] [${i + 1}/${targets.length}] SKIP ${item.hfRepoId} (${r.elapsedSec}s): ${r.reason}`,
         );

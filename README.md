@@ -11,67 +11,79 @@
 <p align="center">
   <a href="https://nostrface.co"><strong>nostrface.co</strong></a> ·
   <a href="https://nostrface.co/discover"><strong>Discover</strong></a> ·
-  <a href="https://nostrface.co/swarm"><strong>Swarm</strong></a> ·
-  <a href="https://nostrface.co/swarm/3d"><strong>3D Galaxy</strong></a> ·
+  <a href="https://nostrface.co/trending"><strong>Trending &amp; Benchmarks</strong></a> ·
+  <a href="https://nostrface.co/seed"><strong>Seed &amp; Rescue</strong></a> ·
+  <a href="https://nostrface.co/forest"><strong>3D Model Forest</strong></a> ·
+  <a href="https://nostrface.co/spaces"><strong>Spaces (NIP-5A)</strong></a> ·
   <a href="https://nostrface.co/cli"><strong>CLI &amp; Node</strong></a> ·
-  <a href="https://pwa.cash/s/xbtoshi?r=nostrface"><strong>Donate</strong></a> ·
+  <a href="https://nostrface.co/donate"><strong>Donate (Zero-KYC)</strong></a> ·
   <a href="https://x.com/nostrface"><strong>@nostrface</strong></a>
 </p>
 
 # NostrFace (`nostrface.co` / `nostrface.com`)
 
-A **Nostr-native, censorship-resistant discovery and coordination layer for
-open-weight AI models**. Publish and discover verified BitTorrent magnets via
-signed NIP-35 (kind 2003) events; actual file transfer is BitTorrent —
-BEP-52 hybrid v1+v2 torrents moved peer-to-peer by the built-in engine
-(trackers + DHT), with web seeds (BEP-19 or flat, e.g. pinned Hugging Face
-revisions) as fallback. No central indexer, no website, no telemetry — the
-network is the relay set you choose. Models **and datasets** are first-class.
+A **Nostr-native, censorship-resistant discovery, verification, and P2P distribution layer for open-weight AI models, datasets, and static Spaces**.
 
-Requirements: `docs/OpenWeights-PRD.md`. Stack decisions: `DESIGN.md`.
+Publish and discover content-addressed **BEP-52 hybrid (v1+v2)** BitTorrent swarms via Schnorr-signed **NIP-35 (`kind:2003`)** manifests, **Open Archive Protocol (`kind:3420` / `kind:33420`)** witness trees, and **NIP-5A (`kind:35128`)** Blossom-hosted Spaces. Actual file transfer runs peer-to-peer over BitTorrent (trackers + DHT), with commit-pinned HTTPS WebSeeds and IPFS (`["ipfs", "<cid>"]`) gateways as fallback — and **strict per-file SHA-256 verification** as the trust boundary before a single byte is loaded or seeded.
+
+No central gatekeeper, no mandatory account, no KYC, no telemetry — the network is the relay set you choose (including a **1-click local SQLite-WAL relay** built right into `nf ui`). Available in **6 languages** (`en`, `fr`, `es`, `pt-BR`, `zh`, `ja`) across clearnet, a **zero-JS Tor `.onion` mirror**, and decentralized **NIP-5A Nsites**.
+
+Requirements: `docs/OpenWeights-PRD.md`. Stack decisions: `DESIGN.md`. Release history: [`CHANGELOG.md`](CHANGELOG.md).
+
+## Highlights
+
+- **4,360+ Verified Archives (~445 TB) & Multi-Runtime Native CLIs:** Zero-runtime single-binary CLIs in **Rust ([`nostrface/nf-rs`](https://github.com/nostrface/nf-rs) `v0.8.2`)** and **Go ([`nostrface/nf-go`](https://github.com/nostrface/nf-go))** alongside the TypeScript reference monorepo (`apps/cli`). Universal Hugging Face upstream fallback turns `nf` into a drop-in `hf` replacement (`nf pull <org/model> --publish --seed`, `nf serve` `HF_ENDPOINT` proxy, `--slice s00` ~8 GiB partial seeding, `nf patch` `kind:2006` weight patches, and `--nostr-proxy` Tor/SOCKS5h).
+- **High-Efficiency Rust + SQLite-WAL Relay (`nf-relay`) & 1-Click Local/LAN Relay in `nf ui`:** Production relays and self-hosters run the native Rust `nf-relay` (`~57 MB` steady RSS, `0` swap, non-blocking SWR gzipped HTTP views, automatic migration from legacy `events.json`). Inside `nf ui` (`Relays` tab or `nf ui --local-relay`), users can start an embedded local/LAN SQLite-WAL relay and mirror the entire catalog in one click — `nf` automatically queries local/LAN SQLite first (`< 1 ms`) before touching public relays.
+- **Pre-Download Supply-Chain Forensics (Weight X-Ray & Pickle Risk):** Automated 7-check [`weight-xray`](https://github.com/aktor-lab/weight-xray) HTTP-Range tensor inspection across `2,300+` checkpoints exposes outlier spikes, abliteration/heretic damage, NaN/Inf corruption, VRAM fit, and relabeled architectures *before* you pull 40 GB — paired with top-level **Pickle Risk** warnings on legacy `.pkl`/`.pt`/`.bin` repos.
+- **Zero-Download Client-Side Parquet Dataset Viewer (`520+` Datasets):** Preview multi-gigabyte `.parquet` shards directly in the browser via HTTP `Range` footer + 25-row page streaming (`hyparquet` + ZSTD/LZ4/Brotli codecs, saving >99% bandwidth).
+- **Decentralized Hugging Face Spaces (`NIP-5A` Nsites at `/spaces`):** Mirror static and static-built Docker HF Spaces onto content-addressed Blossom servers (`kind:35128` / `kind:15128`), viewable anywhere without Hugging Face uptime.
+- **3D Model Forest (`/forest` & 16-Family Canopies `/families`):** Interactive WebGL lineage forest with Sunlit / Pandora Night modes, species-distinct family canopies, and anonymous live co-explorer lantern wisps (`kind:20013` / `kind:20015`).
+- **Community Guardians (`/seed`), NKIP-0002 Monero Xaps & Zero-KYC `/donate`:** 3-tab guardian leaderboard (`Rescuers`, `Disk Live`, `Publishers`) with real `kind:0` profiles & WoT badges, peer-to-peer **NIP-57 Lightning Zaps** + **NKIP-0002 Monero Xaps** (`kind:10133` NIP-A3 discovery, `kind:1059` NIP-59 gift-wraps, `kind:9042` receipts, `nf profile --xmr`), and a pure zero-KYC Lightning / Monero / Bitcoin donation console.
 
 ## Architecture
 
 ```
-                ┌──────────────────────────────────────────────────┐
-                │                    Nostr relays                   │
-                │  (ws:// — user-chosen; public or self-hosted)     │
-                │   kind 2003 models · 2004 comments · 2005 seeds   │
-                │   1984 reports · strict signature verification    │
-                └───────▲──────────────────────────────▲────────────┘
-                        │ NIP-01 EVENT/REQ            │
-        ┌───────────────┴──────────┐      ┌───────────┴───────────────┐
-        │  nf CLI (apps/cli)       │      │  Web client (apps/web)    │
-        │  publish/search/info/    │      │  Discover/Search/Detail/  │
-        │  download/verify/torznab/ │     │  Publish/Settings · NIP-07 │
-        │  hf-import/seed/scrape/  │      │  Swarm · static gateway   │
-        └───────────────┬──────────┘      └───────────┬───────────────┘
-                        │  share @nostrface/core (packages/core)
-                        │  kind-2003/2005 events · BEP-52 hybrid (v1+v2)
-                        │  metainfo · magnets · health classes · SHA-256
-                        ▼
-        ┌──────────────────────────────────────────────────────────┐
-        │  BitTorrent (trackers + DHT + web seeds) — any client     │
-        │  nf CLI engine: webtorrent (TCP/uTP/WebRTC) + HTTP seeds  │
-        │  magnet:?xt=urn:btih:<v1>&xt=urn:btmh:1220<v2>&tr=…&ws=… │
-        └──────────────────────────────────────────────────────────┘
+                ┌──────────────────────────────────────────────────────────┐
+                │                       Nostr Relays                       │
+                │   wss:// public fleet · self-hosted · or embedded LAN    │
+                │   kind 2003 archives · 2005 health · 2006 weight patches │
+                │   3420/33420 OAP · 35128 Spaces · 10133/9042 Monero Xaps │
+                └──────────▲───────────────────────────────────▲───────────┘
+                           │ NIP-01 EVENT/REQ (loopback-first) │
+        ┌──────────────────┴─────────────┐     ┌───────────────┴────────────────┐
+        │  Native nf CLI & Local UI      │     │  Web / Tor .onion / Nsite      │
+        │  nf-rs (librqbit + nf-relay)   │     │  Discover · Parquet Preview    │
+        │  nf-go · apps/cli (TypeScript) │     │  Weight X-Ray · 3D Forest      │
+        │  nf ui [--local-relay] · serve │     │  Spaces · Seed · Xaps & Zaps   │
+        └──────────────────┬─────────────┘     └───────────────┬────────────────┘
+                           │  BEP-52 hybrid (v1+v2) · BEP-47 slices · OAP trees
+                           │  Schnorr sig verify + per-file SHA-256 trust boundary
+                           ▼
+        ┌──────────────────────────────────────────────────────────────────┐
+        │  BitTorrent Swarm (UDP/HTTP trackers + DHT) → WebSeeds → IPFS    │
+        │  magnet:?xt=urn:btih:<v1>&xt=urn:btmh:1220<v2>&tr=…&ws=…         │
+        └──────────────────────────────────────────────────────────────────┘
 
-        ┌──────────────────────────────────────────────────────────┐
-        │  server/relay (nf-relay): self-hostable minimal relay    │
-        │  NIP-01 EVENT/REQ/EOSE/OK/CLOSE · NIP-09 deletion ·      │
-        │  --data <file> JSON persistence · --help self-hosting    │
-        │  --scrape-interval: in-process kind-2005 health bot      │
-        └──────────────────────────────────────────────────────────┘
+        ┌──────────────────────────────────────────────────────────────────┐
+        │  nf-relay (Rust + SQLite WAL in nf-rs, parity w/ server/relay)   │
+        │  ~57 MB RSS · non-blocking SWR gzipped /catalog-index.json v2    │
+        │  NIP-01/09/11/25/28/35/56/59 · auto-migrates legacy events.json  │
+        └──────────────────────────────────────────────────────────────────┘
 ```
 
 ## Quickstart
 
-### 1-Command CLI & Autopilot Seeder (macOS / Linux)
+### 1-Command Native CLI, Local UI & Relay (macOS / Linux — Zero Runtime)
+
+Installs native zero-dependency **`nf`** and **`nf-relay`** binaries (`nf-rs`, with automatic `SHA256SUMS` verification; falls back to `nf-go`, or set `NF_FLAVOR=node` for the Node.js bundle):
 
 ```bash
 curl -fsSL https://nostrface.co/install.sh | sh
-nf ui       # embedded zero-CDN local web UI + HF_ENDPOINT mirror at 127.0.0.1:8765/ui (native nf-rs / nf-go v0.3.0+)
-nf pledge   # interactive wizard: disk cap, upload cap, boot autostart, auto-rescues endangered models
+
+nf ui --local-relay   # local web UI + HF_ENDPOINT proxy (127.0.0.1:8765) + embedded SQLite relay (127.0.0.1:7284)
+nf pledge             # interactive autopilot seeder: disk cap, upload cap, boot autostart, rescues endangered swarms
+nf pull Qwen/Qwen3-8B-GGUF --seed
+nf upgrade            # SHA-256-verified self-update
 ```
 
 <p align="center">
@@ -112,17 +124,19 @@ pnpm -r build                # build every package
 > `NF_ENGINE=spill` (requires a running [`spill`](https://spill.rs) >= 0.8.4
 > daemon; override the socket path with `--spill-socket` or `SPILL_SOCKET`).
 
-Start a local relay (self-hosted, durable):
+Start a self-hosted or LAN relay (native Rust SQLite-WAL `nf-relay` recommended — ~57 MB RAM for 4,300+ archives, auto-migrates legacy `events.json` on first boot):
 
 ```bash
-node server/relay/dist/index.js --port=7284 --data=/var/lib/nf-relay/events.json
-node server/relay/dist/index.js --help   # documents self-hosting
+# Option A: Standalone native Rust relay binary (installed by install.sh)
+nf-relay --host=0.0.0.0 --port=7284 --data=/var/lib/nostrface/events.db
 
-# optional: in-process swarm-health bot (same code as `nf scrape --all --publish`)
+# Option B: Subcommand inside `nf` (optionally mirrors the full public catalog on boot)
+nf relay --host 0.0.0.0 --port 7284 --sync
+
+# Option C: Reference Node.js relay (1:1 protocol parity; optional in-process tracker scraper)
+node server/relay/dist/index.js --port=7284 --data=/var/lib/nf-relay/events.json
 NF_SCRAPE_NSEC=nsec1... node server/relay/dist/index.js --port=7284 \
-  --data=/var/lib/nf-relay/events.json --scrape-interval=15m \
-  [--scrape-tracker=udp://extra.tracker:6969]... [--scrape-timeout=8s]
-# (--scrape-nsec=nsec1... works too; minimum interval 1m)
+  --data=/var/lib/nf-relay/events.json --scrape-interval=15m
 ```
 
 ### Open Archive Protocol (OAP)
@@ -226,6 +240,18 @@ nf comment openweights/demo-model --content "works great" --nsec ... --relay ws:
 nf seed-status openweights/demo-model --nsec ... --relay ws://127.0.0.1:7284
 nf report openweights/demo-model --type spam --nsec ... --relay ws://127.0.0.1:7284
 
+# drop-in local HF_ENDPOINT proxy (serves from P2P/WebSeed/IPFS with SHA-256 verification)
+nf serve --port 8765
+HF_ENDPOINT=http://127.0.0.1:8765 python -c 'from huggingface_hub import snapshot_download; snapshot_download("Qwen/Qwen3-8B-GGUF")'
+
+# selective ~8 GiB BEP-47/52 slice pull & seeding + kind-2006 surgical weight patches
+nf pull deepseek-ai/DeepSeek-R1 --slice s00 --seed
+nf patch list --model Qwen/Qwen3-8B
+nf patch apply <patch-event-id> --dir ./Qwen/Qwen3-8B
+
+# configure Nostr publisher profile (kind:0) + Lightning Zaps (lud16) + NKIP-0002 Monero Xaps (kind:10133)
+nf profile --name "My Lab" --lud16 lab@getalby.com --xmr 89BX1B9o...
+
 # Torznab indexer for Sonarr/Radarr/Prowlarr-style automation
 nf torznab --port 9117 --relay ws://127.0.0.1:7284
 curl "http://127.0.0.1:9117/api?t=caps"
@@ -253,6 +279,8 @@ All P2P-slice tags are additive; older events still parse. New tags are
 | `["file", name, size, piecesRoot?]` | repeatable; **4th element** = v2 per-file pieces root (hex) |
 | `["sha256", name, hex]` | official per-file SHA-256 — the download trust boundary |
 | `["webseed", url, "flat"?]` | repeatable; **`"flat"`** ⇒ file URL = `url + path` (see below) |
+| **`["ipfs", cid]`** | optional content-addressed IPFS CID fallback (verified against `sha256` tags) |
+| **`["base_model", id]`** | optional upstream base checkpoint (drives `/forest` & `/families` lineage trees) |
 | `license` / `architecture` / `quantization` / `params` / `category` | metadata |
 | `["seeders", n]` / `["leechers", n]` | optional publisher self-report (shown as "claimed") |
 
