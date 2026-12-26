@@ -4,6 +4,24 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
+## v0.7.2 (2026-12-26) — Rust + SQLite-WAL Relay Fleet (`nf-relay`), 1-Click Local/LAN Relay in `nf ui` (`nf-rs v0.8.2`) & Weight X-Ray Hardening
+
+### Rust + SQLite-WAL NostrFace Relay (`nostrface/nf-rs` `v0.8.0` → `v0.8.2`)
+- **Production Relay Rewrite (`crates/nf-relay` in `nf-rs`)**: Drop-in Rust + bundled SQLite-WAL (`axum` + `rusqlite`) replacement for `server/relay` rolled out across **Relay 1 (UK)**, **Relay 2 (US)**, and **Relay 3 (DE)** — cutting steady RAM from `340–445 MB` (`1.1 GB` peak + `306 MB` swap on Node V8) down to **`~57 MB` RSS** and **`0 B` swap** across all 4,360+ archives (`c0455d0`).
+- **True Non-Blocking SWR Views & Lazy `/snapshot.json` (`nf-rs v0.8.1`)**: Serve pre-gzipped `/catalog-index.json` (28-column v2 schema), `/stats.json`, `/patches.json`, and `/model/:hash.json` in `< 1 ms` from atomic `Arc<BuiltViews>` snapshots while coalesced background `spawn_blocking` tasks revalidate views off the Tokio worker loop, and decouple the 80 MB `/snapshot.json` into a lazy singleflight cache (`d3a43e9`).
+- **Zero-Downtime Auto-Migration & `kind:1059` Spam Defense (`store.rs`, `policy.rs`, `server/relay/src/index.ts`)**: Stream-migrate legacy `events.json` (+ `.wal`) into indexed SQLite (`events` + `event_tags`) on first boot while leaving `events.json` intact as a rollback backup, allow ~2 MiB multi-thousand-file `kind:2003`/`kind:33420` manifests while capping other kinds at 512 KiB, and block external `nym-sync` / unknown-recipient `kind:1059` gift-wrap spam (`304e6d4`, `dbc283b`).
+- **Zero-Runtime Installer & Fleet Activation (`apps/web/public/install.sh`, `scripts/activate-service.sh`)**: Bundle `nf-relay` alongside `nf` across all 5 `nf-rs` release targets (`SHA256SUMS` verified) so `curl -fsSL https://nostrface.co/install.sh | sh` installs both `~/.local/bin/nf` and `~/.local/bin/nf-relay` with zero runtime dependencies (`dbc283b`).
+
+### Embedded 1-Click Local/LAN Relay in `nf ui` & Loopback-First Offload (`nf-rs v0.8.2`)
+- **Embedded Local SQLite-WAL Relay (`nf ui [--local-relay]` & `nf relay [--sync]`)**: Add a 1-click **Local SQLite-WAL Relay** panel to `nf ui` (`Relays` tab) plus `nf ui --local-relay [--local-relay-lan]` and `nf relay [--host 0.0.0.0] [--port 7284] [--sync]`, backed by `~/.local/share/nostrface/relay/events.db` with 1-click **Mirror Public Catalog** single-transaction `/snapshot.json` import (`f9002b5`).
+- **Loopback/LAN-First Short-Circuit & Write-Through Cache (`crates/nf/src/relay.rs`)**: Automatically query configured local/LAN relays (`127.0.0.1`, `localhost`, RFC1918 LAN, `.local`) first across `nf ui`, `HF_ENDPOINT`, `nf pull`, `nf search`, `nf info`, and `nf run` — returning local SQLite hits in `< 1 ms` without opening public relay sockets and write-through caching targeted misses automatically (`f9002b5`).
+
+### Weight X-Ray Hardening & Multi-Format Sweep
+- **Cgroup Isolation & Memory Cap (`scripts/hf-archiver.mjs`, `scripts/backfill-weight-xray.mjs`, `scripts/activate-service.sh`)**: Cap `weight-xray` subprocesses to `--workers 1` (`--max-gb 0.35`), guard scheduled archiver upgrades against in-flight X-Ray scans, and add an isolated 2 GiB `nostrface-xray-catchup.timer` sidecar (`7e06cc0`).
+- **Multi-Format Tag Discovery & Skipped Memo (`scripts/backfill-weight-xray.mjs`)**: Inspect all `["format", ...]` tags instead of only the first tag (unlocking 230+ dual-format `.bin` + `.safetensors`/`.gguf` repos such as `openai/gpt-oss-20b` and `openai/gpt-oss-120b`) and memoize genuinely non-LLM/diffusers skips in `weight-xray-skipped.json` (`a2386d8`).
+
+---
+
 ## v0.7.1 (2026-12-26) — Full-Stack Security, Protocol Parity, Supply-Chain & UX Hardening (`nostrface`, `nf-rs` & `nf-go` Unified `v0.7.1`)
 
 ### Archiver, Relay & Supply-Chain Security Hardening
