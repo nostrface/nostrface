@@ -35,6 +35,7 @@ import {
 import { downloadCommandFor, formatCompactCount, humanSize } from "../lib/format";
 import { magnetFor } from "../components/ModelCard";
 import { TypeBadge } from "../components/HealthBadge";
+import FlagshipShockwaveDeck from "../components/FlagshipShockwaveDeck";
 import HardwareFitBar from "../components/HardwareFitBar";
 import Pager from "../components/Pager";
 import { AsciiHealthBar, Chip, CopyCommand, LoadingLine, Panel, Segmented } from "../components/ui";
@@ -47,7 +48,7 @@ import {
   type LocalIndexEntry,
 } from "../lib/spaces";
 
-type TrendingMode = "now" | "evals" | "liked" | "swarms";
+type TrendingMode = "now" | "flagships" | "evals" | "liked" | "swarms";
 const PER_PAGE = 30;
 const UNCENSORED_RE = /\b(uncensored|abliterated|obliterated|obliteratus|heretic|lorablated)\b/i;
 
@@ -63,7 +64,12 @@ export default function Trending() {
 
   const modeRaw = params.get("mode");
   const mode: TrendingMode =
-    modeRaw === "evals" || modeRaw === "liked" || modeRaw === "swarms" ? modeRaw : "now";
+    modeRaw === "flagships" ||
+    modeRaw === "evals" ||
+    modeRaw === "liked" ||
+    modeRaw === "swarms"
+      ? modeRaw
+      : "now";
   const typeRaw = params.get("type");
   const type: FacetType =
     typeRaw === "model" || typeRaw === "dataset" ? typeRaw : "all";
@@ -303,12 +309,14 @@ export default function Trending() {
             onChange={(v) => update({ mode: v })}
             options={[
               { value: "now", label: t("browse.trending.mode.now") },
+              { value: "flagships", label: t("flagship.trendingMode") },
               { value: "evals", label: t("browse.trending.mode.evals") },
               { value: "liked", label: t("browse.trending.mode.liked") },
               { value: "swarms", label: t("browse.trending.mode.swarms") },
             ]}
           />
 
+          {mode !== "flagships" && (
           <div className="flex items-center gap-2 flex-wrap">
             {type !== "dataset" && (uncensoredCount > 0 || uncensored) && (
               <button
@@ -337,9 +345,10 @@ export default function Trending() {
               ]}
             />
           </div>
+          )}
         </div>
 
-        {type !== "dataset" && (
+        {mode !== "flagships" && type !== "dataset" && (
           <HardwareFitBar
             value={hw}
             counts={hwCounts}
@@ -348,7 +357,13 @@ export default function Trending() {
         )}
       </div>
 
-      {status === "connecting" && ranked.length === 0 ? (
+      {mode === "flagships" ? (
+        status === "connecting" && dedupedRows.length === 0 ? (
+          <LoadingLine text={t("browse.discover.loadingEvents")} />
+        ) : (
+          <FlagshipShockwaveDeck rows={dedupedRows} variant="full" />
+        )
+      ) : status === "connecting" && ranked.length === 0 ? (
         <LoadingLine text={t("browse.discover.loadingEvents")} />
       ) : ranked.length === 0 ? (
         <Panel className="p-8 text-center font-mono text-xs text-ink-dim space-y-2">

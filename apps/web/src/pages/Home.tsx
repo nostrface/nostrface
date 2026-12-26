@@ -41,6 +41,7 @@ import HeroSwarmBackdrop from "../components/HeroSwarmBackdrop";
 import CatalogStatsStrip, { computeCatalogKpi } from "../components/CatalogStatsStrip";
 import PublisherBadge from "../components/PublisherBadge";
 import ForestPreviewCard from "../components/ForestPreviewCard";
+import FlagshipShockwaveDeck from "../components/FlagshipShockwaveDeck";
 import Swarm3DPreviewCard from "../components/Swarm3DPreviewCard";
 import pkg from "../../package.json";
 
@@ -736,81 +737,8 @@ export default function Home() {
           </Link>
         </div>
 
-        {/* Dynamic Flagship Spotlight (top actively-seeded archive) */}
-        {flagshipModel && (() => {
-          const { m, health } = flagshipModel;
-          const isCopied = copiedId === m.infoHashHex;
-          const path = archivePath(m);
-          const fileCount = archiveFileCount(m);
-          const hasV2 = Boolean(m.infoHashV2);
-          return (
-            <Panel className="ow-bar-host p-5 sm:p-6 border-primary/50 bg-gradient-to-br from-panel via-panel to-primary-tint/20 space-y-4">
-              <div className="flex items-start justify-between gap-4 flex-wrap">
-                <div className="space-y-1.5 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap font-mono text-[10px] uppercase tracking-widest">
-                    <Badge tone="verified">
-                      <Flame className="w-3 h-3" aria-hidden="true" />
-                      {t("home.flagship.badge")}
-                    </Badge>
-                    {m.params && <Chip>{m.params}</Chip>}
-                    {m.totalSize > 0 && <Chip>{humanSize(m.totalSize)}</Chip>}
-                    {m.license && <Chip>{m.license}</Chip>}
-                    {hasV2 && <span className="text-ink-faint">{t("home.flagship.sliceReady")}</span>}
-                  </div>
-                  <Link
-                    to={path}
-                    className="font-display text-xl sm:text-2xl font-bold text-ink hover:text-primary block break-words transition-colors"
-                  >
-                    {m.modelId}
-                  </Link>
-                  <p className="font-mono text-xs text-ink-dim max-w-2xl">
-                    {fileCount > 0 && hasV2
-                      ? tCount("home.flagship.summary", fileCount)
-                      : t("home.flagship.summaryLive")}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 flex-wrap shrink-0">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => copyPull(m)}
-                    title={t("home.copyCommand", { command: downloadCommandFor(m, true) })}
-                  >
-                    {isCopied ? (
-                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                    )}
-                    {isCopied ? t("home.copied") : t("home.copyPull")}
-                  </Button>
-                  {hasV2 && (
-                    <Link
-                      to={`${path}#slices`}
-                      className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel-subtle px-3 py-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-ink hover:border-primary hover:text-primary transition-colors"
-                    >
-                      <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-                      {t("home.flagship.seedSlice")}
-                    </Link>
-                  )}
-                </div>
-              </div>
-              <div className="flex items-center justify-between gap-4 flex-wrap pt-3 border-t border-edge/80">
-                <AsciiHealthBar
-                  seeders={health.seeders}
-                  health={health.health}
-                  unknown={health.source === "none"}
-                  mode="seeders"
-                />
-                <div className="flex items-center gap-4 font-mono text-[11px] text-ink-faint">
-                  {fileCount > 0 && <span>{tCount("home.flagship.files", fileCount)}</span>}
-                  <Link to={path} className="text-primary font-semibold hover:underline">
-                    {t("home.flagship.open")}
-                  </Link>
-                </div>
-              </div>
-            </Panel>
-          );
-        })()}
+        {/* Interactive 12-Flagship Shockwaves Deck (Base + Runnable Quant + Uncensored Fork + 3D EoY Time-Lapse CTA) */}
+        <FlagshipShockwaveDeck rows={catalog} variant="home" />
 
         {status === "connecting" && featuredModels.length === 0 ? (
           <Panel className="p-6">

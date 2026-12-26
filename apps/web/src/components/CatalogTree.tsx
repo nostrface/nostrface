@@ -28,6 +28,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Film,
   GitBranch,
   List,
   Pause,
@@ -120,6 +121,16 @@ import { ForestRace } from "../lib/forestRace";
 import { createRaceView } from "../lib/forestRaceView";
 import { RaceHud } from "./RaceHud";
 import { useViewer, useViewerContributions, useZapBadges } from "../lib/useViewer";
+import {
+  computeTimelapseSchedule,
+  easeOutCrown,
+  easeOutCubic,
+  evaluateTimelapseFrame,
+  flagshipVirtualLeafMass,
+  resolveFlagshipShockwaves,
+  type TimelapseSchedule,
+} from "../lib/flagshipDrops";
+import { ForestTimelapseHud, type TimelapseDurationSec } from "./ForestTimelapseHud";
 import type { ParsedModelEvent } from "@nostrface/core";
 
 type Forest = ReturnType<typeof catalogForest>;
@@ -167,6 +178,7 @@ interface PlacedTree {
   trunkRadius: number;
   canopyRadius: number;
   leafCount: number;
+  isFlagship?: boolean;
   totalSeeders: number;
   rootLabel: string;
   nodeIndices: number[]; // indices into placedNodes
@@ -482,7 +494,15 @@ export function buildBotanicalForest(
   familiesOnly: boolean,
 ): BotanicalForestData {
   const sourceTrees = familiesOnly
-    ? forest.trees.filter((t) => t.ids.length > 1 || Boolean(t.external))
+    ? forest.trees.filter(
+        (t) =>
+          t.ids.length > 1 ||
+          Boolean(t.external) ||
+          t.ids.some((id) => {
+            const m = forest.nodes[id]?.m;
+            return m ? flagshipVirtualLeafMass(m.modelId, m.totalSize) > 1 : false;
+          }),
+      )
     : forest.trees;
   const activeTrees = sourceTrees.length > 0 ? sourceTrees : forest.trees;
 
@@ -643,20 +663,33 @@ export function buildBotanicalForest(
     const treeScrapedAtValue = hasScrape ? oldestScrapedAt : -1;
     const treeHasSeeders = totalSeeders > 0 ? 1 : 0;
 
-       // Strength & growth driven directly by how many descendants/leaves the family has!
+       // Strength & growth driven by family descendants AND frontier flagship parameter mass!
+    let virtualLeafFloor = 1;
+    for (const id of tree.ids) {
+      const m = forest.nodes[id]?.m;
+      if (m) {
+        virtualLeafFloor = Math.max(
+          virtualLeafFloor,
+          flagshipVirtualLeafMass(m.modelId, m.totalSize),
+        );
+      }
+    }
+    const isFlagship = virtualLeafFloor > 1;
+    const effectiveLeaves = Math.max(leafCount, virtualLeafFloor);
+
     const seederBoost = Math.min(0.28, Math.log10(totalSeeders + 1) * 0.12);
     const treeScale =
-      leafCount === 1
+      effectiveLeaves === 1
         ? 0.42 + rand() * 0.22 + seederBoost * 0.35
-        : Math.min(2.15, 0.72 + Math.pow(leafCount, 0.42) * 0.42 + seederBoost);
+        : Math.min(2.15, 0.72 + Math.pow(effectiveLeaves, 0.42) * 0.42 + seederBoost);
 
     const maxLevels =
-      leafCount >= 10 ? 4 : leafCount >= 4 ? 3 : leafCount >= 2 ? 3 : 1;
+      effectiveLeaves >= 10 ? 4 : effectiveLeaves >= 4 ? 3 : effectiveLeaves >= 2 ? 3 : 1;
     const branchesPerNode = 3;
-    const trunkLength = (leafCount === 1 ? 2.5 + rand() * 1.1 : 3.8 + rand() * 1.6) * treeScale * species.height;
-    const trunkRadius = (leafCount === 1 ? 0.14 + rand() * 0.05 : 0.22 + rand() * 0.08) * treeScale * species.girth;
-    const canopyRadius = trunkLength / species.height * (leafCount === 1 ? 0.65 : 0.95) * species.spread;
-    const minClearance = leafCount === 1 ? Math.max(2.8, canopyRadius + 1) : canopyRadius * 1.38 + 2.4;
+    const trunkLength = (effectiveLeaves === 1 ? 2.5 + rand() * 1.1 : 3.8 + rand() * 1.6) * treeScale * species.height;
+    const trunkRadius = (effectiveLeaves === 1 ? 0.14 + rand() * 0.05 : 0.22 + rand() * 0.08) * treeScale * species.girth;
+    const canopyRadius = trunkLength / species.height * (effectiveLeaves === 1 ? 0.65 : 0.95) * species.spread;
+    const minClearance = effectiveLeaves === 1 ? Math.max(2.8, canopyRadius + 1) : canopyRadius * 1.38 + 2.4;
 
        // Non-overlapping Fibonacci meadow clearing: ancient giant trees near center, saplings outward
     let gx = 0;
@@ -664,7 +697,7 @@ export function buildBotanicalForest(
     const placementJitter = (rand() - 0.5) * 0.4;
     if (treeIdx > 0) {
       let spiralR =
-        leafCount > 1
+        effectiveLeaves > 1
           ? 6.0 + Math.sqrt(treeIdx) * 6.4
           : Math.max(34, Math.sqrt(treeIdx) * 4.2);
       const baseTheta = treeIdx * GOLDEN_ANGLE + placementJitter;
@@ -673,7 +706,7 @@ export function buildBotanicalForest(
         const candX = Math.cos(theta) * spiralR;
         const candZ = Math.sin(theta) * spiralR;
         let collides = false;
-        const checkLimit = Math.min(placedCircles.length, leafCount > 1 ? placedCircles.length : 130);
+        const checkLimit = Math.min(placedCircles.length, effectiveLeaves > 1 ? placedCircles.length : 130);
         for (let c = 0; c < checkLimit; c++) {
           const other = placedCircles[c];
           const minDist = other.r + minClearance;
@@ -689,7 +722,7 @@ export function buildBotanicalForest(
           gz = candZ;
           break;
         }
-        spiralR += leafCount > 1 ? 2.8 : 1.8;
+        spiralR += effectiveLeaves > 1 ? 2.8 : 1.8;
         gx = Math.cos(theta) * spiralR;
         gz = Math.sin(theta) * spiralR;
       }
@@ -845,9 +878,9 @@ export function buildBotanicalForest(
        // Root blossom nestled right at the main trunk crown fork
     const rootPos = trunkTopPos.clone().add(new THREE.Vector3(0, 0.25, 0));
     const rootBlossomR =
-      leafCount === 1
+      effectiveLeaves === 1
         ? 0.22
-        : Math.min(0.56, 0.28 + Math.log2(leafCount + 1) * 0.08);
+        : Math.min(0.56, 0.28 + Math.log2(effectiveLeaves + 1) * 0.08);
     registerNode(rootId, rootRole, rootPos, rootBlossomR, rootLabel);
 
     // Child blossoms distributed cleanly across the real outer branch tips
@@ -880,6 +913,7 @@ export function buildBotanicalForest(
       trunkRadius,
       canopyRadius,
       leafCount,
+      isFlagship,
       totalSeeders,
       rootLabel,
       nodeIndices: treeNodeIndices,
@@ -1320,8 +1354,12 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
   const [webglOk] = useState(detectWebGL);
   const { resolved: siteTheme } = useTheme();
   const modeParam = params.get("mode")?.toLowerCase();
-  const defaultDaylight = modeParam === "day" || modeParam === "light" ||
-    (modeParam !== "night" && modeParam !== "dark" && siteTheme === "light");
+  const initialTimelapse = params.get("timelapse") === "1" || params.get("timelapse") === "true";
+  const initialCinema = params.get("cinema") === "1" || params.get("cinema") === "true" || initialTimelapse;
+  const defaultDaylight =
+    modeParam === "day" ||
+    modeParam === "light" ||
+    (!initialTimelapse && modeParam !== "night" && modeParam !== "dark" && siteTheme === "light");
   const [familiesOnly, setFamiliesOnly] = useState(false);
   const [query, setQuery] = useState(params.get("q") ?? "");
   const [selectedHash, setSelectedHash] = useState<string | null>(null);
@@ -1333,6 +1371,11 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
   const [tourActive, setTourActive] = useState(false);
   const { tour, caption, setCaption } = useSceneTour();
   const [zenMode, setZenMode] = useState(false);
+  const [timelapseActive, setTimelapseActive] = useState(initialTimelapse);
+  const [timelapsePlaying, setTimelapsePlaying] = useState(initialTimelapse);
+  const [timelapseCinema, setTimelapseCinema] = useState(initialCinema);
+  const [timelapseDuration, setTimelapseDuration] = useState<TimelapseDurationSec>(20);
+  const [timelapsePlayhead, setTimelapsePlayhead] = useState(0);
   const [grovesOpen, setGrovesOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
   );
@@ -1381,6 +1424,80 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     () => buildBotanicalForest(forest, seederMap, swarmStatsMap, familiesOnly),
     [forest, seederMap, swarmStatsMap, familiesOnly],
   );
+
+  const flagshipShockwaves = useMemo(() => resolveFlagshipShockwaves(rows), [rows]);
+
+  const timelapseSchedule = useMemo<TimelapseSchedule>(() => {
+    const inputs = data.trees.map((pt) => {
+      let earliest = Number.POSITIVE_INFINITY;
+      const memberModelIds: string[] = [];
+      const memberHashes: string[] = [];
+      for (const id of pt.tree.ids) {
+        const m = forest.nodes[id]?.m;
+        if (!m) continue;
+        memberModelIds.push(m.modelId);
+        memberHashes.push(m.infoHashHex.toLowerCase());
+        const ts = m.event?.created_at ?? 0;
+        if (ts > 0 && ts < earliest) earliest = ts;
+      }
+      return {
+        treeIdx: pt.treeIdx,
+        rootLabel: pt.rootLabel,
+        memberModelIds,
+        memberHashes,
+        earliestCreatedAt: Number.isFinite(earliest) ? earliest : 0,
+      };
+    });
+    return computeTimelapseSchedule(inputs, flagshipShockwaves);
+  }, [data.trees, forest.nodes, flagshipShockwaves]);
+
+  const timelapseEval = useMemo(
+    () => evaluateTimelapseFrame(timelapseSchedule, timelapsePlayhead),
+    [timelapseSchedule, timelapsePlayhead],
+  );
+
+  const timelapseRef = useRef({
+    active: timelapseActive,
+    playing: timelapsePlaying,
+    playhead: timelapsePlayhead,
+    durationSec: timelapseDuration,
+    schedule: timelapseSchedule,
+    manualScrub: false,
+  });
+  timelapseRef.current.active = timelapseActive;
+  timelapseRef.current.playing = timelapsePlaying;
+  timelapseRef.current.durationSec = timelapseDuration;
+  timelapseRef.current.schedule = timelapseSchedule;
+
+  const startTimelapse = useCallback(() => {
+    setTourActive(false);
+    setZenMode(false);
+    setSelectedHash(null);
+    setHovered(null);
+    if (familiesOnly) setFamiliesOnly(false);
+    timelapseRef.current.playhead = 0;
+    timelapseRef.current.manualScrub = false;
+    setTimelapsePlayhead(0);
+    setTimelapseCinema(true);
+    setTimelapsePlaying(true);
+    setTimelapseActive(true);
+    sceneAudioRef.current?.playInteraction("confirm");
+  }, [familiesOnly]);
+
+  const stopTimelapse = useCallback(() => {
+    setTimelapsePlaying(false);
+    setTimelapseActive(false);
+    timelapseRef.current.active = false;
+    timelapseRef.current.playing = false;
+    sceneAudioRef.current?.playInteraction("dismiss");
+  }, []);
+
+  const scrubTimelapse = useCallback((next: number) => {
+    const clamped = Math.max(0, Math.min(1, next));
+    timelapseRef.current.playhead = clamped;
+    timelapseRef.current.manualScrub = true;
+    setTimelapsePlayhead(clamped);
+  }, []);
 
   const term = query.trim().toLowerCase();
   const matchedForestIds = useMemo(() => {
@@ -1720,7 +1837,24 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
           c.sendPulse();
           forestPeersFxRef.current?.triggerPulse(viewerCamPosRef.current, peerColor(c.sid));
         }
+      } else if (e.key === "l" || e.key === "L") {
+        e.preventDefault();
+        if (timelapseRef.current.active) stopTimelapse();
+        else startTimelapse();
+      } else if (e.key === " " && timelapseRef.current.active) {
+        e.preventDefault();
+        if (timelapseRef.current.playhead >= 0.998 && !timelapseRef.current.playing) {
+          timelapseRef.current.playhead = 0;
+          setTimelapsePlayhead(0);
+          setTimelapsePlaying(true);
+        } else {
+          setTimelapsePlaying((p) => !p);
+        }
       } else if (e.key === "Escape") {
+        if (timelapseRef.current.active) {
+          stopTimelapse();
+          return;
+        }
         setTourActive(false);
         setSelectedHash(null);
         sceneAudioRef.current?.playInteraction("dismiss");
@@ -1728,7 +1862,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [resetCamera]);
+  }, [resetCamera, startTimelapse, stopTimelapse]);
 
   // Main Three.js Botanical Forest Scene
   useEffect(() => {
@@ -2277,6 +2411,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     );
     leafMesh.customDepthMaterial = leafDepthMat;
     leafMesh.castShadow = true;
+    const styledLeafBaseMatrices: THREE.Matrix4[] = data.leafMatrices.map((m) => m.clone());
     // Always derive from the original matrices so changing skins never compounds scale.
     const styleLeaves = (skin: ForestSkinDef) => {
       const styles = data.trees.map(({ form }) => {
@@ -2296,7 +2431,9 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
         color.fromArray(data.leafColors, 3*i);
         if (style) color.lerp(style.color, 0.86).multiplyScalar(0.82 + data.leafRandoms[i]*0.32);
         colors.setXYZ(i, color.r, color.g, color.b);
-        leafMesh.setMatrixAt(i, style ? matrix.multiplyMatrices(base, style.transform) : base);
+        const finalMat = style ? matrix.multiplyMatrices(base, style.transform) : base;
+        styledLeafBaseMatrices[i].copy(finalMat);
+        leafMesh.setMatrixAt(i, finalMat);
       });
       colors.needsUpdate = true;
       leafMesh.instanceMatrix.needsUpdate = true;
@@ -2481,8 +2618,11 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     //     starry sky, glowing root mycelium puddles, and drifting Atokirina' woodsprites!)
     let haloMat: THREE.ShaderMaterial | null = null;
     let tendrilMat: THREE.ShaderMaterial | null = null;
+    let tendrilSegments: THREE.LineSegments | null = null;
     let spriteMat: THREE.ShaderMaterial | null = null;
     let haloGeo: THREE.BufferGeometry | null = null;
+    const baseHaloSizes = new Float32Array(data.nodes.length);
+    const baseHaloPositions = new Float32Array(data.nodes.length * 3);
 
     {
       // Soft breathing radial glow halo around EVERY archive spirit node
@@ -2495,12 +2635,19 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
         haloPos[idx * 3] = pn.pos.x;
         haloPos[idx * 3 + 1] = pn.pos.y;
         haloPos[idx * 3 + 2] = pn.pos.z;
+        baseHaloPositions[idx * 3] = pn.pos.x;
+        baseHaloPositions[idx * 3 + 1] = pn.pos.y;
+        baseHaloPositions[idx * 3 + 2] = pn.pos.z;
         colorTmp.setHex(activeRolePalette[pn.role]);
         haloCol[idx * 3] = colorTmp.r;
         haloCol[idx * 3 + 1] = colorTmp.g;
         haloCol[idx * 3 + 2] = colorTmp.b;
-        const treeBoost = data.trees[pn.treeIdx]?.leafCount > 1 ? 1.35 : 0.9;
+        const treeBoost =
+          data.trees[pn.treeIdx]?.leafCount > 1 || data.trees[pn.treeIdx]?.isFlagship
+            ? 1.35
+            : 0.9;
         haloSize[idx] = pn.radius * 14.5 * treeBoost;
+        baseHaloSizes[idx] = haloSize[idx];
         haloPhase[idx] = (idx * 1.6180339) % (Math.PI * 2);
       });
       haloGeo = new THREE.BufferGeometry();
@@ -2616,12 +2763,13 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         });
-        nightEffects.add(new THREE.LineSegments(tendrilGeo, tendrilMat));
+        tendrilSegments = new THREE.LineSegments(tendrilGeo, tendrilMat);
+        nightEffects.add(tendrilSegments);
         disposables.push(tendrilGeo, tendrilMat);
       }
 
-           // Bioluminescent root mycelium puddles glowing under multi-leaf trees
-      const bigTrees = data.trees.filter((t) => t.leafCount >= 2);
+           // Bioluminescent root mycelium puddles glowing under multi-leaf & flagship trees
+      const bigTrees = data.trees.filter((t) => t.leafCount >= 2 || Boolean(t.isFlagship));
       if (bigTrees.length > 0) {
         const puddleGeo = new THREE.CircleGeometry(1, 24);
         puddleGeo.rotateX(-Math.PI / 2);
@@ -2761,8 +2909,27 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
 
 
     // 4. Landmark 3D floating signposts above the biggest flagship trees
-    const signpostEntries: { sprite: THREE.Sprite; mat: THREE.SpriteMaterial; anchor: THREE.Vector3 }[] = [];
-    const landmarkTrees = data.trees.filter((t) => t.leafCount >= 2).slice(0, TOP_SIGNPOST_TREES);
+    const signpostEntries: {
+      treeIdx: number;
+      sprite: THREE.Sprite;
+      mat: THREE.SpriteMaterial;
+      anchor: THREE.Vector3;
+    }[] = [];
+    const seenSignpostIdx = new Set<number>();
+    const landmarkTrees: PlacedTree[] = [];
+    for (const pt of data.trees) {
+      if (pt.isFlagship) {
+        landmarkTrees.push(pt);
+        seenSignpostIdx.add(pt.treeIdx);
+      }
+    }
+    for (const pt of data.trees) {
+      if (landmarkTrees.length >= TOP_SIGNPOST_TREES + 10) break;
+      if (pt.leafCount >= 2 && !seenSignpostIdx.has(pt.treeIdx)) {
+        landmarkTrees.push(pt);
+        seenSignpostIdx.add(pt.treeIdx);
+      }
+    }
     for (const pt of landmarkTrees) {
       const sub = `${pt.leafCount} archive${pt.leafCount === 1 ? "" : "s"}${pt.totalSeeders > 0 ? ` · ${pt.totalSeeders} S` : ""}`;
       const { sprite, tex, mat } = makeLabelSprite(
@@ -2775,7 +2942,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       const anchor = new THREE.Vector3(pt.origin.x, pt.height + 1.6, pt.origin.z);
       sprite.position.copy(anchor);
       scene.add(sprite);
-      signpostEntries.push({ sprite, mat, anchor });
+      signpostEntries.push({ treeIdx: pt.treeIdx, sprite, mat, anchor });
       disposables.push(tex, mat);
     }
 
@@ -3204,6 +3371,154 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
     };
     reducedMotionMq?.addEventListener?.("change", onReducedMotionChange);
 
+    // Pre-grouped per-tree indices for O(active sprouting trees) 60fps EoY Time-Lapse growth
+    const branchesByTree: number[][] = Array.from({ length: data.trees.length }, () => []);
+    data.branchTreeIds.forEach((tIdx, bIdx) => {
+      branchesByTree[tIdx]?.push(bIdx);
+    });
+    const leavesByTree: number[][] = Array.from({ length: data.trees.length }, () => []);
+    data.leafTreeIds.forEach((tIdx, lIdx) => {
+      leavesByTree[tIdx]?.push(lIdx);
+    });
+    const prevTreePhase = new Float32Array(data.trees.length).fill(1);
+    let wasTimelapseActive = false;
+    let lastSyncedPlayhead = -1;
+    let lastBeatIdx = -1;
+    let shockwavePulseAge = 999;
+    let shockwaveOrigin = new THREE.Vector3();
+    let shockwaveMaxRadius = 8;
+    const growMatTmp = new THREE.Matrix4();
+    const tlCamTargetTmp = new THREE.Vector3();
+    const tlCamPosTmp = new THREE.Vector3();
+
+    const shockwaveGeo = new THREE.RingGeometry(0.84, 1.0, 64);
+    shockwaveGeo.rotateX(-Math.PI / 2);
+    const shockwaveMat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const shockwaveRing = new THREE.Mesh(shockwaveGeo, shockwaveMat);
+    shockwaveRing.visible = false;
+    scene.add(shockwaveRing);
+    disposables.push(shockwaveGeo, shockwaveMat);
+
+    const scaleMatrixFromOrigin = (
+      out: THREE.Matrix4,
+      base: THREE.Matrix4,
+      ox: number,
+      oz: number,
+      gx: number,
+      gy: number,
+    ) => {
+      const src = base.elements;
+      const dst = out.elements;
+      if (gx <= 0.001 || gy <= 0.001) {
+        dst[0] = 0; dst[4] = 0; dst[8] = 0; dst[12] = ox;
+        dst[1] = 0; dst[5] = 0; dst[9] = 0; dst[13] = -8;
+        dst[2] = 0; dst[6] = 0; dst[10] = 0; dst[14] = oz;
+        dst[3] = 0; dst[7] = 0; dst[11] = 0; dst[15] = 1;
+        return;
+      }
+      dst[0] = src[0] * gx;
+      dst[4] = src[4] * gx;
+      dst[8] = src[8] * gx;
+      dst[12] = ox + (src[12] - ox) * gx;
+      dst[1] = src[1] * gy;
+      dst[5] = src[5] * gy;
+      dst[9] = src[9] * gy;
+      dst[13] = src[13] * gy;
+      dst[2] = src[2] * gx;
+      dst[6] = src[6] * gx;
+      dst[10] = src[10] * gx;
+      dst[14] = oz + (src[14] - oz) * gx;
+      dst[3] = src[3];
+      dst[7] = src[7];
+      dst[11] = src[11];
+      dst[15] = src[15];
+    };
+
+    const applyTreeGrowthPhase = (
+      tIdx: number,
+      phase: number,
+      haloPosAttr: THREE.BufferAttribute | undefined,
+      haloSizeAttr: THREE.BufferAttribute | undefined,
+    ) => {
+      const pt = data.trees[tIdx];
+      if (!pt) return;
+      const ox = pt.origin.x;
+      const oz = pt.origin.z;
+
+      // Trunk shoots upward first, crown spreads right behind it
+      const trunkT = Math.min(1, phase / 0.72);
+      const gy = easeOutCubic(trunkT);
+      const gx = easeOutCrown(Math.max(0, (phase - 0.06) / 0.76));
+      for (const bIdx of branchesByTree[tIdx]) {
+        scaleMatrixFromOrigin(growMatTmp, data.branchMatrices[bIdx], ox, oz, gx, gy);
+        barkMesh.setMatrixAt(bIdx, growMatTmp);
+      }
+
+      // Foliage unfurls shortly after trunk & boughs emerge
+      const leafPhase = Math.max(0, Math.min(1, (phase - 0.22) / 0.68));
+      const lgy = easeOutCubic(leafPhase);
+      const lgx = easeOutCrown(leafPhase);
+      for (const lIdx of leavesByTree[tIdx]) {
+        scaleMatrixFromOrigin(growMatTmp, styledLeafBaseMatrices[lIdx], ox, oz, lgx, lgy);
+        leafMesh.setMatrixAt(lIdx, growMatTmp);
+      }
+
+      // Base blossom glows first, then derivative & quant blossoms burst across the crown!
+      const nCount = pt.nodeIndices.length;
+      const baseMul = currentSkin.id === "sunlit-forest" ? 1 : 1.12;
+      pt.nodeIndices.forEach((pIdx, k) => {
+        const pn = data.nodes[pIdx];
+        const stagger = k === 0 ? 0.26 : 0.36 + (k / Math.max(1, nCount)) * 0.44;
+        const nLocal = Math.max(0, Math.min(1, (phase - stagger) / 0.2));
+        // Pop up to 1.42x on arrival then settle cleanly to 1.0x
+        const pop =
+          nLocal <= 0
+            ? 0
+            : nLocal < 0.65
+              ? (nLocal / 0.65) * 1.42
+              : 1.42 - ((nLocal - 0.65) / 0.35) * 0.42;
+        const px = ox + (pn.pos.x - ox) * gx;
+        const py = pn.pos.y * gy;
+        const pz = oz + (pn.pos.z - oz) * gx;
+        dummy.position.set(px, nLocal <= 0 ? -8 : py, pz);
+        dummy.scale.setScalar(Math.max(0, pn.radius * baseMul * pop));
+        dummy.updateMatrix();
+        blossomMesh.setMatrixAt(pIdx, dummy.matrix);
+
+        if (haloPosAttr && haloSizeAttr) {
+          haloPosAttr.setXYZ(pIdx, px, nLocal <= 0 ? -8 : py, pz);
+          haloSizeAttr.setX(pIdx, baseHaloSizes[pIdx] * pop);
+        }
+      });
+    };
+
+    const restoreFullForestFromTimelapse = () => {
+      const haloPosAttr = haloGeo?.getAttribute("position") as THREE.BufferAttribute | undefined;
+      const haloSizeAttr = haloGeo?.getAttribute("aSize") as THREE.BufferAttribute | undefined;
+      for (let tIdx = 0; tIdx < data.trees.length; tIdx++) {
+        if (prevTreePhase[tIdx] !== 1) {
+          applyTreeGrowthPhase(tIdx, 1, haloPosAttr, haloSizeAttr);
+          prevTreePhase[tIdx] = 1;
+        }
+      }
+      barkMesh.instanceMatrix.needsUpdate = true;
+      leafMesh.instanceMatrix.needsUpdate = true;
+      blossomMesh.instanceMatrix.needsUpdate = true;
+      if (haloPosAttr) haloPosAttr.needsUpdate = true;
+      if (haloSizeAttr) haloSizeAttr.needsUpdate = true;
+      socialGroup.visible = true;
+      if (tendrilSegments) tendrilSegments.visible = true;
+      shockwaveRing.visible = false;
+      prevSearchKey = ""; // force standard selection/search pass to refresh
+    };
+
     const animate = (now: number) => {
       rafId = requestAnimationFrame(animate);
       const frameMs = now - lastTs;
@@ -3284,48 +3599,194 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
         }
       }
 
-      // Highlight matching search trees & focused tree blossoms
-      const matchSet = matchedTreeIdxSetRef.current;
-      const selT = selectedTreeIdxRef.current;
-      const searchKey = currentSkin.id + (matchSet ? `${matchSet.size}:${selT ?? -1}` : `all:${selT ?? -1}`);
-      if (searchKey !== prevSearchKey || lastReplay !== replaySnapshot.current) {
-        lastReplay = replaySnapshot.current;
-        rescueFx.setVisible(!lastReplay);
-        prevSearchKey = searchKey;
-        // §3.10/§3.12 shared recolor: skin palette + mine-view dim + highlight
-        refreshNodeColors(matchSet, selT);
-        data.nodes.forEach((pn, idx) => {
-          const isMatch = matchSet !== null && matchSet.has(pn.treeIdx);
-          const isSelected = selT === pn.treeIdx;
-          const baseScale = currentSkin.id === "sunlit-forest" ? pn.radius : pn.radius * 1.12;
-          dummy.position.copy(pn.pos);
-          dummy.scale.setScalar(
-            isSelected ? baseScale * 1.35 : isMatch ? baseScale * 1.45 : baseScale,
-          );
-          dummy.updateMatrix();
-          blossomMesh.setMatrixAt(idx, dummy.matrix);
-        });
-        if (lastReplay) applyReplay(lastReplay);
-        blossomMesh.instanceMatrix.needsUpdate = true;
+      // Highlight matching search trees & focused tree blossoms (skipped while EoY Time-Lapse owns tree matrices)
+      const tlState = timelapseRef.current;
+      if (tlState.active) {
+        if (!wasTimelapseActive) {
+          wasTimelapseActive = true;
+          prevTreePhase.fill(-1);
+          lastBeatIdx = -1;
+          lastSyncedPlayhead = -1;
+        }
+        if (tlState.playing) {
+          const step = dt / Math.max(6, tlState.durationSec);
+          tlState.playhead = Math.min(1, tlState.playhead + step);
+          if (tlState.playhead >= 1) {
+            tlState.playing = false;
+            setTimelapsePlaying(false);
+          }
+        }
+        if (
+          Math.abs(tlState.playhead - lastSyncedPlayhead) >= 0.004 ||
+          tlState.playhead >= 1 ||
+          tlState.playhead === 0
+        ) {
+          lastSyncedPlayhead = tlState.playhead;
+          setTimelapsePlayhead(tlState.playhead);
+        }
+
+        const sched = tlState.schedule;
+        const growSpan = 0.068;
+        const haloPosAttr = haloGeo?.getAttribute("position") as THREE.BufferAttribute | undefined;
+        const haloSizeAttr = haloGeo?.getAttribute("aSize") as THREE.BufferAttribute | undefined;
+        let dirtyMatrices = false;
+
+        for (let tIdx = 0; tIdx < data.trees.length; tIdx++) {
+          const birth = sched.treeBirthAt[tIdx] ?? 0;
+          const rawPhase = Math.max(0, Math.min(1, (tlState.playhead - birth) / growSpan));
+          if (Math.abs(rawPhase - prevTreePhase[tIdx]) > 0.0005) {
+            applyTreeGrowthPhase(tIdx, rawPhase, haloPosAttr, haloSizeAttr);
+            prevTreePhase[tIdx] = rawPhase;
+            dirtyMatrices = true;
+          }
+        }
+        if (dirtyMatrices) {
+          barkMesh.instanceMatrix.needsUpdate = true;
+          leafMesh.instanceMatrix.needsUpdate = true;
+          blossomMesh.instanceMatrix.needsUpdate = true;
+          if (haloPosAttr) haloPosAttr.needsUpdate = true;
+          if (haloSizeAttr) haloSizeAttr.needsUpdate = true;
+        }
+
+        // Reveal hanging tendrils and cross-family bridges once the forest reaches full canopy
+        const finaleNear = tlState.playhead >= sched.finaleStart - 0.02;
+        socialGroup.visible = finaleNear;
+        if (tendrilSegments) tendrilSegments.visible = finaleNear;
+        rescueFx.setVisible(false);
+
+        const frameEval = evaluateTimelapseFrame(sched, tlState.playhead);
+        for (const sp of signpostEntries) {
+          const grown = prevTreePhase[sp.treeIdx] ?? 0;
+          if (grown < 0.72) {
+            sp.mat.opacity = 0;
+          } else {
+            const d = camera.position.distanceTo(sp.anchor);
+            const fade = THREE.MathUtils.clamp(1.38 - d / 125, 0.16, 0.96);
+            sp.mat.opacity = fade * Math.min(1, (grown - 0.72) / 0.28);
+          }
+        }
+
+        // Trigger ground bioluminescent shockwave ring on each new flagship eruption
+        const curBeatIdx = frameEval.activeBeat?.beatIndex ?? -1;
+        if (curBeatIdx >= 0 && curBeatIdx !== lastBeatIdx) {
+          lastBeatIdx = curBeatIdx;
+          const pt = data.trees[frameEval.activeBeat!.treeIdx];
+          if (pt) {
+            shockwavePulseAge = 0;
+            shockwaveOrigin.copy(pt.origin);
+            shockwaveMaxRadius = Math.max(7.5, pt.canopyRadius * 3.1);
+            shockwaveMat.color.setHex(
+              frameEval.activeBeat!.shockwave.spec.isOpenLicense ? 0x34d399 : 0xfbbf24,
+            );
+          }
+        }
+        if (shockwavePulseAge < 1.35 && !reducedMotion) {
+          shockwavePulseAge += dt;
+          const p = Math.min(1, shockwavePulseAge / 1.35);
+          shockwaveRing.visible = true;
+          shockwaveRing.position.set(shockwaveOrigin.x, 0.09, shockwaveOrigin.z);
+          shockwaveRing.scale.setScalar(0.9 + easeOutCubic(p) * shockwaveMaxRadius);
+          shockwaveMat.opacity = (1 - p) * 0.85;
+        } else {
+          shockwaveRing.visible = false;
+        }
+
+        // Autopilot cinematic camera director across erupting flagships -> Grand Finale vista
+        if (!racing && (tlState.playing || tlState.manualScrub)) {
+          tlState.manualScrub = false;
+          if (frameEval.isFinale) {
+            const finT =
+              (tlState.playhead - sched.finaleStart) / Math.max(0.01, 1 - sched.finaleStart);
+            const sweepAngle = (reducedMotion ? 0 : finT * 0.36) - 0.18;
+            tlCamTargetTmp.set(0, 7.2, 0);
+            tlCamPosTmp.set(Math.sin(sweepAngle) * 52, 24 + finT * 4, Math.cos(sweepAngle) * 52);
+            controls.target.lerp(tlCamTargetTmp, reducedMotion ? 0.18 : 0.045);
+            camera.position.lerp(tlCamPosTmp, reducedMotion ? 0.18 : 0.04);
+          } else if (frameEval.activeBeat) {
+            const beat = frameEval.activeBeat;
+            const pt = data.trees[beat.treeIdx];
+            if (pt) {
+              beaconRing.visible = true;
+              beaconRing.position.set(pt.origin.x, 0.08, pt.origin.z);
+              beaconRing.scale.setScalar(pt.canopyRadius * 0.82 + 1.0);
+
+              const beatSpan = Math.max(0.01, beat.holdUntil - beat.eruptAt);
+              const localBeatT = Math.max(
+                0,
+                Math.min(1, (tlState.playhead - beat.eruptAt) / beatSpan),
+              );
+              const outward = new THREE.Vector3(pt.origin.x, 0, pt.origin.z);
+              if (outward.lengthSq() < 0.01) outward.set(0.35, 0, 1);
+              outward.normalize();
+              const orbitOffset = reducedMotion ? 0.32 : 0.16 + localBeatT * 0.42;
+              const cosA = Math.cos(orbitOffset);
+              const sinA = Math.sin(orbitOffset);
+              const dirX = outward.x * cosA - outward.z * sinA;
+              const dirZ = outward.x * sinA + outward.z * cosA;
+              const dist = Math.max(12.5, pt.height * 1.15 + pt.canopyRadius * 0.95);
+
+              tlCamTargetTmp.set(pt.origin.x, Math.max(2.6, pt.height * 0.52), pt.origin.z);
+              tlCamPosTmp.set(
+                pt.origin.x + dirX * dist,
+                Math.max(5.5, pt.height * 0.72 + 2.6),
+                pt.origin.z + dirZ * dist,
+              );
+              const camAlpha = reducedMotion ? 0.22 : 0.068;
+              controls.target.lerp(tlCamTargetTmp, camAlpha);
+              camera.position.lerp(tlCamPosTmp, camAlpha * 0.9);
+            }
+          }
+        }
+      } else {
+        if (wasTimelapseActive) {
+          wasTimelapseActive = false;
+          restoreFullForestFromTimelapse();
+        }
+        const matchSet = matchedTreeIdxSetRef.current;
+        const selT = selectedTreeIdxRef.current;
+        const searchKey = currentSkin.id + (matchSet ? `${matchSet.size}:${selT ?? -1}` : `all:${selT ?? -1}`);
+        if (searchKey !== prevSearchKey || lastReplay !== replaySnapshot.current) {
+          lastReplay = replaySnapshot.current;
+          rescueFx.setVisible(!lastReplay);
+          prevSearchKey = searchKey;
+          // §3.10/§3.12 shared recolor: skin palette + mine-view dim + highlight
+          refreshNodeColors(matchSet, selT);
+          data.nodes.forEach((pn, idx) => {
+            const isMatch = matchSet !== null && matchSet.has(pn.treeIdx);
+            const isSelected = selT === pn.treeIdx;
+            const baseScale = currentSkin.id === "sunlit-forest" ? pn.radius : pn.radius * 1.12;
+            dummy.position.copy(pn.pos);
+            dummy.scale.setScalar(
+              isSelected ? baseScale * 1.35 : isMatch ? baseScale * 1.45 : baseScale,
+            );
+            dummy.updateMatrix();
+            blossomMesh.setMatrixAt(idx, dummy.matrix);
+          });
+          if (lastReplay) applyReplay(lastReplay);
+          blossomMesh.instanceMatrix.needsUpdate = true;
+        }
+
+        // Distance-fade landmark tree signposts
+        for (const sp of signpostEntries) {
+          const d = camera.position.distanceTo(sp.anchor);
+          const fade = THREE.MathUtils.clamp(1.32 - d / 120, 0.12, 0.94);
+          sp.mat.opacity = selT !== null ? fade * 0.42 : fade;
+        }
       }
 
-      // Distance-fade landmark tree signposts
-      for (const sp of signpostEntries) {
-        const d = camera.position.distanceTo(sp.anchor);
-        const fade = THREE.MathUtils.clamp(1.32 - d / 120, 0.12, 0.94);
-        sp.mat.opacity = selT !== null ? fade * 0.42 : fade;
-      }
-
+      const selT = tlState.active ? null : selectedTreeIdxRef.current;
       // Focused tree beacon + reticle + branch labels
       rebuildFocusedLabels(selT);
-      if (selT !== null && data.trees[selT]) {
-        const pt = data.trees[selT];
-        beaconRing.visible = true;
-        beaconRing.position.set(pt.origin.x, 0.08, pt.origin.z);
-        const pulse = 1 + Math.sin(windTime * 3.0) * 0.05;
-        beaconRing.scale.setScalar((pt.canopyRadius * 0.75 + 0.9) * pulse);
-      } else {
-        beaconRing.visible = false;
+      if (!tlState.active) {
+        if (selT !== null && data.trees[selT]) {
+          const pt = data.trees[selT];
+          beaconRing.visible = true;
+          beaconRing.position.set(pt.origin.x, 0.08, pt.origin.z);
+          const pulse = 1 + Math.sin(windTime * 3.0) * 0.05;
+          beaconRing.scale.setScalar((pt.canopyRadius * 0.75 + 0.9) * pulse);
+        } else {
+          beaconRing.visible = false;
+        }
       }
 
       const selNodeIdx = selectedPlacedIdxRef.current;
@@ -3526,8 +3987,33 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       {/* Full-bleed WebGL Procedural Botanical Forest */}
       <div ref={containerRef} className="absolute inset-0 touch-none" style={{ pointerEvents: raceActive ? "none" : "auto" }} />
 
-      {tourActive && !zenMode && <TourHud scene="forest" daylight={daylight} caption={caption} tour={tour} stop={() => setTourActive(false)} />}
-      {(!zenMode || raceActive) && !tourActive && (
+      {timelapseActive && !zenMode && (
+        <ForestTimelapseHud
+          evaluation={timelapseEval}
+          beats={timelapseSchedule.beats}
+          playing={timelapsePlaying}
+          cinema={timelapseCinema}
+          durationSec={timelapseDuration}
+          onTogglePlay={() => setTimelapsePlaying((p) => !p)}
+          onRestart={() => {
+            timelapseRef.current.playhead = 0;
+            setTimelapsePlayhead(0);
+            setTimelapsePlaying(true);
+          }}
+          onScrub={(next) => {
+            setTimelapsePlaying(false);
+            scrubTimelapse(next);
+          }}
+          onCycleDuration={() =>
+            setTimelapseDuration((d) => (d === 20 ? 14 : d === 14 ? 30 : 20))
+          }
+          onToggleCinema={() => setTimelapseCinema((c) => !c)}
+          onExit={stopTimelapse}
+        />
+      )}
+
+      {tourActive && !zenMode && !timelapseActive && <TourHud scene="forest" daylight={daylight} caption={caption} tour={tour} stop={() => setTourActive(false)} />}
+      {(!zenMode || raceActive) && !tourActive && !timelapseActive && (
         <RaceHud controller={race} canopies={raceCanopies} onActive={setRaceActive} />
       )}
       <div hidden={raceActive || tourActive}>
@@ -3544,7 +4030,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       )}
 
       {/* Floating Top Forest Controls HUD */}
-      {!zenMode && (
+      {!zenMode && !timelapseActive && (
         <div className="pointer-events-none absolute inset-x-0 top-0 z-40 flex flex-wrap items-center justify-between gap-2 p-3">
           <div
             title={centerName ? t("catalog.center", { name: centerName }) : undefined}
@@ -3588,6 +4074,16 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
           </div>
 
           <div className="pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={startTimelapse}
+              className="inline-flex items-center gap-1.5 rounded border border-emerald-400/60 bg-emerald-500/20 backdrop-blur-md px-2.5 py-1.5 font-mono text-xs font-semibold text-emerald-200 hover:bg-emerald-400 hover:text-[#03130d] transition-colors cursor-pointer"
+              title={t("timelapse.btnTitle")}
+            >
+              <Film className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t("timelapse.btn")}</span>
+            </button>
+
             <form
               className="relative"
               onSubmit={(e) => {
@@ -3680,8 +4176,8 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
         </div>
       )}
 
-      {/* §3.3–§3.13 module HUD stack (glassmorphic Tailwind overlays, hidden in zen mode) */}
-      {!zenMode && (
+      {/* §3.3–§3.13 module HUD stack (glassmorphic Tailwind overlays, hidden in zen mode or cinema timelapse) */}
+      {!zenMode && !(timelapseActive && timelapseCinema) && (
         <>
           <IdentityHud
             daylight={daylight}
@@ -3810,7 +4306,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       )}
 
       {/* Subtle Bottom Navigation Hint */}
-      {!zenMode && !selectedTree && (
+      {!zenMode && !selectedTree && !timelapseActive && (
         <div className={`pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-10 hidden sm:flex items-center gap-2 rounded-full border backdrop-blur-md px-3.5 py-1 font-mono text-[10px] whitespace-nowrap ${hudBg}`}>
           <Sparkles className="w-3 h-3 text-emerald-400" aria-hidden="true" />
           {t("scene.hint")}
@@ -4017,7 +4513,7 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
       {/* Model Directory (Bottom Right) — viewport-bounded virtualized list
           with fuzzy search, family grouping and top-N paging. Clicking a row
           keeps the original fly-to-into-canopy behaviour. */}
-      {grovesOpen && !zenMode && (
+      {grovesOpen && !zenMode && !timelapseActive && (
         <div className="absolute right-3 bottom-3 z-20">
           <CatalogDirectory
             entries={directoryEntries}

@@ -26,6 +26,7 @@ import { account } from "./i18n/slices/account";
 import { catalog } from "./i18n/slices/catalog";
 import { chat } from "./i18n/slices/chat";
 import { detail } from "./i18n/slices/detail";
+import { flagships } from "./i18n/slices/flagships";
 import { guide } from "./i18n/slices/guide";
 import { home } from "./i18n/slices/home";
 import { hud } from "./i18n/slices/hud";
@@ -54,6 +55,7 @@ export const messageSlices: { name: string; slice: MessageSlice }[] = [
   { name: "guide", slice: guide },
   { name: "scene", slice: scene },
   { name: "persistence", slice: persistence },
+  { name: "flagships", slice: flagships },
 ];
 
 function buildDict(locale: Locale): Record<string, string> {
