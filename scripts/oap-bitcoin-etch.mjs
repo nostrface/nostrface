@@ -1215,7 +1215,11 @@ function readDefaultRelaysFromStore() {
   } catch {
     /* fallback below */
   }
-  return [`${WSS_SCHEME}relay.nostrface.co`];
+  return [
+    `${WSS_SCHEME}relay.nostrface.co`,
+    `${WSS_SCHEME}relay2.nostrface.co`,
+    `${WSS_SCHEME}relay3.nostrface.co`,
+  ];
 }
 
 function defaultEsploraBase(network) {
@@ -1354,13 +1358,16 @@ export async function paginateRelayQuery(
   kinds,
   initialPageSize = 100,
   maxPageSize = 5000,
+  since = undefined,
 ) {
   const collected = new Map();
   let until = undefined;
   let curLimit = Math.max(2, initialPageSize);
+  const hasSince = Number.isFinite(since) && since > 0;
 
   for (;;) {
     const filter = { kinds, limit: curLimit };
+    if (hasSince) filter.since = Math.floor(since);
     if (until !== undefined) filter.until = until;
     const pageEvents = await queryPage(filter);
     if (!Array.isArray(pageEvents) || pageEvents.length === 0) break;
@@ -1381,6 +1388,9 @@ export async function paginateRelayQuery(
     if (pageEvents.length < curLimit || !Number.isFinite(oldest)) {
       break;
     }
+    if (hasSince && oldest < Math.floor(since)) {
+      break;
+    }
 
     if (newInPage === 0 || (until !== undefined && oldest === until)) {
       if (curLimit < maxPageSize) {
@@ -1388,7 +1398,7 @@ export async function paginateRelayQuery(
         until = oldest;
         continue;
       }
-      if (oldest <= 0) break;
+      if (oldest <= 0 || (hasSince && oldest - 1 < Math.floor(since))) break;
       until = oldest - 1;
       curLimit = Math.max(2, initialPageSize);
       continue;
@@ -1401,39 +1411,105 @@ export async function paginateRelayQuery(
   return [...collected.values()];
 }
 
-async function fetchCatalogEventsFromRelays(relays, logStep = () => {}) {
-  const byId = new Map();
+async function fetchJsonWithStallTimeout(
+  url,
+  { stallTimeoutMs = 60_000, maxTotalMs = 600_000 } = {},
+) {
+  const ac = new AbortController();
+  let stallTimer = setTimeout(() => ac.abort(new Error("HTTP stall timeout")), stallTimeoutMs);
+  const totalTimer = setTimeout(() => ac.abort(new Error("HTTP total timeout")), maxTotalMs);
+  const bumpStall = () => {
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => ac.abort(new Error("HTTP stall timeout")), stallTimeoutMs);
+  };
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: "application/json" },
+      signal: ac.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    if (!res.body) {
+      return await res.json();
+    }
+    const chunks = [];
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bumpStall();
+      if (value) chunks.push(Buffer.from(value));
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } finally {
+    clearTimeout(stallTimer);
+    clearTimeout(totalTimer);
+  }
+}
 
-  // 1. Try fast HTTP /snapshot.json across configured NostrFace relay mirrors (reversed so fast mirrors win too)
-  const snapshotOrder = [...relays].reverse();
+async function fetchCatalogEventsFromRelays(relays, logStep = () => {}, opts = {}) {
+  const byId = new Map();
+  const since =
+    Number.isFinite(opts?.since) && opts.since > 0 ? Math.floor(opts.since) : undefined;
+  const snapshotStallMs = Number(opts?.snapshotStallMs) || 90_000;
+  const snapshotMaxMs = Number(opts?.snapshotMaxMs) || 1_200_000;
+  const wsStallMs = Number(opts?.wsStallMs) || 90_000;
+  const wsMaxMs = Number(opts?.wsMaxMs) || 900_000;
+
+  // Fast path for incremental checkpoints (seq >= 1): query only events since last anchor (-48h overlap)
+  // over WebSocket instead of re-downloading the full ~28 MB gzipped /snapshot.json.
+  if (since !== undefined) {
+    const deltaKinds = [2003, 3420, 13420, 33420];
+    let wsDeltaSucceeded = false;
+    for (const r of relays) {
+      try {
+        const hostLabel = new URL(r).host;
+        logStep(
+          `Delta WebSocket sync from ${hostLabel} (since=${new Date(since * 1000).toISOString()}, kinds=[${deltaKinds.join(", ")}]) ...`,
+        );
+        const fetched = await fetchRelayPaginated(r, deltaKinds, 250, {
+          since,
+          stallTimeoutMs: wsStallMs,
+          maxTotalMs: wsMaxMs,
+        });
+        for (const ev of fetched) {
+          if (ev?.id) byId.set(ev.id, ev);
+        }
+        wsDeltaSucceeded = true;
+        logStep(`Delta sync loaded ${byId.size} recent signed events from ${hostLabel}`);
+        break;
+      } catch (err) {
+        logStep(`Delta sync failed on ${r}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (wsDeltaSucceeded) {
+      return [...byId.values()];
+    }
+    logStep("Delta WebSocket sync failed on all relays; falling back to HTTP /snapshot.json ...");
+  }
+
+  // 1. Try HTTP /snapshot.json across configured NostrFace relay mirrors with stall-based timeout
+  const snapshotOrder = [...relays];
   for (const r of snapshotOrder) {
     try {
       const u = new URL(r);
       u.protocol = u.protocol === "wss:" ? "https:" : "http:";
       u.pathname = "/snapshot.json";
       logStep(`Fetching HTTP snapshot ${u.host}/snapshot.json ...`);
-      const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), 25_000);
-      try {
-        const res = await fetch(u.toString(), {
-          headers: { Accept: "application/json" },
-          signal: ac.signal,
-        });
-        if (res.ok) {
-          const snap = await res.json();
-          if (Array.isArray(snap?.models) && snap.models.length > 0) {
-            for (const ev of snap.models) {
-              if (ev?.id) byId.set(ev.id, ev);
-            }
-            logStep(`Loaded ${byId.size} signed kind:2003 events from ${u.host}`);
-            break;
-          }
+      const snap = await fetchJsonWithStallTimeout(u.toString(), {
+        stallTimeoutMs: snapshotStallMs,
+        maxTotalMs: snapshotMaxMs,
+      });
+      if (Array.isArray(snap?.models) && snap.models.length > 0) {
+        for (const ev of snap.models) {
+          if (ev?.id) byId.set(ev.id, ev);
         }
-      } finally {
-        clearTimeout(timer);
+        logStep(`Loaded ${byId.size} signed kind:2003 events from ${u.host}`);
+        break;
       }
-    } catch {
-      /* try next mirror or WebSocket pagination */
+    } catch (err) {
+      logStep(`HTTP snapshot failed on ${r}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -1448,29 +1524,39 @@ async function fetchCatalogEventsFromRelays(relays, logStep = () => {}) {
         r,
         wsKinds,
         byId.size > 0 ? 500 : 100,
+        {
+          stallTimeoutMs: wsStallMs,
+          maxTotalMs: wsMaxMs,
+        },
       );
       for (const ev of fetched) {
         if (ev?.id) byId.set(ev.id, ev);
       }
       if (byId.size > 0) break;
-    } catch {
-      /* try next relay */
+    } catch (err) {
+      logStep(`WebSocket query failed on ${r}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
   return [...byId.values()];
 }
 
-function fetchRelayPaginated(wsUrl, kinds, pageSize = 100) {
+function fetchRelayPaginated(wsUrl, kinds, pageSize = 100, opts = {}) {
+  const since =
+    Number.isFinite(opts?.since) && opts.since > 0 ? Math.floor(opts.since) : undefined;
+  const stallTimeoutMs = Number(opts?.stallTimeoutMs) || 90_000;
+  const maxTotalMs = Number(opts?.maxTotalMs) || 300_000;
+
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl, { maxPayload: 8 * 1024 * 1024 });
+    const ws = new WebSocket(wsUrl, { maxPayload: 16 * 1024 * 1024 });
     let page = 0;
     let closed = false;
 
     const cleanup = () => {
       if (closed) return;
       closed = true;
-      clearTimeout(globalTimer);
+      clearTimeout(stallTimer);
+      clearTimeout(totalTimer);
       try {
         ws.close();
       } catch {
@@ -1478,10 +1564,22 @@ function fetchRelayPaginated(wsUrl, kinds, pageSize = 100) {
       }
     };
 
-    const globalTimer = setTimeout(() => {
+    let stallTimer = setTimeout(() => {
       cleanup();
-      reject(new Error("WS fetch timeout"));
-    }, 60_000);
+      reject(new Error("WS stall timeout"));
+    }, stallTimeoutMs);
+    const totalTimer = setTimeout(() => {
+      cleanup();
+      reject(new Error("WS total timeout"));
+    }, maxTotalMs);
+    const bumpStall = () => {
+      if (closed) return;
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        cleanup();
+        reject(new Error("WS stall timeout"));
+      }, stallTimeoutMs);
+    };
 
     const querySinglePage = (filter) =>
       new Promise((resPage, rejPage) => {
@@ -1491,6 +1589,7 @@ function fetchRelayPaginated(wsUrl, kinds, pageSize = 100) {
         const subId = `etch-${++page}`;
         const events = [];
         const onMsg = (raw) => {
+          bumpStall();
           let msg;
           try {
             msg = JSON.parse(raw.toString());
@@ -1508,6 +1607,9 @@ function fetchRelayPaginated(wsUrl, kinds, pageSize = 100) {
               /* ignore */
             }
             resPage(events);
+          } else if (msg[0] === "CLOSED" && msg[1] === subId) {
+            ws.off("message", onMsg);
+            rejPage(new Error(`WS CLOSED ${subId}: ${msg[2] ?? "closed"}`));
           }
         };
         ws.on("message", onMsg);
@@ -1515,7 +1617,8 @@ function fetchRelayPaginated(wsUrl, kinds, pageSize = 100) {
       });
 
     ws.once("open", () => {
-      paginateRelayQuery(querySinglePage, kinds, pageSize, 5000)
+      bumpStall();
+      paginateRelayQuery(querySinglePage, kinds, pageSize, 5000, since)
         .then((items) => {
           cleanup();
           resolve(items);
@@ -2035,15 +2138,30 @@ Options:
     };
 
     if (!checkpointReport) {
+      let deltaSince = undefined;
+      if (!eventsFileArg && !hasFlag("full-sync") && mode !== "full" && existsSync(dbPath) && existsSync(lineagePath)) {
+        try {
+          const prevLin = JSON.parse(readFileSync(lineagePath, "utf8"));
+          const lastTs = Date.parse(prevLin?.updatedAt || prevLin?.genesisAnchoredAt || "");
+          if (Number.isFinite(lastTs) && Number.isInteger(prevLin?.latestSequence)) {
+            deltaSince = Math.max(0, Math.floor(lastTs / 1000) - 48 * 3600);
+          }
+        } catch {
+          /* fall back to full sync */
+        }
+      }
+
       const rawEvents = eventsFileArg
         ? (() => {
             logProgress("1/6", `Reading local events file ${path.resolve(eventsFileArg)} ...`);
             return parseEventsFileText(readFileSync(path.resolve(eventsFileArg), "utf8"));
           })()
-        : await fetchCatalogEventsFromRelays(relays, (m) => logProgress("1/6", m));
+        : await fetchCatalogEventsFromRelays(relays, (m) => logProgress("1/6", m), {
+            since: deltaSince,
+          });
 
       allEvents = Array.isArray(rawEvents) ? rawEvents : [];
-      if (allEvents.length === 0) {
+      if (allEvents.length === 0 && deltaSince === undefined) {
         throw new Error("0 Nostr events available to import");
       }
 

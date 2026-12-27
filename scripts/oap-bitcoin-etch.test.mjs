@@ -666,6 +666,23 @@ test("paginateRelayQuery doubles limit across a saturated created_at second with
   const result = await paginateRelayQuery(fakeQuery, [2003], 100, 5000);
   assert.equal(result.length, 300);
   assert.ok(seenLimits.includes(200) && seenLimits.includes(400));
+
+  // With `since`, pagination forwards `filter.since` and only collects recent events
+  const seenSinces = [];
+  const fakeDeltaQuery = async (filter) => {
+    seenSinces.push(filter.since);
+    let eligible = all;
+    if (filter.since !== undefined) {
+      eligible = eligible.filter((e) => e.created_at >= filter.since);
+    }
+    if (filter.until !== undefined) {
+      eligible = eligible.filter((e) => e.created_at <= filter.until);
+    }
+    return eligible.slice(0, filter.limit);
+  };
+  const deltaRes = await paginateRelayQuery(fakeDeltaQuery, [2003], 100, 5000, 1700000400);
+  assert.equal(deltaRes.length, 250);
+  assert.ok(seenSinces.every((s) => s === 1700000400));
 });
 
 test("buildPublicLineageState emits secret-free oap.bitcoin-lineage@0.6 and preserves sequence 0 Genesis across 30+ anchors", () => {
