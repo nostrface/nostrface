@@ -170,4 +170,40 @@ describe("NIP-35 kind-2003 create/parse", () => {
       { url: `https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/${rev}/`, flat: true },
     ]);
   });
+
+  it("rejects path-traversal d tags and strips traversal/non-http upstream URLs", () => {
+    const sk = generateSecretKey();
+    const badD = finalizeEvent(
+      {
+        kind: 2003,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [
+          ["title", "../etc"],
+          ["d", "../etc"],
+          ["x", "a".repeat(40)],
+        ],
+        content: "",
+      },
+      sk,
+    );
+    expect(parseModelEvent(badD)).toBeNull();
+
+    const badUp = finalizeEvent(
+      {
+        kind: 2003,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [
+          ["title", "org/model"],
+          ["d", "org/model"],
+          ["x", "b".repeat(40)],
+          ["upstream", "https://huggingface.co/../etc"],
+        ],
+        content: "",
+      },
+      sk,
+    );
+    const parsed = parseModelEvent(badUp);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.upstream).toBeUndefined();
+  });
 });

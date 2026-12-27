@@ -3483,6 +3483,12 @@ export default {
       fallbackHtml = renderHomeSsr(stats, ssrOpts);
     }
 
+    const stripMetaHtml = (s: string) =>
+      s.replace(/<[^>]*>/g, "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
+    const metaTitle = stripMetaHtml(pageTitle);
+    const metaDesc = stripMetaHtml(pageDesc);
+    const metaOgAlt = stripMetaHtml(pageOgAlt);
+
     const rewriter = new HTMLRewriter()
       .on("title", {
         element(el) {
@@ -3496,7 +3502,7 @@ export default {
       })
       .on('meta[name="description"]', {
         element(el) {
-          el.setAttribute("content", pageDesc);
+          el.setAttribute("content", metaDesc);
         },
       })
       .on('meta[property="og:url"]', {
@@ -3506,12 +3512,12 @@ export default {
       })
       .on('meta[property="og:title"]', {
         element(el) {
-          el.setAttribute("content", pageTitle);
+          el.setAttribute("content", metaTitle);
         },
       })
       .on('meta[property="og:description"]', {
         element(el) {
-          el.setAttribute("content", pageDesc);
+          el.setAttribute("content", metaDesc);
         },
       })
       .on('meta[property="og:image"]', {
@@ -3526,7 +3532,7 @@ export default {
       })
       .on('meta[property="og:image:alt"]', {
         element(el) {
-          el.setAttribute("content", pageOgAlt);
+          el.setAttribute("content", metaOgAlt);
         },
       })
       .on('meta[name="twitter:url"]', {
@@ -3536,12 +3542,12 @@ export default {
       })
       .on('meta[name="twitter:title"]', {
         element(el) {
-          el.setAttribute("content", pageTitle);
+          el.setAttribute("content", metaTitle);
         },
       })
       .on('meta[name="twitter:description"]', {
         element(el) {
-          el.setAttribute("content", pageDesc);
+          el.setAttribute("content", metaDesc);
         },
       })
       .on('meta[name="twitter:image"]', {
@@ -3551,7 +3557,7 @@ export default {
       })
       .on('meta[name="twitter:image:alt"]', {
         element(el) {
-          el.setAttribute("content", pageOgAlt);
+          el.setAttribute("content", metaOgAlt);
         },
       })
       .on("div#root", {

@@ -128,3 +128,57 @@ test("relay enforces maxStoreBytes eviction and preserves knownParticipantPubkey
     await relay.close();
   }
 });
+
+test("relay honors NIP-09 tombstones out-of-order and rejects ../etc d tags", async () => {
+  const relay = await startRelay(0, "127.0.0.1");
+  const pool = new RelayPool([relay.url]);
+  try {
+    await pool.connect();
+    const sk = generateSecretKey();
+    const now = Math.floor(Date.now() / 1000);
+
+    // 1. Path traversal d-tag is rejected at ingest
+    const badModel = finalizeEvent(
+      {
+        kind: 2003,
+        created_at: now,
+        tags: [
+          ["title", "../etc"],
+          ["d", "../etc"],
+          ["x", "c".repeat(40)],
+        ],
+        content: "",
+      },
+      sk,
+    );
+    const badRes = await pool.publish(badModel);
+    assert.equal(badRes.accepted, false);
+
+    // 2. Out-of-order NIP-09 tombstone: kind:5 arrives BEFORE target event (newest-first sync)
+    const target = createModelEvent(
+      {
+        title: "org/retracted",
+        modelId: "org/retracted",
+        infoHashHex: "d".repeat(40),
+        files: [{ name: "a.bin", size: 100 }],
+        createdAt: now - 10,
+      },
+      sk,
+    );
+    const del = finalizeEvent(
+      {
+        kind: 5,
+        created_at: now,
+        tags: [["e", target.id]],
+        content: "cleanup",
+      },
+      sk,
+    );
+    assert.equal((await pool.publish(del)).accepted, true);
+    const resurrected = await pool.publish(target);
+    assert.equal(resurrected.accepted, false);
+  } finally {
+    pool.close();
+    await relay.close();
+  }
+});

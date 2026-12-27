@@ -284,6 +284,65 @@ const HEX_INFOHASH = /^[0-9a-f]{40}([0-9a-f]{24})?$/i;
 const SAFE_REVISION = /^(?:[0-9a-f]{40}|[A-Za-z0-9._-]{1,64})$/i;
 
 /**
+ * Validate a kind:2003 `d` / modelId against path traversal and control chars.
+ * Allows standard `org/repo`, `org/repo--subset`, and single-segment names while
+ * rejecting `../etc`, `a/../b`, `/abs`, backslashes, and control characters.
+ */
+export function isSafeModelId(raw: string): boolean {
+  if (!raw || raw.length > 256 || raw.trim().length === 0) return false;
+  if (raw.startsWith("/") || raw.endsWith("/") || raw.includes("\\")) return false;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return false;
+  }
+  const segs = raw.split("/");
+  for (const seg of segs) {
+    if (!seg || seg === "." || seg === "..") return false;
+  }
+  return true;
+}
+
+/**
+ * Sanitize an optional `upstream` URL tag: require http(s) without credentials
+ * or raw path-traversal segments (`/.` or `/..`, literal or percent-encoded).
+ */
+export function sanitizeUpstreamUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048 || trimmed.includes("\\")) return undefined;
+  for (let i = 0; i < trimmed.length; i++) {
+    const c = trimmed.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return undefined;
+  }
+  if (!/^https?:\/\//i.test(trimmed)) return undefined;
+  // Check raw path before URL normalization collapses `/../`
+  const afterScheme = trimmed.replace(/^https?:\/\//i, "");
+  const slashIdx = afterScheme.indexOf("/");
+  if (slashIdx !== -1) {
+    const rawPath = afterScheme.slice(slashIdx).split(/[?#]/, 1)[0] ?? "";
+    for (const seg of rawPath.split("/")) {
+      let decoded = seg;
+      try {
+        decoded = decodeURIComponent(seg);
+      } catch {
+        return undefined;
+      }
+      if (decoded === "." || decoded === ".." || decoded.includes("/") || decoded.includes("\\")) {
+        return undefined;
+      }
+    }
+  }
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
+    if (u.username || u.password) return undefined;
+    return trimmed;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Verify the signature (strict, PRD §6) and extract structured fields.
  * Returns null for wrong kind, bad signature, far-future timestamp,
  * malformed infohash/file sizes, or missing required tags.
@@ -338,6 +397,7 @@ export function parseModelEvent(
 
   const infoHashHex = first("x") ?? infoHashV2;
   if (!title || !modelId || !infoHashHex) return null;
+  if (!isSafeModelId(modelId)) return null;
   if (!HEX_INFOHASH.test(infoHashHex)) return null;
 
   const sha256ByName = new Map<string, string>();
@@ -433,11 +493,12 @@ export function parseModelEvent(
   if (revision && SAFE_REVISION.test(revision) && !revision.includes("..")) {
     out.revision = revision;
   }
-  const upstream =
+  const upstream = sanitizeUpstreamUrl(
     first("upstream") ??
-    (ofRepoId
-      ? `https://huggingface.co/${type === "dataset" ? "datasets/" : ""}${ofRepoId}`
-      : undefined);
+      (ofRepoId
+        ? `https://huggingface.co/${type === "dataset" ? "datasets/" : ""}${ofRepoId}`
+        : undefined),
+  );
   if (upstream) out.upstream = upstream;
   return out;
 }

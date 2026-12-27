@@ -144,10 +144,22 @@ export default function Home() {
     return [...pool].sort(rank)[0] ?? null;
   }, [catalog]);
 
-  // Featured Models: top 3 live P2P model swarms diversified across distinct orgs & families
+  // Featured Models: top 3 live P2P model swarms diversified across distinct orgs & families.
+  // Require real verified archives (>= 1 MiB and >= 1 file) so 1-byte stolen-infohash stubs
+  // cannot hijack the homepage featured slots.
+  const FEATURED_MIN_BYTES = 1024 * 1024;
+  const isFeaturedEligible = (r: (typeof catalog)[number]) =>
+    r.m.totalSize >= FEATURED_MIN_BYTES && archiveFileCount(r.m) > 0;
+
   const featuredModels = useMemo(() => {
     const onlyModels = catalog.filter((r) => r.m.type === "model");
-    const pool = onlyModels.length >= 3 ? onlyModels : catalog;
+    const eligibleModels = onlyModels.filter(isFeaturedEligible);
+    const pool =
+      eligibleModels.length >= 3
+        ? eligibleModels
+        : onlyModels.length >= 3
+          ? onlyModels
+          : catalog;
     const seenIds = new Set<string>();
     const seenOrgs = new Set<string>();
     const seenFamilies = new Set<string>();
@@ -238,7 +250,9 @@ export default function Home() {
   // Swarming Now: 4 active swarms (include datasets too, avoid repeating all 3 featured when possible)
   const swarmingRows = useMemo(() => {
     const featuredIds = new Set(featuredModels.map((r) => r.m.infoHashHex.toLowerCase()));
-    const sorted = [...catalog].sort(
+    const eligible = catalog.filter(isFeaturedEligible);
+    const basePool = eligible.length >= 4 ? eligible : catalog;
+    const sorted = [...basePool].sort(
       (a, b) =>
         b.health.seeders - a.health.seeders || b.m.event.created_at - a.m.event.created_at,
     );

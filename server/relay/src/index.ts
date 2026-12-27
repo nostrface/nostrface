@@ -1189,6 +1189,17 @@ export async function startRelay(
   let totalStoredBytes = 0;
   const storedByRepKey = new Map<string, Event>();
   const knownParticipantPubkeys = new Set<string>();
+  const deletedByAuthor = new Set<string>();
+  const tombstoneKey = (pubkey: string, eventId: string): string =>
+    `${pubkey.toLowerCase()}:${eventId.toLowerCase()}`;
+  const recordDeletionTombstones = (ev: Event): void => {
+    if (ev.kind !== DELETION_KIND) return;
+    for (const t of ev.tags) {
+      if (t[0] === "e" && typeof t[1] === "string" && t[1] && t[1] !== ev.id) {
+        deletedByAuthor.add(tombstoneKey(ev.pubkey, t[1]));
+      }
+    }
+  };
   const groupCounts: Record<keyof typeof retentionLimits, number> = {
     archive: 0,
     catalog: 0,
@@ -1225,6 +1236,7 @@ export async function startRelay(
     if (PARTICIPANT_KINDS.has(ev.kind)) {
       knownParticipantPubkeys.add(ev.pubkey.toLowerCase());
     }
+    recordDeletionTombstones(ev);
     groupCounts[retentionGroup(ev.kind)] += 1;
   };
   const rebuildIndexes = (events: Event[]): void => {
@@ -1233,6 +1245,7 @@ export async function startRelay(
     totalStoredBytes = 0;
     storedByRepKey.clear();
     knownParticipantPubkeys.clear();
+    deletedByAuthor.clear();
     for (const k of Object.keys(groupCounts) as (keyof typeof retentionLimits)[]) {
       groupCounts[k] = 0;
     }
@@ -1946,6 +1959,11 @@ export async function startRelay(
     // O(1) duplicate check so replaying the same event cannot evict stored models.
     if (storedById.has(event.id)) {
       return { ok: true, reason: "duplicate: already stored" };
+    }
+    // NIP-09 tombstone guard: never resurrect an event already deleted by its author
+    // (e.g. during out-of-order newest-first relay synchronization).
+    if (event.kind !== DELETION_KIND && deletedByAuthor.has(tombstoneKey(event.pubkey, event.id))) {
+      return { ok: false, reason: "deleted: event was deleted by author (NIP-09)" };
     }
     if (event.kind === DELETION_KIND) {
       // In-place NIP-09 deletion: removes only the author's addressed events in O(addressed)
