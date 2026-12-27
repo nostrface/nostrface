@@ -475,6 +475,9 @@ export default function CommandPalette() {
   const isMac =
     typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
 
+  const activeOptionId =
+    items[activeIdx] !== undefined ? `nf-palette-opt-${activeIdx}` : undefined;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center px-3 sm:px-4 pt-[10vh] sm:pt-[12vh] bg-black/70 backdrop-blur-xs"
@@ -484,6 +487,22 @@ export default function CommandPalette() {
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) setOpen(false);
       }}
+      onKeyDown={(e) => {
+        if (e.key !== "Tab") return;
+        const focusables = e.currentTarget.querySelectorAll<HTMLElement>(
+          'input, button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }}
     >
       <div className="w-full max-w-2xl rounded-md border border-primary/45 bg-panel shadow-[0_24px_80px_rgba(0,0,0,0.65)] overflow-hidden flex flex-col max-h-[76vh]">
         {/* Terminal input header */}
@@ -491,6 +510,11 @@ export default function CommandPalette() {
           <span className="font-mono text-sm font-bold text-primary select-none">&gt;</span>
           <input
             ref={inputRef}
+            role="combobox"
+            aria-expanded={open}
+            aria-controls="nf-palette-listbox"
+            aria-autocomplete="list"
+            aria-activedescendant={activeOptionId}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onInputKeyDown}
@@ -521,7 +545,12 @@ export default function CommandPalette() {
         </div>
 
         {/* Scrollable results */}
-        <div ref={listRef} className="overflow-y-auto divide-y divide-edge/50" role="listbox">
+        <div
+          id="nf-palette-listbox"
+          ref={listRef}
+          className="overflow-y-auto divide-y divide-edge/50"
+          role="listbox"
+        >
           {items.length === 0 ? (
             <div className="px-4 py-8 text-center font-mono text-xs text-ink-faint">
               {t("shell.palette.empty")}
@@ -556,9 +585,11 @@ export default function CommandPalette() {
                     </div>
                   )}
                   <button
+                    id={`nf-palette-opt-${idx}`}
                     type="button"
                     role="option"
                     aria-selected={active}
+                    tabIndex={-1}
                     data-idx={idx}
                     onMouseEnter={() => setActiveIdx(idx)}
                     onClick={() => selectItem(item)}

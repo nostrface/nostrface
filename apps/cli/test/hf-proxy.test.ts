@@ -23,8 +23,15 @@ describe("nf serve / hf-proxy (HF_ENDPOINT)", () => {
   const handles: HfProxyHandle[] = [];
   const servers: Server[] = [];
   const tmpDirs: string[] = [];
+  let prevAllowLoopback: string | undefined;
 
   afterEach(async () => {
+    if (prevAllowLoopback === undefined) {
+      delete process.env.NF_ALLOW_LOOPBACK_WEBSEEDS;
+    } else {
+      process.env.NF_ALLOW_LOOPBACK_WEBSEEDS = prevAllowLoopback;
+    }
+    prevAllowLoopback = undefined;
     for (const h of handles.splice(0)) await h.close();
     for (const s of servers.splice(0)) await new Promise<void>((r) => s.close(() => r()));
     for (const d of tmpDirs.splice(0)) await rm(d, { recursive: true, force: true });
@@ -75,6 +82,8 @@ describe("nf serve / hf-proxy (HF_ENDPOINT)", () => {
   });
 
   it("serves /api/models, /tree, HEAD, GET, 206 Range, cache hits, tamper refusal, and upstream fallback", async () => {
+    prevAllowLoopback = process.env.NF_ALLOW_LOOPBACK_WEBSEEDS;
+    process.env.NF_ALLOW_LOOPBACK_WEBSEEDS = "1";
     const goodBytes = Buffer.from("0123456789abcdefghijklmnopqrstuvwxyz");
     const goodSha = sha256(goodBytes);
     const tamperedBytes = Buffer.from("EVIL TAMPERED WEIGHTS PAYLOAD!!!!");

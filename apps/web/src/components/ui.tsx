@@ -192,7 +192,7 @@ export function Segmented<T extends string>({
   );
 }
 
-/** Accessible single-row horizontal tablist with bottom-border active underline (WCAG 1.4.1). */
+/** Accessible single-row horizontal tablist with APG roving tabIndex + arrow/Home/End keyboard contract (WCAG 1.4.1 & 2.1.1). */
 export function Tabs<T extends string>({
   value,
   onChange,
@@ -204,10 +204,28 @@ export function Tabs<T extends string>({
   options: { value: T; label: ReactNode }[];
   ariaLabel: string;
 }) {
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (options.length === 0) return;
+    const idx = Math.max(
+      0,
+      options.findIndex((o) => o.value === value),
+    );
+    let nextIdx = -1;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % options.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + options.length) % options.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = options.length - 1;
+    if (nextIdx < 0) return;
+    e.preventDefault();
+    onChange(options[nextIdx].value);
+    const tabs = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    tabs[nextIdx]?.focus();
+  };
   return (
     <div
       role="tablist"
       aria-label={ariaLabel}
+      onKeyDown={onKeyDown}
       className="flex items-center gap-1 border-b border-edge overflow-x-auto"
     >
       {options.map((o) => {
@@ -218,6 +236,7 @@ export function Tabs<T extends string>({
             type="button"
             role="tab"
             aria-selected={active}
+            tabIndex={active ? 0 : -1}
             onClick={() => onChange(o.value)}
             className={`ow-tab shrink-0 px-3 py-2.5 font-mono text-xs font-semibold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap ${
               active ? "text-primary" : "text-ink-dim hover:text-ink"
@@ -421,14 +440,16 @@ export function CopyCommand({
   className?: string;
 }) {
   const t = useT();
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const copied = copyState === "copied";
   const doCopy = async () => {
     try {
       await navigator.clipboard.writeText(command);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      setCopyState("copied");
+      setTimeout(() => setCopyState("idle"), 1500);
     } catch {
-      /* clipboard denied */
+      setCopyState("failed");
+      setTimeout(() => setCopyState("idle"), 2000);
     }
   };
   return (
@@ -448,14 +469,33 @@ export function CopyCommand({
         type="button"
         onClick={doCopy}
         className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider hover:text-primary hover:bg-panel-elevated active:translate-y-px transition-colors shrink-0 cursor-pointer ${
-          copied ? "text-ok" : "text-ink-dim"
+          copyState === "copied"
+            ? "text-ok"
+            : copyState === "failed"
+              ? "text-danger"
+              : "text-ink-dim"
         }`}
         aria-label={t("shell.copy.commandAria", { command })}
         title={t("shell.copy.command")}
       >
         {copied ? <Check className="w-3.5 h-3.5 text-ok" /> : <Copy className="w-3.5 h-3.5" />}
-        {!compact && <span>{copied ? t("shell.copy.copied") : t("shell.copy.copy")}</span>}
+        {!compact && (
+          <span>
+            {copyState === "copied"
+              ? t("shell.copy.copied")
+              : copyState === "failed"
+                ? "Failed"
+                : t("shell.copy.copy")}
+          </span>
+        )}
       </button>
+      <span className="sr-only" role="status" aria-live="polite">
+        {copyState === "copied"
+          ? t("shell.copy.copied")
+          : copyState === "failed"
+            ? "Copy failed"
+            : ""}
+      </span>
     </div>
   );
 }

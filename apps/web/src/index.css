@@ -1033,3 +1033,9 @@ dialog.ow-modal::backdrop {
     transform: translate3d(0, 0, 0);
   }
 }
+
+/* Japanese CJK typography: keep phrases intact across line wraps while preventing overflow */
+:lang(ja) {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}

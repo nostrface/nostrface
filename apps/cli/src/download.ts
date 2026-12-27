@@ -163,14 +163,71 @@ export function webSeedFileUrls(
   return out;
 }
 
+function isPrivateOrBlockedHost(rawHost: string, allowLoopback: boolean): boolean {
+  const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (host === "localhost" || host.endsWith(".localhost")) return !allowLoopback;
+  if (host.endsWith(".local") || host.endsWith(".internal") || host === "metadata.google.internal") {
+    return true;
+  }
+  // IPv4 dotted quad check (including shorthand numeric / IPv4-mapped IPv6)
+  const v4Mapped = host.startsWith("::ffff:") ? host.slice(7) : host;
+  const v4 = v4Mapped.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 127) return !allowLoopback;
+    if (a === 0 || a === 10) return true;
+    if (a === 169 && b === 254) return true; // link-local / cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    return false;
+  }
+  // Single-integer IPv4 bypass (e.g. http://2130706433 or hex 0x7f000001)
+  if (/^(?:0x[0-9a-f]+|\d+)$/i.test(host)) return true;
+  // IPv6 literals
+  if (host.includes(":")) {
+    if (host === "::1" || host === "0:0:0:0:0:0:0:1") return !allowLoopback;
+    if (host === "::" || host === "0:0:0:0:0:0:0:0") return true;
+    if (/^(?:fc|fd|fe[89ab])[0-9a-f]{2}:/i.test(host)) return true; // ULA / link-local
+    if (host.startsWith("::ffff:")) return true; // hex-encoded IPv4-mapped IPv6
+  }
+  return false;
+}
+
+export function isSafeWebSeedUrl(rawUrl: string, allowLoopback = false): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+    if (u.username || u.password) return false;
+    return !isPrivateOrBlockedHost(u.hostname, allowLoopback);
+  } catch {
+    return false;
+  }
+}
+
+function isLoopbackRelayUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return h === "127.0.0.1" || h === "localhost" || h === "::1";
+  } catch {
+    return false;
+  }
+}
+
 async function fetchWithSafeRedirects(
   initialUrl: string,
   baseHeaders: Record<string, string>,
   timeoutMs = 120_000,
+  allowLoopback = false,
 ): Promise<Response> {
   let curUrl = initialUrl;
   const initialOrigin = new URL(initialUrl).origin;
   for (let hop = 0; hop <= 5; hop++) {
+    if (!isSafeWebSeedUrl(curUrl, allowLoopback)) {
+      throw new Error(`Blocked unsafe webseed URL: ${curUrl}`);
+    }
     const hopHeaders = { ...baseHeaders };
     if (new URL(curUrl).origin !== initialOrigin) {
       delete hopHeaders.authorization;
@@ -200,6 +257,7 @@ export async function downloadFile(
   destPath: string,
   expectedSha256: string,
   expectedSize?: number,
+  allowLoopback = process.env.NF_ALLOW_LOOPBACK_WEBSEEDS === "1",
 ): Promise<{ status: "verified" | "tampered"; size: number }> {
   const wantHash = expectedSha256.toLowerCase();
   const partPath = destPath + ".part";
@@ -225,10 +283,15 @@ export async function downloadFile(
     existing = 0;
   }
 
-  let res = await fetchWithSafeRedirects(url, {
-    ...authHeadersFor(url),
-    ...(existing > 0 ? { Range: "bytes=" + existing + "-" } : {}),
-  });
+  let res = await fetchWithSafeRedirects(
+    url,
+    {
+      ...authHeadersFor(url),
+      ...(existing > 0 ? { Range: "bytes=" + existing + "-" } : {}),
+    },
+    120_000,
+    allowLoopback,
+  );
   if (existing > 0 && res.status === 416) {
     // Check if the existing .part already matches expectedSha256; otherwise restart from byte 0
     const existingSha = await sha256File(partPath).catch(() => "");
@@ -238,7 +301,7 @@ export async function downloadFile(
     }
     await unlink(partPath).catch(() => {});
     existing = 0;
-    res = await fetchWithSafeRedirects(url, authHeadersFor(url));
+    res = await fetchWithSafeRedirects(url, authHeadersFor(url), 120_000, allowLoopback);
   }
   if (!res.ok && res.status !== 206) {
     throw new Error("HTTP " + res.status + " for " + url);
@@ -284,8 +347,10 @@ export async function downloadModelFiles(
   files: { name: string; size: number; sha256?: string }[],
   webSeeds: (string | WebSeed)[],
   dir: string,
-  options: { torrentName?: string } = {},
+  options: { torrentName?: string; allowLoopback?: boolean } = {},
 ): Promise<DownloadFileResult[]> {
+  const allowLoopback =
+    options.allowLoopback ?? process.env.NF_ALLOW_LOOPBACK_WEBSEEDS === "1";
   const results: DownloadFileResult[] = [];
   for (const f of files) {
     if (!f.sha256) {
@@ -303,7 +368,7 @@ export async function downloadModelFiles(
     let done = false;
     for (const url of candidates) {
       try {
-        const r = await downloadFile(url, dest, f.sha256, f.size);
+        const r = await downloadFile(url, dest, f.sha256, f.size, allowLoopback);
         if (r.status === "verified" && r.size === f.size) {
           results.push({ name: f.name, status: "verified", size: r.size, expected: f.sha256, url });
           done = true;
@@ -655,7 +720,18 @@ export async function runDownload(
   const ipfsFallbackSeeds: WebSeed[] = (parsed.ipfsCids ?? []).flatMap((cid) =>
     ipfsGatewayUrls(cid).map((url) => ({ url, flat: true })),
   );
-  const httpSeeds: WebSeed[] = [...parsed.webSeedEntries, ...ipfsFallbackSeeds];
+  const allowLoopbackWebSeeds =
+    process.env.NF_ALLOW_LOOPBACK_WEBSEEDS === "1" ||
+    (input.relays.length > 0 && input.relays.every(isLoopbackRelayUrl));
+  const rawHttpSeeds: WebSeed[] = [...parsed.webSeedEntries, ...ipfsFallbackSeeds];
+  const httpSeeds: WebSeed[] = rawHttpSeeds.filter((s) =>
+    isSafeWebSeedUrl(s.url, allowLoopbackWebSeeds),
+  );
+  if (httpSeeds.length < rawHttpSeeds.length) {
+    warnings.push(
+      `dropped ${rawHttpSeeds.length - httpSeeds.length} unsafe/private webseed URL(s) from event`,
+    );
+  }
   const v1 = v1Of(parsed);
   const v2 = parsed.infoHashV2 && /^[0-9a-f]{64}$/i.test(parsed.infoHashV2) ? parsed.infoHashV2.toLowerCase() : undefined;
   const trackers = [...new Set([...(parsed.trackers ?? []), ...(input.trackers ?? [])])];
@@ -765,6 +841,7 @@ export async function runDownload(
         targetFiles.filter((f) => names.has(f.name)),
         httpSeeds,
         dir,
+        { allowLoopback: allowLoopbackWebSeeds },
       );
       const byName = new Map(
         httpResults.map((r) => [r.name, r.status === "verified" ? { ...r, source: "http" as const } : r]),

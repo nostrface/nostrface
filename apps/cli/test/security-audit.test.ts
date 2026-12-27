@@ -4,7 +4,7 @@ import http from "node:http";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { finalizeEvent, generateSecretKey, nip19 } from "nostr-tools";
 import WebSocket from "ws";
 
@@ -16,7 +16,9 @@ import {
 import { startRelay } from "@nostrface/relay";
 import { classifyIpScope, scrapeTracker } from "@nostrface/relay/scrape";
 
-import { OFFICIAL_NOSTRFACE_PUBKEY, authHeadersFor, downloadFile } from "../src/download.js";
+import { OFFICIAL_NOSTRFACE_PUBKEY, authHeadersFor, downloadFile, isSafeWebSeedUrl } from "../src/download.js";
+import { CLI_VERSION } from "../src/version.js";
+import { main as cliMain } from "../src/cli.js";
 import { selectProxyEvent, startHfProxyServer } from "../src/hf-proxy.js";
 import { runVerify } from "../src/verify.js";
 
@@ -390,7 +392,18 @@ describe("Wave 1 security hardening regression suite", () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "nf-sec-dl-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     const badDest = path.join(dir, "tampered.bin");
-    const badRes = await downloadFile(`http://127.0.0.1:${port}/tampered.bin`, badDest, goodSha);
+    // By default, loopback webseeds are blocked (SSRF protection)
+    await expect(
+      downloadFile(`http://127.0.0.1:${port}/tampered.bin`, badDest, goodSha),
+    ).rejects.toThrow(/Blocked unsafe webseed URL/);
+
+    const badRes = await downloadFile(
+      `http://127.0.0.1:${port}/tampered.bin`,
+      badDest,
+      goodSha,
+      undefined,
+      true,
+    );
     expect(badRes.status).toBe("tampered");
     expect(existsSync(badDest)).toBe(false);
     expect(existsSync(`${badDest}.part`)).toBe(false);
@@ -398,9 +411,53 @@ describe("Wave 1 security hardening regression suite", () => {
     // Already-complete .part file with HTTP 416 verifies and promotes cleanly without crashing
     const resumeDest = path.join(dir, "complete.bin");
     await writeFile(`${resumeDest}.part`, goodBytes);
-    const res = await downloadFile(`http://127.0.0.1:${port}/complete.bin`, resumeDest, goodSha);
+    const res = await downloadFile(
+      `http://127.0.0.1:${port}/complete.bin`,
+      resumeDest,
+      goodSha,
+      undefined,
+      true,
+    );
     expect(res.status).toBe("verified");
     expect(existsSync(resumeDest)).toBe(true);
     expect(existsSync(`${resumeDest}.part`)).toBe(false);
+  });
+
+  it("WebSeed SSRF guard blocks metadata, loopback, RFC1918, non-http(s), and userinfo URLs", () => {
+    expect(isSafeWebSeedUrl("https://huggingface.co/org/model/resolve/main/a.gguf", false)).toBe(true);
+    expect(isSafeWebSeedUrl("http://169.254.169.254/latest/meta-data/", false)).toBe(false);
+    expect(isSafeWebSeedUrl("http://169.254.169.254/latest/meta-data/", true)).toBe(false);
+    expect(isSafeWebSeedUrl("http://127.0.0.1:8080/secret", false)).toBe(false);
+    expect(isSafeWebSeedUrl("http://127.0.0.1:8080/secret", true)).toBe(true);
+    expect(isSafeWebSeedUrl("http://localhost:8080/secret", false)).toBe(false);
+    expect(isSafeWebSeedUrl("http://10.0.0.1/internal", true)).toBe(false);
+    expect(isSafeWebSeedUrl("http://192.168.1.5/nas", true)).toBe(false);
+    expect(isSafeWebSeedUrl("http://[::ffff:169.254.169.254]/", true)).toBe(false);
+    expect(isSafeWebSeedUrl("file:///etc/passwd", true)).toBe(false);
+    expect(isSafeWebSeedUrl("https://user:pass@huggingface.co/a.gguf", true)).toBe(false);
+  });
+
+  it("nf --version / -V prints CLI_VERSION and exits 0", async () => {
+    for (const flag of ["--version", "-V", "version"]) {
+      let out = "";
+      let err = "";
+      const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string | Uint8Array) => {
+        out += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+        return true;
+      }) as typeof process.stdout.write);
+      const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+        err += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+        return true;
+      }) as typeof process.stderr.write);
+      try {
+        const code = await cliMain([flag]);
+        expect(code).toBe(0);
+        expect(out.trim()).toBe(`nf-nodejs v${CLI_VERSION}`);
+        expect(err).toBe("");
+      } finally {
+        outSpy.mockRestore();
+        errSpy.mockRestore();
+      }
+    }
   });
 });

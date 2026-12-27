@@ -199,6 +199,7 @@ export function ForestTimelapseHud({
             type="button"
             onClick={onToggleCinema}
             aria-pressed={cinema}
+            aria-label={t("timelapse.cinema")}
             className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] transition-colors cursor-pointer ${
               cinema
                 ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-200 font-semibold"
@@ -213,6 +214,8 @@ export function ForestTimelapseHud({
           <button
             type="button"
             onClick={onExit}
+            aria-label={t("timelapse.exit")}
+            title={t("timelapse.exit")}
             className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/5 px-2 py-1 text-[11px] text-slate-300 hover:border-rose-400/70 hover:text-rose-200 transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" aria-hidden="true" />

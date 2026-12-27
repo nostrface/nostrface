@@ -6,35 +6,42 @@ import CommandPalette from "./components/CommandPalette";
 import PublicChatWidget from "./components/PublicChatWidget";
 import NostrFaceLogo from "./components/NostrFaceLogo";
 import Home from "./pages/Home";
-import Discover from "./pages/Discover";
-import Trending from "./pages/Trending";
-import Patches from "./pages/Patches";
-import Spaces from "./pages/Spaces";
-import Seed from "./pages/Seed";
-import Families from "./pages/Families";
-import FamilyDetail from "./pages/FamilyDetail";
-import Search from "./pages/Search";
-import ModelDetail from "./pages/ModelDetail";
-import Archive from "./pages/Archive";
-import Publish from "./pages/Publish";
-import Settings from "./pages/Settings";
-import Swarm from "./pages/Swarm";
-import Cli from "./pages/Cli";
-import Guides from "./pages/Guides";
-import Persistence from "./pages/Persistence";
-import Privacy from "./pages/Privacy";
-import Terms from "./pages/Terms";
-import Donate from "./pages/Donate";
-import Profile from "./pages/Profile";
-import { NSITE_URL, ONION_URL } from "./lib/store";
+import { NSITE_URL, ONION_URL, isOnionOrigin } from "./lib/store";
 import { warmSocialGraph } from "./lib/socialGraph";
+import { isTabActive } from "./lib/tabActivity";
 import { useT } from "./lib/i18n";
 import pkg from "../package.json";
 
 const APP_VERSION = `v${pkg.version}`;
 const CHANGELOG_URL = "https://github.com/nostrface/nostrface/blob/main/CHANGELOG.md";
 
+const Discover = lazy(() => import("./pages/Discover"));
+const Trending = lazy(() => import("./pages/Trending"));
+const Patches = lazy(() => import("./pages/Patches"));
+const Spaces = lazy(() => import("./pages/Spaces"));
+const Seed = lazy(() => import("./pages/Seed"));
+const Families = lazy(() => import("./pages/Families"));
+const FamilyDetail = lazy(() => import("./pages/FamilyDetail"));
+const Search = lazy(() => import("./pages/Search"));
+const ModelDetail = lazy(() => import("./pages/ModelDetail"));
+const Archive = lazy(() => import("./pages/Archive"));
+const Publish = lazy(() => import("./pages/Publish"));
+const Settings = lazy(() => import("./pages/Settings"));
+const Swarm = lazy(() => import("./pages/Swarm"));
 const Swarm3D = lazy(() => import("./pages/Swarm3D"));
+const Cli = lazy(() => import("./pages/Cli"));
+const Guides = lazy(() => import("./pages/Guides"));
+const Persistence = lazy(() => import("./pages/Persistence"));
+const Privacy = lazy(() => import("./pages/Privacy"));
+const Terms = lazy(() => import("./pages/Terms"));
+const Donate = lazy(() => import("./pages/Donate"));
+const Profile = lazy(() => import("./pages/Profile"));
+
+function isSaveDataConnection(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const conn = (navigator as unknown as { connection?: { saveData?: boolean } }).connection;
+  return Boolean(conn?.saveData);
+}
 
 export default function App() {
   const t = useT();
@@ -44,9 +51,57 @@ export default function App() {
     pathname === "/discover/3d" ||
     (pathname === "/discover" && new URLSearchParams(search).get("view") === "tree");
 
+  // Restore scroll position to top on route navigation
   useEffect(() => {
-    void warmSocialGraph();
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    }
+  }, [pathname]);
+
+  // Defer 1.4 MB socialGraph.bin download + Schnorr verification until idle on active clearnet tabs
+  useEffect(() => {
+    if (isOnionOrigin() || isSaveDataConnection()) return;
+    let cancelled = false;
+    let idleHandle: number | null = null;
+    let timerHandle: number | null = null;
+    const trigger = () => {
+      if (cancelled || !isTabActive()) return;
+      void warmSocialGraph();
+    };
+    const schedule = () => {
+      if (cancelled || !isTabActive()) return;
+      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+      if (typeof ric === "function") {
+        idleHandle = ric(trigger, { timeout: 4000 });
+      } else {
+        timerHandle = window.setTimeout(trigger, 1800);
+      }
+    };
+    const onVis = () => {
+      if (isTabActive()) {
+        document.removeEventListener("visibilitychange", onVis);
+        schedule();
+      }
+    };
+    if (isTabActive()) {
+      schedule();
+    } else if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVis);
+    }
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVis);
+      const cic = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+      if (idleHandle !== null && typeof cic === "function") cic(idleHandle);
+      if (timerHandle !== null) window.clearTimeout(timerHandle);
+    };
   }, []);
+
+  const routeFallback = (
+    <main className="mx-auto max-w-[1440px] px-4 sm:px-6 py-12 font-mono text-xs text-ink-dim">
+      {t("shell.loading3d")}
+    </main>
+  );
 
   return (
     <div className="min-h-screen bg-grid-terminal text-ink font-sans flex flex-col">
@@ -54,6 +109,7 @@ export default function App() {
       <CommandPalette />
       <div className="flex-1 flex flex-col">
         <div className="flex-1">
+          <Suspense fallback={routeFallback}>
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/models" element={<Discover defaultType="model" />} />
@@ -128,6 +184,7 @@ export default function App() {
               }
             />
           </Routes>
+          </Suspense>
         </div>
         <PublicChatWidget isFullBleed={isFullBleed} />
       </div>

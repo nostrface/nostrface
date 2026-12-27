@@ -1842,6 +1842,17 @@ export default function CatalogTree({ rows: incomingRows }: { rows: Row[] }) {
         if (timelapseRef.current.active) stopTimelapse();
         else startTimelapse();
       } else if (e.key === " " && timelapseRef.current.active) {
+        // WCAG 2.1.1: never hijack Space when focus is on an interactive button, link, or control
+        if (
+          el &&
+          (el.tagName === "BUTTON" ||
+            el.tagName === "A" ||
+            el.tagName === "SELECT" ||
+            el.tagName === "SUMMARY" ||
+            Boolean(el.closest("button, a, select, summary, [role='button'], [role='tab'], [role='slider']")))
+        ) {
+          return;
+        }
         e.preventDefault();
         if (timelapseRef.current.playhead >= 0.998 && !timelapseRef.current.playing) {
           timelapseRef.current.playhead = 0;

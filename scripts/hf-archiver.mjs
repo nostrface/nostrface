@@ -70,6 +70,7 @@ const {
   PUBLIC_SPACE_MAX_BYTES,
   PUBLIC_SPACE_MAX_FILES,
   assertAllowedHfRepo,
+  assertPublicUrl,
   fetchHfSpaceMeta,
   findSpaceRecipe,
   isValidNsiteDTag,
@@ -1191,9 +1192,19 @@ async function runSelfTest() {
 // ---------------------------------------------------------------------------
 // Hugging Face URL parsing & metadata inspection
 // ---------------------------------------------------------------------------
-const SAFE_SEG = /^[A-Za-z0-9._-]+$/;
+const SAFE_SEG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SAFE_REV = /^[A-Za-z0-9._/-]+$/;
 const SAFE_SUBPATH_SEG = /^[A-Za-z0-9._@+ -]+$/;
+function isSafeRepoSeg(seg) {
+  return (
+    typeof seg === "string" &&
+    seg.length > 0 &&
+    seg !== "." &&
+    seg !== ".." &&
+    !seg.startsWith("-") &&
+    SAFE_SEG.test(seg)
+  );
+}
 
 function normalizeSubpath(raw) {
   const clean = String(raw || "").trim().replace(/^\/+|\/+$/g, "");
@@ -1280,7 +1291,7 @@ export function parseHfInput(rawInput, explicitType, explicitRevision, explicitS
   }
 
   const [org, repo] = repoId.split("/");
-  if (!org || !repo || !SAFE_SEG.test(org) || !SAFE_SEG.test(repo)) {
+  if (!isSafeRepoSeg(org) || !isSafeRepoSeg(repo)) {
     throw new Error(`Invalid repository name: ${repoId}`);
   }
   if (!SAFE_REV.test(revision) || revision.includes("..")) {
@@ -2794,6 +2805,10 @@ export function enqueueXrayCheck(item) {
 }
 
 async function runWeightXraySidecar(item) {
+  const [xrayOrg, xrayRepo, ...xrayExtra] = String(item.hfRepoId || "").split("/");
+  if (xrayExtra.length > 0 || !isSafeRepoSeg(xrayOrg) || !isSafeRepoSeg(xrayRepo)) {
+    throw new Error(`Refusing unsafe weight-xray repoId: ${item.hfRepoId}`);
+  }
   const tmpOut = path.join(os.tmpdir(), `nf-xray-${item.infoHash.slice(0, 12)}-${randomBytes(4).toString("hex")}`);
   mkdirSync(tmpOut, { recursive: true });
   try {

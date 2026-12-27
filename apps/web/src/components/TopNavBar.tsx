@@ -431,6 +431,26 @@ export default function TopNavBar() {
                   <div
                     role="menu"
                     aria-label={t(group.labelKey)}
+                    onKeyDown={(e) => {
+                      const items = Array.from(
+                        e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+                      );
+                      if (items.length === 0) return;
+                      const cur = items.indexOf(document.activeElement as HTMLElement);
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        items[(cur + 1) % items.length]?.focus();
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        items[(cur - 1 + items.length) % items.length]?.focus();
+                      } else if (e.key === "Home") {
+                        e.preventDefault();
+                        items[0]?.focus();
+                      } else if (e.key === "End") {
+                        e.preventDefault();
+                        items[items.length - 1]?.focus();
+                      }
+                    }}
                     className="absolute left-0 top-[calc(100%-4px)] z-50 min-w-[250px] rounded border border-edge-strong bg-panel/98 backdrop-blur-md shadow-xl p-1.5 space-y-0.5"
                   >
                     {group.items.map((item) => {

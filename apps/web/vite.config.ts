@@ -30,6 +30,29 @@ function loadActiveLineageJson(): string {
 }
 
 export default defineConfig(({ command }) => ({
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules")) {
+            if (id.includes("/three/")) return "three-vendor";
+            if (id.includes("/nostr-tools/") || id.includes("/@noble/") || id.includes("/nostr-social-graph/")) {
+              return "nostr-vendor";
+            }
+            if (id.includes("/react/") || id.includes("/react-dom/") || id.includes("/react-router")) {
+              return "react-vendor";
+            }
+            if (id.includes("/lucide-react/")) return "icons-vendor";
+          }
+          if (id.includes("/src/lib/i18n/slices/guide")) return "i18n-guides";
+          if (id.includes("/src/lib/i18n/slices/account") || id.includes("/src/lib/i18n/slices/detail") || id.includes("/src/lib/i18n/slices/catalog")) {
+            return "i18n-pages";
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     host: "127.0.0.1",
     cors: false,

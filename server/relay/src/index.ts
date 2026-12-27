@@ -219,13 +219,77 @@ function maxEventBytesForKind(kind: number): number {
 /** Reject events dated more than 10 minutes in the future (prevents newest-wins hijacking). */
 const MAX_FUTURE_SKEW_SEC = 600;
 const MAX_FILTERS_PER_REQ = 10;
+const MAX_FILTER_VALUES = 256;
 const MAX_SUBS_PER_CONN = 20;
 const MAX_REQ_LIMIT = 10_000;
 const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MAX_STORE_BYTES = 128 * 1024 * 1024;
+const VIEW_REBUILD_COALESCE_MS = 1500;
 const DELETION_KIND = 5;
 
 function isPlainObject(v: unknown): v is Record<string, any> {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+/** Validate and cap REQ filter array lengths to prevent O(N*M) CPU DoS. */
+function isSafeFilter(filter: Record<string, any>): boolean {
+  if (!isPlainObject(filter)) return false;
+  let tagKeyCount = 0;
+  for (const [key, val] of Object.entries(filter)) {
+    if (Array.isArray(val) && val.length > MAX_FILTER_VALUES) return false;
+    if (key.startsWith("#")) {
+      tagKeyCount += 1;
+      if (tagKeyCount > 16) return false;
+    }
+  }
+  return true;
+}
+
+interface CompiledFilter {
+  ids?: Set<string>;
+  kinds?: Set<number>;
+  author?: string;
+  authors?: Set<string>;
+  since?: number;
+  until?: number;
+  tags: Array<[string, Set<string>]>;
+}
+
+function compileFilter(filter: Record<string, any>): CompiledFilter {
+  const compiled: CompiledFilter = { tags: [] };
+  if (Array.isArray(filter.ids)) compiled.ids = new Set(filter.ids);
+  if (Array.isArray(filter.kinds)) compiled.kinds = new Set(filter.kinds);
+  if (typeof filter.author === "string") compiled.author = filter.author;
+  if (Array.isArray(filter.authors) && filter.authors.length > 0) {
+    compiled.authors = new Set(filter.authors);
+  }
+  if (typeof filter.since === "number") compiled.since = filter.since;
+  if (typeof filter.until === "number") compiled.until = filter.until;
+  for (const [key, values] of Object.entries(filter)) {
+    if (!key.startsWith("#") || !Array.isArray(values)) continue;
+    compiled.tags.push([key.slice(1), new Set(values)]);
+  }
+  return compiled;
+}
+
+function matchesCompiledFilter(event: Event, f: CompiledFilter): boolean {
+  if (f.ids && !f.ids.has(event.id)) return false;
+  if (f.kinds && !f.kinds.has(event.kind)) return false;
+  if (f.author !== undefined && event.pubkey !== f.author) return false;
+  if (f.authors && !f.authors.has(event.pubkey)) return false;
+  if (f.since !== undefined && event.created_at < f.since) return false;
+  if (f.until !== undefined && event.created_at > f.until) return false;
+  for (const [tagName, allowed] of f.tags) {
+    let hit = false;
+    for (const t of event.tags) {
+      if (Array.isArray(t) && t[0] === tagName && allowed.has(t[1])) {
+        hit = true;
+        break;
+      }
+    }
+    if (!hit) return false;
+  }
+  return true;
 }
 
 /** POSIX-safe shell token quoting for generated CLI commands (prevents copy-paste shell injection). */
@@ -236,22 +300,7 @@ function shellQuote(arg: string): string {
 
 function matchesFilter(event: Event, filter: Record<string, any>): boolean {
   if (!isPlainObject(filter)) return false;
-  if (Array.isArray(filter.ids) && !filter.ids.includes(event.id)) return false;
-  if (Array.isArray(filter.kinds) && !filter.kinds.includes(event.kind)) return false;
-  if (typeof filter.author === "string" && event.pubkey !== filter.author) return false;
-  if (Array.isArray(filter.authors) && filter.authors.length > 0 && !filter.authors.includes(event.pubkey)) return false;
-  if (typeof filter.since === "number" && event.created_at < filter.since) return false;
-  if (typeof filter.until === "number" && event.created_at > filter.until) return false;
-  for (const [key, values] of Object.entries(filter)) {
-    if (!key.startsWith("#")) continue;
-    if (!Array.isArray(values)) return false;
-    const tagName = key.slice(1);
-    const tagValues = event.tags
-      .filter((t) => Array.isArray(t) && t[0] === tagName)
-      .map((t) => t[1]);
-    if (!tagValues.some((v) => values.includes(v))) return false;
-  }
-  return true;
+  return matchesCompiledFilter(event, compileFilter(filter));
 }
 
 /** Apply NIP-09 deletion: remove events addressed by a kind-5 event ONLY when signed by the same pubkey. */
@@ -309,6 +358,8 @@ export interface ScrapeCycleResult {
 export interface RelayOptions {
   /** Maximum retained NIP-28 events, independent of archive capacity. */
   chatLimit?: number;
+  /** Total serialized byte budget across all retained events (default: 128 MiB). */
+  maxStoreBytes?: number;
   /** JSON file for durable storage of all accepted events */
   dataPath?: string;
   /** Public OAP Bitcoin lineage-state.json file served at GET /oap-lineage.json */
@@ -1129,7 +1180,13 @@ export async function startRelay(
 ): Promise<RelayHandle> {
   const limits = { ...retentionLimits, chat: options.chatLimit ?? retentionLimits.chat };
   if (!Number.isSafeInteger(limits.chat) || limits.chat < 1) throw new Error("Invalid chat limit");
+  const maxStoreBytes =
+    typeof options.maxStoreBytes === "number" && options.maxStoreBytes >= 64 * 1024
+      ? Math.floor(options.maxStoreBytes)
+      : DEFAULT_MAX_STORE_BYTES;
   const storedById = new Map<string, Event>();
+  const eventBytesById = new Map<string, number>();
+  let totalStoredBytes = 0;
   const storedByRepKey = new Map<string, Event>();
   const knownParticipantPubkeys = new Set<string>();
   const groupCounts: Record<keyof typeof retentionLimits, number> = {
@@ -1144,21 +1201,43 @@ export async function startRelay(
     chat: 0,
     other: 0,
   };
+  const removeStoredEvent = (evId: string): void => {
+    const existing = storedById.get(evId);
+    if (!existing) return;
+    storedById.delete(evId);
+    const sz = eventBytesById.get(evId) ?? 0;
+    eventBytesById.delete(evId);
+    totalStoredBytes = Math.max(0, totalStoredBytes - sz);
+    const g = retentionGroup(existing.kind);
+    groupCounts[g] = Math.max(0, groupCounts[g] - 1);
+    const rk = replacementKey(existing);
+    if (rk && storedByRepKey.get(rk)?.id === evId) {
+      storedByRepKey.delete(rk);
+    }
+  };
+  const addStoredEvent = (ev: Event, byteSize?: number): void => {
+    const sz = byteSize ?? Buffer.byteLength(JSON.stringify(ev), "utf8");
+    storedById.set(ev.id, ev);
+    eventBytesById.set(ev.id, sz);
+    totalStoredBytes += sz;
+    const rk = replacementKey(ev);
+    if (rk) storedByRepKey.set(rk, ev);
+    if (PARTICIPANT_KINDS.has(ev.kind)) {
+      knownParticipantPubkeys.add(ev.pubkey.toLowerCase());
+    }
+    groupCounts[retentionGroup(ev.kind)] += 1;
+  };
   const rebuildIndexes = (events: Event[]): void => {
     storedById.clear();
+    eventBytesById.clear();
+    totalStoredBytes = 0;
     storedByRepKey.clear();
     knownParticipantPubkeys.clear();
     for (const k of Object.keys(groupCounts) as (keyof typeof retentionLimits)[]) {
       groupCounts[k] = 0;
     }
     for (const ev of events) {
-      storedById.set(ev.id, ev);
-      const rk = replacementKey(ev);
-      if (rk) storedByRepKey.set(rk, ev);
-      if (PARTICIPANT_KINDS.has(ev.kind)) {
-        knownParticipantPubkeys.add(ev.pubkey.toLowerCase());
-      }
-      groupCounts[retentionGroup(ev.kind)] += 1;
+      addStoredEvent(ev);
     }
   };
   let loadedCompacted = false;
@@ -1476,6 +1555,9 @@ export async function startRelay(
 
   let cachedViews: ReturnType<typeof buildHttpViews> | null = null;
   let cachedViewsHfMtime = -1;
+  let cachedViewsBuiltAt = 0;
+  let viewsDirty = false;
+  let viewsRebuildTimer: NodeJS.Timeout | null = null;
   let cachedOrdered: Event[] | null = null;
   const getOrdered = (): Event[] => {
     if (!cachedOrdered) {
@@ -1490,15 +1572,44 @@ export async function startRelay(
     }
     return cachedOrdered;
   };
+  const rebuildViewsNow = () => {
+    const hf = getHfMetrics();
+    cachedViews = buildHttpViews(
+      Array.from(storedById.values()),
+      trustedHealthPubkeys.size > 0 ? trustedHealthPubkeys : undefined,
+      hf.byModelId,
+    );
+    cachedViewsHfMtime = hf.mtimeMs;
+    cachedViewsBuiltAt = Date.now();
+    viewsDirty = false;
+    return cachedViews;
+  };
+  const markViewsDirty = () => {
+    viewsDirty = true;
+    // Small stores (e.g. unit tests) stay synchronously fresh; large catalogs coalesce
+    // rebuilds to at most once per VIEW_REBUILD_COALESCE_MS so burst EVENT ingest cannot
+    // pin the Node event loop with back-to-back 1 MB JSON + gzipSync passes.
+    if (storedById.size < 200) {
+      cachedViews = null;
+      return;
+    }
+    if (!viewsRebuildTimer) {
+      const elapsed = Date.now() - cachedViewsBuiltAt;
+      const delay = Math.max(50, VIEW_REBUILD_COALESCE_MS - elapsed);
+      viewsRebuildTimer = setTimeout(() => {
+        viewsRebuildTimer = null;
+        if (viewsDirty) rebuildViewsNow();
+      }, delay);
+      viewsRebuildTimer.unref();
+    }
+  };
   const getViews = () => {
     const hf = getHfMetrics();
     if (!cachedViews || cachedViewsHfMtime !== hf.mtimeMs) {
-      cachedViews = buildHttpViews(
-        Array.from(storedById.values()),
-        trustedHealthPubkeys.size > 0 ? trustedHealthPubkeys : undefined,
-        hf.byModelId,
-      );
-      cachedViewsHfMtime = hf.mtimeMs;
+      return rebuildViewsNow();
+    }
+    if (viewsDirty && Date.now() - cachedViewsBuiltAt >= VIEW_REBUILD_COALESCE_MS) {
+      return rebuildViewsNow();
     }
     return cachedViews;
   };
@@ -1651,7 +1762,7 @@ export async function startRelay(
             "Uncensorable open-weight AI model & dataset relay (NIP-35 kind 2003 + swarm telemetry)",
           supported_nips: [1, 9, 11, 25, 28, 35, 56],
           software: "https://github.com/nostrface/nostrface",
-          version: "0.7.1",
+          version: "0.7.3",
         }),
       );
       return;
@@ -1787,7 +1898,8 @@ export async function startRelay(
     if (!Number.isFinite(event.created_at) || event.created_at > nowSec + MAX_FUTURE_SKEW_SEC) {
       return { ok: false, reason: "invalid: created_at too far in the future" };
     }
-    if (Buffer.byteLength(JSON.stringify(event), "utf8") > maxEventBytesForKind(event.kind)) {
+    const eventBytes = Buffer.byteLength(JSON.stringify(event), "utf8");
+    if (eventBytes > maxEventBytesForKind(event.kind)) {
       return { ok: false, reason: "invalid: event too large" };
     }
     if (!verifyEvent(event)) {
@@ -1836,7 +1948,47 @@ export async function startRelay(
       return { ok: true, reason: "duplicate: already stored" };
     }
     if (event.kind === DELETION_KIND) {
-      rebuildIndexes(applyDeletion(Array.from(storedById.values()), event));
+      // In-place NIP-09 deletion: removes only the author's addressed events in O(addressed)
+      // without rebuilding all indexes or wiping knownParticipantPubkeys.
+      const eIds = event.tags
+        .filter((t) => t[0] === "e" && typeof t[1] === "string")
+        .map((t) => t[1]);
+      for (const targetId of eIds) {
+        const target = storedById.get(targetId);
+        if (target && target.pubkey === event.pubkey) {
+          removeStoredEvent(targetId);
+        }
+      }
+      const dTags = new Set(
+        event.tags
+          .filter((t) => t[0] === "d" && typeof t[1] === "string")
+          .map((t) => t[1]),
+      );
+      const aTags = event.tags
+        .filter((t) => t[0] === "a" && typeof t[1] === "string")
+        .map((t) => t[1]);
+      if (dTags.size > 0 || aTags.length > 0) {
+        for (const [id, ev] of storedById) {
+          if (ev.pubkey !== event.pubkey) continue;
+          if (dTags.size > 0 && ev.kind >= 30000 && ev.kind < 40000) {
+            const d = ev.tags.find((t) => t[0] === "d")?.[1];
+            if (d && dTags.has(d)) {
+              removeStoredEvent(id);
+              continue;
+            }
+          }
+          for (const a of aTags) {
+            const parts = a.split(":");
+            if (parts.length === 3 && ev.kind === Number(parts[0]) && parts[1] === event.pubkey) {
+              const d = ev.tags.find((t) => t[0] === "d")?.[1];
+              if (d === parts[2]) {
+                removeStoredEvent(id);
+                break;
+              }
+            }
+          }
+        }
+      }
     }
     // O(1) replacement for events sharing the same replacementKey (kind:2003 per pubkey+x,
     // tracker-scrape kind:2005 per pubkey+x, NIP-01 replaceable & addressable kinds).
@@ -1845,33 +1997,28 @@ export async function startRelay(
       const prev = storedByRepKey.get(repKey);
       if (prev) {
         if (prev.created_at > event.created_at) return { ok: true, reason: "" };
-        storedById.delete(prev.id);
-        groupCounts[retentionGroup(prev.kind)] = Math.max(0, groupCounts[retentionGroup(prev.kind)] - 1);
+        removeStoredEvent(prev.id);
       }
     }
     // deletion events are kept too so other relays can learn about them
     // (NIP-09), bounded like everything else
-    storedById.set(event.id, event);
-    if (repKey) storedByRepKey.set(repKey, event);
-    if (PARTICIPANT_KINDS.has(event.kind)) {
-      knownParticipantPubkeys.add(event.pubkey.toLowerCase());
-    }
+    addStoredEvent(event, eventBytes);
     const group = retentionGroup(event.kind);
-    groupCounts[group] += 1;
     if (groupCounts[group] > limits[group]) {
       for (const [oldId, oldEv] of storedById) {
         if (retentionGroup(oldEv.kind) === group) {
-          storedById.delete(oldId);
-          groupCounts[group] -= 1;
-          const oldKey = replacementKey(oldEv);
-          if (oldKey && storedByRepKey.get(oldKey)?.id === oldId) {
-            storedByRepKey.delete(oldKey);
-          }
+          removeStoredEvent(oldId);
           break;
         }
       }
     }
-    cachedViews = null;
+    // Enforce total in-memory byte ceiling so large (~2 MiB) manifests cannot OOM small VPS heaps.
+    while (totalStoredBytes > maxStoreBytes && storedById.size > 1) {
+      const oldestId = storedById.keys().next().value;
+      if (!oldestId || oldestId === event.id) break;
+      removeStoredEvent(oldestId);
+    }
+    markViewsDirty();
     cachedOrdered = null;
     recordEventDurably(event);
     sendToSubscribers(event);
@@ -1938,10 +2085,35 @@ export async function startRelay(
   const MAX_MSGS_PER_10S_WINDOW = 300;
   const isLoopbackPeer = (ip: string): boolean =>
     !ip || ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+  const resolveClientIp = (
+    rawPeerIp: string,
+    headers: Record<string, string | string[] | undefined> | undefined,
+  ): { ip: string; enforce: boolean } => {
+    if (!isLoopbackPeer(rawPeerIp)) {
+      return { ip: rawPeerIp, enforce: true };
+    }
+    // Behind nginx/Cloudflare on 127.0.0.1, honor trusted loopback reverse-proxy headers
+    // so per-IP connection caps and message rate limits remain active in production while
+    // direct local test clients (no proxy headers) stay uncapped.
+    const hdr = (name: string): string => {
+      const v = headers?.[name];
+      return (Array.isArray(v) ? v[0] : v ?? "").trim();
+    };
+    const cfIp = hdr("cf-connecting-ip");
+    if (cfIp) return { ip: cfIp, enforce: true };
+    const realIp = hdr("x-real-ip");
+    if (realIp) return { ip: realIp, enforce: true };
+    const xff = hdr("x-forwarded-for");
+    if (xff) {
+      const first = xff.split(",")[0]?.trim();
+      if (first) return { ip: first, enforce: true };
+    }
+    return { ip: rawPeerIp, enforce: false };
+  };
 
   wss.on("connection", (ws, req) => {
-    const peerIp = String(req?.socket?.remoteAddress || "").trim();
-    const enforceIpCap = !isLoopbackPeer(peerIp);
+    const rawPeerIp = String(req?.socket?.remoteAddress || "").trim();
+    const { ip: peerIp, enforce: enforceIpCap } = resolveClientIp(rawPeerIp, req?.headers);
     if (enforceIpCap) {
       const activeForIp = connsByIp.get(peerIp) ?? 0;
       if (activeForIp >= MAX_CONNS_PER_REMOTE_IP) {
@@ -2007,7 +2179,12 @@ export async function startRelay(
           safeSend(ws, JSON.stringify(["OK", typeof event.id === "string" ? event.id : "", res.ok, res.reason]));
         } else if (type === "REQ" && typeof rest[0] === "string" && rest[0].length <= 128 && rest.length >= 2) {
           const subId = rest[0];
-          const validFilters = rest.slice(1, 1 + MAX_FILTERS_PER_REQ).filter(isPlainObject);
+          const rawFilters = rest.slice(1, 1 + MAX_FILTERS_PER_REQ);
+          if (rawFilters.some((f) => !isPlainObject(f) || !isSafeFilter(f))) {
+            safeSend(ws, JSON.stringify(["CLOSED", subId, "invalid: malformed or oversized filter"]));
+            return;
+          }
+          const validFilters = rawFilters as Record<string, any>[];
           if (validFilters.length === 0) {
             safeSend(ws, JSON.stringify(["CLOSED", subId, "invalid: malformed filter"]));
             return;
@@ -2027,13 +2204,14 @@ export async function startRelay(
           const sentIds = new Set<string>();
           const matched: Event[] = [];
           for (const filter of validFilters) {
+            const compiled = compileFilter(filter);
             const rawLimit = typeof filter.limit === "number" && filter.limit > 0 ? Math.floor(filter.limit) : MAX_REQ_LIMIT;
             const limit = Math.min(rawLimit, MAX_REQ_LIMIT);
             let sent = 0;
             for (const event of ordered) {
               if (sent >= limit) break;
               if (sentIds.has(event.id)) continue;
-              if (matchesFilter(event, filter)) {
+              if (matchesCompiledFilter(event, compiled)) {
                 sentIds.add(event.id);
                 matched.push(event);
                 sent++;
@@ -2071,6 +2249,10 @@ export async function startRelay(
     close: () =>
       new Promise<void>((resolve) => {
         for (const t of scrapeTimers) clearTimeout(t);
+        if (viewsRebuildTimer) {
+          clearTimeout(viewsRebuildTimer);
+          viewsRebuildTimer = null;
+        }
         if (persistDirty || walPendingLines.length > 0) {
           flushWalSync();
           persistNowSync();

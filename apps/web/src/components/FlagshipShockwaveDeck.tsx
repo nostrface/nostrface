@@ -430,11 +430,12 @@ export default function FlagshipShockwaveDeck({
   const shockwavesChrono = useMemo(() => resolveFlagshipShockwaves(rows), [rows]);
   const [selectedId, setSelectedId] = useState<string>(() => "ling-3.3-flash");
   const [slideDir, setSlideDir] = useState<"next" | "prev">("next");
-  const [autoPlay, setAutoPlay] = useState<boolean>(() =>
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? !window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      : true,
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false,
   );
+  const [autoPlay, setAutoPlay] = useState<boolean>(() => !prefersReducedMotion);
   const [hovered, setHovered] = useState(false);
   const [focusedWithin, setFocusedWithin] = useState(false);
   const [cycleNonce, setCycleNonce] = useState(0);
@@ -447,11 +448,47 @@ export default function FlagshipShockwaveDeck({
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     const onChange = (ev: MediaQueryListEvent) => {
+      setPrefersReducedMotion(ev.matches);
       if (ev.matches) setAutoPlay(false);
     };
     mq.addEventListener?.("change", onChange);
     return () => mq.removeEventListener?.("change", onChange);
   }, []);
+
+  // Under prefers-reduced-motion, CSS progress animation is disabled; if the user explicitly
+  // clicks Play, advance cleanly on a gentle JS interval so the button is never a dead control.
+  useEffect(() => {
+    if (
+      variant !== "home" ||
+      !prefersReducedMotion ||
+      !autoPlay ||
+      hovered ||
+      focusedWithin ||
+      !tabActive ||
+      copiedKey !== null ||
+      shockwavesChrono.length < 2
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const orderedIds = [...shockwavesChrono].reverse().map((s) => s.spec.id);
+      setSlideDir("next");
+      setSelectedId((cur) => {
+        const idx = orderedIds.indexOf(cur);
+        return orderedIds[((idx < 0 ? 0 : idx) + 1) % orderedIds.length];
+      });
+    }, AUTO_SLIDE_MS);
+    return () => window.clearInterval(timer);
+  }, [
+    variant,
+    prefersReducedMotion,
+    autoPlay,
+    hovered,
+    focusedWithin,
+    tabActive,
+    copiedKey,
+    shockwavesChrono,
+  ]);
 
   // Horizontally center the active flagship pill inside the rail without scrolling the page
   useEffect(() => {
@@ -773,7 +810,7 @@ export default function FlagshipShockwaveDeck({
               <div className="text-xl font-extrabold text-ok tabular-nums">
                 {openCount}/{shockwavesChrono.length}
               </div>
-              <div className="text-[9.5px] uppercase tracking-wider text-ok/80">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-ink">
                 {t("flagship.kpi.openLic")}
               </div>
             </div>
@@ -781,7 +818,7 @@ export default function FlagshipShockwaveDeck({
               <div className="text-xl font-extrabold text-primary tabular-nums">
                 100%
               </div>
-              <div className="text-[9.5px] uppercase tracking-wider text-primary/80">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-ink">
                 {t("flagship.kpi.context")}
               </div>
             </div>

@@ -145,8 +145,13 @@ install_node() {
   if [ -f "$TARBALL_URL" ]; then
     cp "$TARBALL_URL" "${TMP_DIR}/cli.tar.gz"
     tarball_dir="$(dirname "$TARBALL_URL")"
-    if [ -f "${tarball_dir}/SHA256SUMS" ]; then
+    if [ -n "${NOSTRFACE_TARBALL_SHA256:-}" ]; then
+      printf '%s  %s\n' "$NOSTRFACE_TARBALL_SHA256" "$tarball_name" > "${TMP_DIR}/NODE_SHA256SUMS"
+      verify_sha256 "${TMP_DIR}/cli.tar.gz" "${TMP_DIR}/NODE_SHA256SUMS" "$tarball_name"
+    elif [ -f "${tarball_dir}/SHA256SUMS" ]; then
       verify_sha256 "${TMP_DIR}/cli.tar.gz" "${tarball_dir}/SHA256SUMS" "$tarball_name"
+    else
+      die "Missing ${tarball_dir}/SHA256SUMS (or NOSTRFACE_TARBALL_SHA256) to verify local tarball $tarball_name"
     fi
   else
     curl -fsSL "$TARBALL_URL" -o "${TMP_DIR}/cli.tar.gz"

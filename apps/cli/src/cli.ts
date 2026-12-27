@@ -70,6 +70,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, flag, flagAll, hasFlag, relayList, type ParsedArgs } from "./args.js";
 import { USAGE, commandHelp, hasHelpFlag } from "./usage.js";
+import { CLI_VERSION } from "./version.js";
 
 function wotOptions(args: ParsedArgs): CliSocialGraphOptions {
   const maxDistRaw = flag(args, "max-distance");
@@ -226,6 +227,10 @@ export async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === "--help" || cmd === "-h") {
     process.stdout.write(USAGE + "\n");
+    return 0;
+  }
+  if (cmd === "--version" || cmd === "-V" || cmd === "version") {
+    process.stdout.write(`nf-nodejs v${CLI_VERSION}\n`);
     return 0;
   }
   const args = parseArgs(rest);

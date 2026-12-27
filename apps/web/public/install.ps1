@@ -155,15 +155,20 @@
 
     foreach ($asset in $candidates) {
       $exePath = Join-Path $TmpDir $asset
+      $downloaded = $false
       try {
         Write-Nf "Downloading static Go CLI (nf-go, $asset)..."
         Invoke-WebRequest -Uri "$base/$asset" -OutFile $exePath -UseBasicParsing
+        $downloaded = $true
+      } catch {
+        continue
+      }
+      if ($downloaded) {
+        # Fail closed on checksum mismatch — never fall through to another asset after tampering.
         Verify-NfSha256 -FilePath $exePath -SumsPath $sumsPath -AssetName $asset
         Install-NfBinaryFile -SourcePath $exePath -DestName 'nf.exe'
         Write-Nf "Installed: $BinDir\nf.exe (nf-go, zero runtime)"
         return $true
-      } catch {
-        continue
       }
     }
     return $false

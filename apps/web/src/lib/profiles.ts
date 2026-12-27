@@ -12,7 +12,8 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { Event } from "nostr-tools";
 import { RelayPool, verifySignedEvent } from "@nostrface/core";
 import bundledProfileDataUrl from "nostr-social-graph/data/profileData.json?url";
-import { allowPublicSocialRelays, loadRelays } from "./store";
+import { allowPublicSocialRelays, isOnionOrigin, loadRelays } from "./store";
+import { isTabActive } from "./tabActivity";
 
 const STORAGE_KEY = "openweights:profiles:v2";
 const PROFILE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -133,29 +134,45 @@ function ensureBundledProfilesLoaded(): void {
   if (bundledLoadStarted) return;
   if (typeof window === "undefined" || typeof fetch !== "function") return;
   if (!bundledProfileDataUrl || bundledProfileDataUrl.startsWith("data:")) return;
+  // Never eagerly pull 1.88 MB profileData.json over Tor .onion, Save-Data, or background tabs
+  const conn = (navigator as unknown as { connection?: { saveData?: boolean } }).connection;
+  if (isOnionOrigin() || conn?.saveData || !isTabActive()) return;
   bundledLoadStarted = true;
 
-  void fetch(bundledProfileDataUrl)
-    .then((res) => (res.ok ? res.json() : null))
-    .then((rows: unknown) => {
-      if (!Array.isArray(rows)) return;
-      let added = 0;
-      for (const row of rows) {
-        if (!Array.isArray(row) || typeof row[0] !== "string") continue;
-        const pk = normalize(row[0]);
-        if (!pk) continue;
-        const name = cleanText(row[1]);
-        const nip05 = cleanText(row[2], 120);
-        const picture = sanitizeAvatarUrl(row[3], true);
-        if (!name && !picture) continue;
-        bundledProfiles.set(pk, { name, picture, nip05 });
-        added += 1;
-      }
-      if (added > 0) notify();
-    })
-    .catch(() => {
-      /* offline or unavailable asset is fine */
-    });
+  const startFetch = () => {
+    if (!isTabActive()) {
+      bundledLoadStarted = false;
+      return;
+    }
+    void fetch(bundledProfileDataUrl)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((rows: unknown) => {
+        if (!Array.isArray(rows)) return;
+        let added = 0;
+        for (const row of rows) {
+          if (!Array.isArray(row) || typeof row[0] !== "string") continue;
+          const pk = normalize(row[0]);
+          if (!pk) continue;
+          const name = cleanText(row[1]);
+          const nip05 = cleanText(row[2], 120);
+          const picture = sanitizeAvatarUrl(row[3], true);
+          if (!name && !picture) continue;
+          bundledProfiles.set(pk, { name, picture, nip05 });
+          added += 1;
+        }
+        if (added > 0) notify();
+      })
+      .catch(() => {
+        /* offline or unavailable asset is fine */
+      });
+  };
+
+  const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+  if (typeof ric === "function") {
+    ric(startFetch, { timeout: 3500 });
+  } else {
+    window.setTimeout(startFetch, 1500);
+  }
 }
 
 function schedulePersist(): void {

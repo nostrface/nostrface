@@ -14,7 +14,6 @@ interface AssetsBinding {
   fetch(request: Request): Promise<Response>;
 }
 
-import { Resvg } from "@cf-wasm/resvg";
 import { verifyEvent, type Event as VerifiedNostrEvent } from "nostr-tools/pure";
 import { buildModelOgSvg, buildPageOgSvg, buildProfileOgSvg } from "./og-svg.mjs";
 import {
@@ -364,7 +363,10 @@ async function loadOgFonts(env: Env, origin: string): Promise<Uint8Array[]> {
 }
 
 async function renderSvgToPng(svg: string, env: Env, origin: string): Promise<Uint8Array> {
-  const fontBuffers = await loadOgFonts(env, origin);
+  const [{ Resvg }, fontBuffers] = await Promise.all([
+    import("@cf-wasm/resvg"),
+    loadOgFonts(env, origin),
+  ]);
   const resvg = new Resvg(svg, {
     fitTo: { mode: "width", value: 1200 },
     font: {
@@ -1195,7 +1197,7 @@ const GUIDE_OG_DETAILS: Record<
       { label: "CRYPTO CHECK", value: "100% OFFLINE", sub: "Schnorr sig + SHA-256 Merkle" },
       { label: "TARGET", value: "GPU CLUSTERS", sub: "Zero outbound internet needed" },
     ],
-    command: "nf verify ./model-dir bartowski/Qwen3-8B-GGUF --author npub1...",
+    command: "nf verify --event-file ./model.json --dir ./model-dir",
   },
   "cross-seed": {
     accent: "#39FF88",
@@ -1348,7 +1350,7 @@ function buildPageOgSpec(slug: string, stats: RelayStats | null): PageOgSpec | n
           { label: "PRESERVED WEIGHTS", value: bytesVal, sub: "BEP-52 Merkle + SHA-256" },
           { label: "LIVE SEEDERS", value: seedersVal, sub: "P2P swarm + WebSeed mirrors" },
         ],
-        command: "nf search qwen --type model",
+        command: "nf search qwen",
         routePath: "/models",
       };
     case "datasets": {
@@ -1367,7 +1369,7 @@ function buildPageOgSpec(slug: string, stats: RelayStats | null): PageOgSpec | n
           { label: "DATASET VOLUME", value: dsBytesVal, sub: "Zero central storage" },
           { label: "LIVE SEEDERS", value: seedersVal, sub: "Shared Packing v1.1 swarms" },
         ],
-        command: "nf search fineweb --type dataset",
+        command: "nf search fineweb",
         routePath: "/datasets",
       };
     }
@@ -1413,7 +1415,7 @@ function buildPageOgSpec(slug: string, stats: RelayStats | null): PageOgSpec | n
           { label: "FORMATS", value: "GGUF · MLX", sub: "Safetensors, Parquet & PyTorch" },
           { label: "VERIFICATION", value: "3-LAYER", sub: "Schnorr + NIP-05 + SHA-256" },
         ],
-        command: "nf search deepseek --format gguf",
+        command: "nf search deepseek",
         routePath: "/search",
       };
     case "swarm":

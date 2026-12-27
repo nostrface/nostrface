@@ -4,7 +4,12 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
-## v0.7.3 (2026-12-26) — Full Windows Compatibility (`install.ps1`, `nf-rs v0.8.3`, `nf-go v0.7.2`), Packing Standard v1.1 Pad-Counter Alignment & `/api/catalog.jsonl`
+## v0.7.3 (2026-12-27) — Security & Relay DoS Hardening (`nf-rs v0.8.4`, `nf-go v0.7.3`), Full Windows Support & `/api/catalog.jsonl`
+
+### Cross-Repo Security, Relay DoS & Performance Hardening (`nf-rs v0.8.4`, `nf-go v0.7.3`)
+- **Native CLI & Supply-Chain Hardening**: Enforced `--author` / `NF_TRUSTED_AUTHORS` allowlist + official pubkey precedence in `nf-rs` `nf seed`, blocked `@` SSRF and bounded request/upstream reads in `nf serve`, added WebSeed SSRF + redirect/IP guards across all 3 CLIs, made `nf scrape --publish` fail closed without live tracker scraping, switched `nsec` key writes to atomic `0o600` + `O_NOFOLLOW`, eliminated O(N²) hybrid path prefix scans, upgraded `nf-go` to `go 1.26.12` (46 → 0 reachable `govulncheck` CVEs), and upgraded `rusqlite 0.44` / `k256 0.14` in `nf-rs`.
+- **Relay & Archiver Hardening**: Bounded `nf-relay` concurrent `REQ` queries (`4/conn`, `32` global) with per-`sub_id` abort cleanup and filter caps (`256` items), honored forwarded client IP headers behind loopback nginx in both `nf-relay` and `@nostrface/relay`, added `maxStoreBytes` eviction + coalesced SWR view rebuilds + in-place `kind:5` deletions in `@nostrface/relay`, fixed missing `assertPublicUrl` import and hardened `SAFE_SEG` in `hf-archiver.mjs`, and hardened `install.sh` / `install.ps1` checksum enforcement.
+- **Web Bundle, Worker & Accessibility**: Split Vite vendor/i18n chunks and lazy-loaded 19 secondary routes (`index-*.js` reduced 75% from `847 KB` → `215 KB` gzip), gated `socialGraph.bin` + `profileData.json` cold-load behind idle/clearnet/non-`saveData`, lazy-loaded `@cf-wasm/resvg` inside `/og/*.png`, fixed `CatalogTree` Space shortcut over focused buttons, improved APG keyboard navigation across `Tabs`, `CommandPalette`, `TopNavBar`, `FlagshipShockwaveDeck`, and `ForestTimelapseHud`, and wired `nf --version` in Node CLI.
 
 ### End-to-End Windows Support & CI (`nostrface`, `nf-rs v0.8.3` & `nf-go v0.7.2`)
 - **PowerShell One-Liner Installer (`https://nostrface.co/install.ps1`) & Git Bash Support (`install.sh`)**: Ship `irm https://nostrface.co/install.ps1 | iex` with strict `SHA256SUMS` verification, `nf.exe` + `nf-relay.exe` extraction to `%LOCALAPPDATA%\Programs\nostrface\bin`, and idempotent User `PATH` registration, plus `MINGW*`/`MSYS*`/`CYGWIN*` detection in `install.sh` and OS-aware install tabs across `/`, `/cli`, `DOC-05`, `DOC-18`, `README.md`, and `docs/node-setup.md` (`23e401c`).
