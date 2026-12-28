@@ -272,6 +272,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
     | { status: "idle" }
     | { status: "checking" }
     | { status: "up-to-date"; sha: string }
+    | { status: "archived-elsewhere"; sha: string; revKey: string }
     | { status: "update-available"; sha: string; lastModified?: string }
     | { status: "rescued"; code: number }
     | { status: "error"; messageKey: string; vars?: Record<string, string | number> }
@@ -462,8 +463,11 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
       if (routeType && rp.type !== routeType) continue;
       all.push(rp);
     }
-    return buildRevisionHistory(all);
-  }, [resolved, relayedPublishers, routeType]);
+    return buildRevisionHistory(all, {
+      labPubkeys: labClaim?.pubkeys ?? [],
+      isTrusted: (pk) => getSocialRelation(pk).isTrustedAuthority,
+    });
+  }, [resolved, relayedPublishers, routeType, labClaim, sg.version]);
 
   const revParam = useMemo(
     () => new URLSearchParams(location.search).get("rev"),
@@ -948,10 +952,22 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
         setHfCheck({ status: "error", messageKey: "detail.hf.shaUnavailable" });
         return;
       }
-      if (m.revision && latestSha.toLowerCase().startsWith(m.revision.toLowerCase().slice(0, 12))) {
+      const latestLower = latestSha.toLowerCase();
+      const matchesRevision = (rev?: string | null) => {
+        const clean = rev?.trim().toLowerCase();
+        return Boolean(clean && clean !== "main" && clean !== "master" && latestLower.startsWith(clean.slice(0, 12)));
+      };
+      if (matchesRevision(m.revision)) {
         setHfCheck({ status: "up-to-date", sha: latestSha });
       } else {
-        setHfCheck({ status: "update-available", sha: latestSha, lastModified: data.lastModified });
+        const archivedMatch = revisions.find(
+          (rev) => rev.hasPinnedRevision && matchesRevision(rev.model.revision),
+        );
+        if (archivedMatch) {
+          setHfCheck({ status: "archived-elsewhere", sha: latestSha, revKey: archivedMatch.key });
+        } else {
+          setHfCheck({ status: "update-available", sha: latestSha, lastModified: data.lastModified });
+        }
       }
     } catch {
       setHfCheck({ status: "error", messageKey: "detail.hf.unreachable" });
@@ -1494,7 +1510,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
         {hfCheck.status !== "idle" && hfCheck.status !== "checking" && (
           <div
             className={`rounded border px-3 py-2 flex items-center justify-between gap-3 flex-wrap font-mono text-xs ${
-              hfCheck.status === "up-to-date"
+              hfCheck.status === "up-to-date" || hfCheck.status === "archived-elsewhere"
                 ? "border-ok/40 bg-ok-tint/50 text-ok"
                 : hfCheck.status === "rescued"
                   ? "border-primary/45 bg-primary-tint/50 text-primary"
@@ -1508,6 +1524,10 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                 fill(t("detail.hf.upToDate"), {
                   sha: <code>{hfCheck.sha.slice(0, 12)}</code>,
                 })}
+              {hfCheck.status === "archived-elsewhere" &&
+                fill(t("detail.hf.archivedElsewhere"), {
+                  sha: <code>{hfCheck.sha.slice(0, 12)}</code>,
+                })}
               {hfCheck.status === "rescued" && t("detail.hf.rescued", { code: hfCheck.code })}
               {hfCheck.status === "update-available" &&
                 fill(t("detail.hf.newer"), {
@@ -1518,6 +1538,18 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                 })}
               {hfCheck.status === "error" && t(hfCheck.messageKey, hfCheck.vars)}
             </span>
+            {hfCheck.status === "archived-elsewhere" && (
+              <button
+                type="button"
+                onClick={() => {
+                  selectRevision(hfCheck.revKey);
+                  setHfCheck({ status: "up-to-date", sha: hfCheck.sha });
+                }}
+                className="inline-flex items-center gap-1 rounded bg-ok px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-on-primary hover:opacity-90 shrink-0 cursor-pointer"
+              >
+                {t("detail.hf.switchToLatest")}
+              </button>
+            )}
             {hfCheck.status === "update-available" && (
               <Link
                 to={`/archive?repo=${encodeURIComponent(m.modelId)}&type=${m.type}`}

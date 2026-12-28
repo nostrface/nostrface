@@ -219,6 +219,10 @@ const XRAY_TIMEOUT_MS = Math.max(15_000, Number(process.env.ARCHIVER_XRAY_TIMEOU
 const TRENDING_ENABLED = (process.env.ARCHIVER_TRENDING ?? "1") !== "0";
 const TRENDING_INTERVAL_MS = Number(process.env.ARCHIVER_TRENDING_INTERVAL_MS || String(15 * 60_000));
 const TRENDING_BATCH_LIMIT = Number(process.env.ARCHIVER_TRENDING_BATCH || "8");
+const REFRESH_BATCH_CHECKS = Math.max(0, Number(process.env.ARCHIVER_REFRESH_CHECKS || "12"));
+const REFRESH_COOLDOWN_MS = Number(
+  process.env.ARCHIVER_REFRESH_COOLDOWN_MS || String(12 * 3600_000),
+);
 const WATCHLIST_ORGS = (
   process.env.ARCHIVER_WATCHLIST_ORGS ||
   "unsloth,ggml-org,bartowski,Qwen,deepseek-ai,mistralai,google,nvidia,microsoft,TensorFold,HuggingFaceFW,allenai,BAAI,HauhauCS,zai-org,moonshotai,MiniMaxAI,stepfun-ai"
@@ -425,6 +429,27 @@ function reusedHash(entry, pieceLength, padded) {
     pad: padded ? padLength(entry.length, pieceLength) : 0,
     cached: true,
   };
+}
+
+export function estimateUncachedBytes(files, totalBytes, cacheDir = HASH_CACHE_DIR) {
+  const pieceLength = canonicalPieceLength(totalBytes);
+  const padAllFiles = files.length > 1;
+  let cachedFiles = 0;
+  let cachedBytes = 0;
+  let uncachedFiles = 0;
+  let uncachedBytes = 0;
+  for (const file of files) {
+    const size = Number(file?.size || 0);
+    const hit = readHashCache(file?.lfsSha256, size, pieceLength, padAllFiles, cacheDir);
+    if (hit) {
+      cachedFiles += 1;
+      cachedBytes += size;
+    } else {
+      uncachedFiles += 1;
+      uncachedBytes += size;
+    }
+  }
+  return { pieceLength, cachedFiles, cachedBytes, uncachedFiles, uncachedBytes };
 }
 
 // Share only verified results. Each caller keeps its own path and padding policy.
@@ -1168,6 +1193,50 @@ async function runSelfTest() {
     throw new Error("SELF-TEST FAIL (summarizeLeafSubfolders mismatch)");
   }
 
+  // 8. Incremental revision-refresh hash-cache delta & fast-lane routing
+  const incDir = path.join(os.tmpdir(), `nf-inc-test-${process.pid}-${Date.now()}`);
+  try {
+    const bigTotal = 308 * 1024 ** 3;
+    const bigPl = canonicalPieceLength(bigTotal);
+    const fakeShaA = "a".repeat(64);
+    const fakeShaB = "b".repeat(64);
+    const shardSize = 64 * 1024 ** 2; // 1 piece at 64 MiB
+    writeHashCache(
+      {
+        length: shardSize,
+        sha256: fakeShaA,
+        piecesRoot: "1".repeat(64),
+        v1PiecesPaddedHex: "2".repeat(40),
+        v1PiecesUnpaddedHex: "2".repeat(40),
+      },
+      bigPl,
+      incDir,
+    );
+    const delta = estimateUncachedBytes(
+      [
+        { path: "data/part-0.parquet", size: shardSize, lfsSha256: fakeShaA },
+        { path: "README.md", size: 4096, lfsSha256: "" },
+        { path: "data/part-new.parquet", size: shardSize, lfsSha256: fakeShaB },
+      ],
+      bigTotal,
+      incDir,
+    );
+    if (
+      delta.pieceLength !== bigPl ||
+      delta.cachedFiles !== 1 ||
+      delta.cachedBytes !== shardSize ||
+      delta.uncachedFiles !== 2 ||
+      delta.uncachedBytes !== shardSize + 4096
+    ) {
+      throw new Error(`SELF-TEST FAIL (estimateUncachedBytes mismatch: ${JSON.stringify(delta)})`);
+    }
+    if (effectiveJobBytes({ bytesTotal: bigTotal, uncachedBytes: 4096 }) !== 4096) {
+      throw new Error("SELF-TEST FAIL (effectiveJobBytes should prefer uncachedBytes)");
+    }
+  } finally {
+    rmSync(incDir, { recursive: true, force: true });
+  }
+
   console.log(
     JSON.stringify({
       selfTest: "PASS",
@@ -1180,6 +1249,7 @@ async function runSelfTest() {
       canonicalVectorsV10: vectorSummary,
       single: { v1: actualSingle.infoHashV1, v2: actualSingle.infoHashV2 },
       hashCache: "PASS",
+      incrementalRefresh: "PASS",
       subset: "PASS",
       magnetBep9: "PASS",
       spaceParse: "PASS",
@@ -1452,6 +1522,7 @@ function detectBaseModel(meta, selfRepoId) {
 const catalogCache = {
   fetchedAt: 0,
   byKey: new Map(), // `${type}:${repoId.toLowerCase()}:${sha}` & `${type}:${repoId.toLowerCase()}`
+  archivedRepos: [], // deduplicated HF-backed archived repos for periodic revision-refresh checks
   inflight: null,
 };
 
@@ -1479,6 +1550,7 @@ async function refreshCatalogCache(force = false) {
       const snap = await res.json();
       const events = Array.isArray(snap?.models) ? snap.models : [];
       const nextMap = new Map();
+      const archivedRepoSeen = new Map();
       for (const raw of events) {
         const parsed = parseModelEvent(raw);
         if (!parsed) continue;
@@ -1499,8 +1571,34 @@ async function refreshCatalogCache(force = false) {
           const btihKey = `btih:${parsed.infoHashHex.toLowerCase()}`;
           if (!nextMap.has(btihKey)) nextMap.set(btihKey, info);
         }
+        const revClean = String(parsed.revision || "").trim().toLowerCase();
+        if (
+          (parsed.type === "model" || parsed.type === "dataset") &&
+          parsed.modelId.includes("/") &&
+          !parsed.modelId.includes("--") &&
+          revClean &&
+          revClean !== "main" &&
+          revClean !== "master" &&
+          String(parsed.upstream || "").includes("huggingface.co/")
+        ) {
+          const prevEntry = archivedRepoSeen.get(base);
+          if (!prevEntry || parsed.totalSize > prevEntry.totalSize) {
+            archivedRepoSeen.set(base, {
+              repoId: parsed.modelId,
+              type: parsed.type,
+              totalSize: parsed.totalSize || 0,
+              createdAt: raw.created_at || 0,
+            });
+          }
+        }
       }
       catalogCache.byKey = nextMap;
+      // Prioritize datasets & recently archived repos first during rotation
+      catalogCache.archivedRepos = [...archivedRepoSeen.values()].sort(
+        (a, b) =>
+          Number(b.type === "dataset") - Number(a.type === "dataset") ||
+          b.createdAt - a.createdAt,
+      );
       catalogCache.fetchedAt = Date.now();
     } catch {
       // keep previous cache if snapshot temporarily unreachable
@@ -1905,6 +2003,7 @@ async function enqueueRepo({
   source = "user",
   maxBytes = MAX_USER_REPO_BYTES,
   maxFiles = MAX_FILES_PER_REPO,
+  allowIncrementalOverCap = false,
 }) {
   assertAllowedHfRepo(repoId);
   const cleanSubpath = normalizeSubpath(subpath);
@@ -1936,11 +2035,22 @@ async function enqueueRepo({
   }
 
   const files = await fetchHfTreeFiles(repoId, type, commitSha, cleanSubpath);
-  if (files.length > maxFiles) {
-    throw new Error(`Repository has ${files.length} files (exceeds ${maxFiles} auto-archiver file limit)`);
+  const effectiveMaxFiles =
+    allowIncrementalOverCap && catalogCache.byKey.has(`${type}:${modelId.toLowerCase()}`)
+      ? Math.max(maxFiles, MAX_FILES_PER_REPO)
+      : maxFiles;
+  if (files.length > effectiveMaxFiles) {
+    throw new Error(`Repository has ${files.length} files (exceeds ${effectiveMaxFiles} auto-archiver file limit)`);
   }
   const totalBytes = files.reduce((s, f) => s + f.size, 0);
-  if (totalBytes > maxBytes) {
+  const delta = estimateUncachedBytes(files, totalBytes);
+  const incrementalAllowed =
+    allowIncrementalOverCap &&
+    totalBytes <= MAX_USER_REPO_BYTES &&
+    catalogCache.byKey.has(`${type}:${modelId.toLowerCase()}`) &&
+    delta.uncachedBytes <= maxBytes;
+
+  if (totalBytes > maxBytes && !incrementalAllowed) {
     const gib = (totalBytes / 1024 ** 3).toFixed(1);
     const capGib = (maxBytes / 1024 ** 3).toFixed(0);
     const hint = !cleanSubpath
@@ -1958,6 +2068,11 @@ async function enqueueRepo({
     }
     throw err;
   }
+  if (incrementalAllowed && totalBytes > maxBytes) {
+    console.error(
+      `[archiver:incremental] ${type}:${modelId}@${commitSha.slice(0, 12)} (${(totalBytes / 1024 ** 3).toFixed(1)} GiB total, ${(delta.uncachedBytes / 1024 ** 2).toFixed(1)} MiB uncached, ${delta.cachedFiles}/${files.length} shards cached)`,
+    );
+  }
 
   const job = {
     id: randomBytes(6).toString("hex"),
@@ -1967,12 +2082,13 @@ async function enqueueRepo({
     type,
     revision: revision || "main",
     commitSha,
-    source, // "user" | "trending"
-    priority: source === "user" ? 10 : 1,
+    source, // "user" | "trending" | "refresh"
+    priority: source === "user" ? 10 : source === "refresh" ? 3 : 1,
     status: "queued",
     filesTotal: files.length,
     filesDone: 0,
     bytesTotal: totalBytes,
+    uncachedBytes: delta.uncachedBytes,
     bytesDone: 0,
     currentFile: null,
     mbPerSec: 0,
@@ -2142,6 +2258,12 @@ async function enqueueSpace({ spaceId, dTag = "", revision = "main", source = "u
   return { status: "queued", job };
 }
 
+export function effectiveJobBytes(job) {
+  return typeof job?.uncachedBytes === "number" && Number.isFinite(job.uncachedBytes)
+    ? job.uncachedBytes
+    : Number(job?.bytesTotal || 0);
+}
+
 function pickNextQueuedJob(lane) {
   const queued = state.jobs.filter((j) => j.status === "queued");
   if (queued.length === 0) return null;
@@ -2155,11 +2277,11 @@ function pickNextQueuedJob(lane) {
   const hfQueued = queued.filter((j) => j.kind !== "magnet" && j.kind !== "space");
   if (hfQueued.length === 0) return null;
   if (lane === "fast") {
-    const small = hfQueued.filter((j) => j.bytesTotal <= FAST_LANE_MAX_BYTES).sort(sortFn);
+    const small = hfQueued.filter((j) => effectiveJobBytes(j) <= FAST_LANE_MAX_BYTES).sort(sortFn);
     return small[0] || null;
   }
   // Heavy lane prefers > FAST_LANE_MAX_BYTES, falling back to any queued HF job if no heavy job is waiting.
-  const heavy = hfQueued.filter((j) => j.bytesTotal > FAST_LANE_MAX_BYTES).sort(sortFn);
+  const heavy = hfQueued.filter((j) => effectiveJobBytes(j) > FAST_LANE_MAX_BYTES).sort(sortFn);
   if (heavy.length > 0) return heavy[0];
   return [...hfQueued].sort(sortFn)[0] || null;
 }
@@ -2921,7 +3043,9 @@ async function kickWorker() {
 let trendingPollRunning = false;
 let drainRefillTimer = null;
 let watchlistCursor = 0;
+let refreshCursor = 0;
 const trendingSkipUntil = new Map(); // `${type}:${repoIdLower}` -> epoch ms
+const refreshSkipUntil = new Map(); // `${type}:${repoIdLower}` -> epoch ms
 
 function scheduleDrainRefill() {
   if (drainRefillTimer || trendingPollRunning) return;
@@ -2975,7 +3099,9 @@ async function runTrendingPoll() {
   try {
     // Only top up when auto-archiver queue isn't already busy
     const pendingTrending = state.jobs.filter(
-      (j) => (j.status === "queued" || j.status === "running") && j.source === "trending",
+      (j) =>
+        (j.status === "queued" || j.status === "running") &&
+        (j.source === "trending" || j.source === "refresh"),
     ).length;
     if (pendingTrending >= TRENDING_BATCH_LIMIT) {
       state.trending.lastEnqueued = 0;
@@ -2985,9 +3111,12 @@ async function runTrendingPoll() {
 
     await refreshCatalogCache();
     const nowMs = Date.now();
-    // Prune expired entries from skip cache
+    // Prune expired entries from skip caches
     for (const [k, exp] of trendingSkipUntil) {
       if (exp <= nowMs) trendingSkipUntil.delete(k);
+    }
+    for (const [k, exp] of refreshSkipUntil) {
+      if (exp <= nowMs) refreshSkipUntil.delete(k);
     }
 
     const seenCandidate = new Set();
@@ -3022,6 +3151,7 @@ async function runTrendingPoll() {
             source: "trending",
             maxBytes: MAX_TRENDING_REPO_BYTES,
             maxFiles: MAX_TRENDING_FILES_PER_REPO,
+            allowIncrementalOverCap: allowRevisionRecheck,
           });
           if (out.status === "queued") {
             enqueued++;
@@ -3031,7 +3161,7 @@ async function runTrendingPoll() {
             trendingSkipUntil.set(key, nowMs + 2 * 3600_000);
           }
         } catch {
-          // Oversized (>200 GiB), gated, >30k files, or empty — skip for 24h
+          // Oversized (>200 GiB uncached), gated, >limit files, or empty — skip for 24h
           trendingSkipUntil.set(key, nowMs + 24 * 3600_000);
         }
       }
@@ -3044,6 +3174,62 @@ async function runTrendingPoll() {
       fetchHfCandidateList("https://huggingface.co/api/datasets?sort=trendingScore&direction=-1&limit=100", "dataset"),
     ]);
     let full = await tryEnqueueBatch(interleaveByType(t1Models.slice(0, 25), t1Datasets.slice(0, 25)), "t1-hot", true);
+
+    // Tier 1.5 (Incremental Revision Refresh): gently rotate through already-archived
+    // HF repos (including >200 GiB datasets like Anna's Archive) with a 1-KB metadata check.
+    // Only enqueues when HF HEAD has a new commit SHA AND uncached delta <= 200 GiB.
+    if (!full && REFRESH_BATCH_CHECKS > 0 && catalogCache.archivedRepos.length > 0 && hfRateLimitUntil <= Date.now()) {
+      const repos = catalogCache.archivedRepos;
+      let checked = 0;
+      let scanned = 0;
+      while (
+        checked < REFRESH_BATCH_CHECKS &&
+        scanned < repos.length &&
+        enqueued + pendingTrending < TRENDING_BATCH_LIMIT &&
+        hfRateLimitUntil <= Date.now()
+      ) {
+        const cand = repos[refreshCursor % repos.length];
+        refreshCursor = (refreshCursor + 1) % repos.length;
+        scanned += 1;
+        const key = `${cand.type}:${cand.repoId.toLowerCase()}`;
+        if (seenCandidate.has(key) || (refreshSkipUntil.get(key) || 0) > nowMs) continue;
+        seenCandidate.add(key);
+        const busy = state.jobs.some(
+          (j) =>
+            j.repoId.toLowerCase() === cand.repoId.toLowerCase() &&
+            j.type === cand.type &&
+            (j.status === "queued" ||
+              j.status === "running" ||
+              (j.status === "failed" && Date.now() / 1000 - (j.completedAt || 0) < 24 * 3600)),
+        );
+        if (busy) continue;
+        checked += 1;
+        refreshSkipUntil.set(key, nowMs + REFRESH_COOLDOWN_MS);
+        try {
+          const meta = await fetchHfRepoMeta(cand.repoId, cand.type, "main");
+          if (catalogCache.byKey.has(`${key}:${meta.sha.toLowerCase()}`)) continue;
+          const out = await enqueueRepo({
+            repoId: cand.repoId,
+            type: cand.type,
+            revision: "main",
+            source: "refresh",
+            maxBytes: MAX_TRENDING_REPO_BYTES,
+            maxFiles: MAX_FILES_PER_REPO,
+            allowIncrementalOverCap: true,
+          });
+          if (out.status === "queued") {
+            enqueued += 1;
+            console.error(
+              `[trending:t4-refresh] enqueued new commit ${cand.type}:${cand.repoId}@${meta.sha.slice(0, 12)}`,
+            );
+          }
+        } catch {
+          // Deleted/gated upstream, or uncached delta exceeds 200 GiB — cooled down for REFRESH_COOLDOWN_MS
+        }
+      }
+      full = enqueued + pendingTrending >= TRENDING_BATCH_LIMIT;
+    }
+
     if (!full) {
       full = await tryEnqueueBatch(interleaveByType(t1Models.slice(25), t1Datasets.slice(25)), "t1-trending", false);
     }
@@ -3137,7 +3323,8 @@ function readJsonBody(req, maxBytes = 16 * 1024) {
 
 function clientIpInfo(req) {
   const remote = req.socket?.remoteAddress || "";
-  if (isLoopbackAddr(remote)) {
+  const trustedProxy = isLoopbackAddr(remote) || Boolean(ARCHIVER_SECRET);
+  if (trustedProxy) {
     const cf = req.headers["cf-connecting-ip"];
     if (typeof cf === "string" && cf.trim()) {
       return { ip: cf.trim(), directLoopbackNoForward: false };
@@ -3146,7 +3333,7 @@ function clientIpInfo(req) {
     if (typeof xff === "string" && xff.trim()) {
       return { ip: xff.split(",")[0].trim(), directLoopbackNoForward: false };
     }
-    return { ip: remote, directLoopbackNoForward: true };
+    return { ip: remote, directLoopbackNoForward: isLoopbackAddr(remote) };
   }
   return { ip: remote, directLoopbackNoForward: false };
 }
@@ -3346,8 +3533,8 @@ function startServer() {
     }
 
     if (req.method === "POST" && pathname === "/enqueue") {
-      const ip = clientIp(req);
-      if (!checkRateLimit(ip)) {
+      const { ip, directLoopbackNoForward } = clientIpInfo(req);
+      if (!checkRateLimit(ip, { directLoopbackNoForward })) {
         sendJson(res, 429, {
           ok: false,
           error: "Rate limit exceeded (max 8 submissions per 10 minutes). Please wait a moment.",

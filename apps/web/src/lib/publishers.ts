@@ -158,6 +158,11 @@ function hasFullHashes(m: ParsedModelEvent): boolean {
   return m.files.length > 0 && m.files.every((f) => Boolean(f.sha256));
 }
 
+function hasPinnedRevision(m: ParsedModelEvent): boolean {
+  const rev = m.revision?.trim().toLowerCase();
+  return Boolean(rev && rev !== "main" && rev !== "master");
+}
+
 function sharesInfoHash(a: ParsedModelEvent, b: ParsedModelEvent): boolean {
   if (a.infoHashHex.toLowerCase() === b.infoHashHex.toLowerCase()) return true;
   if (a.infoHashV2 && b.infoHashV2 && a.infoHashV2.toLowerCase() === b.infoHashV2.toLowerCase()) {
@@ -228,6 +233,7 @@ export function rankModelPublishers(
       tierWeight(b.tier) - tierWeight(a.tier) ||
       seeders(b.model) - seeders(a.model) ||
       Number(hasFullHashes(b.model)) - Number(hasFullHashes(a.model)) ||
+      Number(hasPinnedRevision(b.model)) - Number(hasPinnedRevision(a.model)) ||
       b.model.event.created_at - a.model.event.created_at ||
       a.model.event.id.localeCompare(b.model.event.id),
   );
