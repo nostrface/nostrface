@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "npub": "npub14w4hlvvr3fa2v88dkyuczpm9r2azrxmeckp4avx8pdv2vak5vapq8fyd3c",
+  "web": [
+    {
+      "id": "primary-co",
+      "name": "NostrFace Primary (.co · Cloudflare Edge)",
+      "region": "global-edge",
+      "network": "https",
+      "url": "https://nostrface.co",
+      "primary": true
+    },
+    {
+      "id": "fallback-cx-eu",
+      "name": "NostrFace Fallback (.cx · EU London Direct)",
+      "region": "eu-west-uk",
+      "network": "https",
+      "url": "https://nostrface.cx"
+    },
+    {
+      "id": "mirror-codeberg-de",
+      "name": "NostrFace Codeberg Pages (DE Non-Profit)",
+      "region": "eu-central-de",
+      "network": "https",
+      "url": "https://nostrface.codeberg.page"
+    },
+    {
+      "id": "mirror-tor-v3",
+      "name": "NostrFace Tor Hidden Service (.onion v3)",
+      "region": "tor-onion",
+      "network": "tor",
+      "url": "http://nostrfacer765mwwdv5rktad4zxdbs33x3d2bbnxpkd4juk4f6v5ityd.onion"
+    },
+    {
+      "id": "mirror-nsite-blossom",
+      "name": "NostrFace Nsite (Nostr + Blossom)",
+      "region": "nostr-blossom",
+      "network": "nsite",
+      "url": "https://npub14w4hlvvr3fa2v88dkyuczpm9r2azrxmeckp4avx8pdv2vak5vapq8fyd3c.nsite.lol"
+    }
+  ],
+  "relays": {
+    "primary": [
+      "wss://relay.nostrface.co",
+      "wss://relay2.nostrface.co",
+      "wss://relay3.nostrface.co"
+    ],
+    "fallback": [
+      "wss://relay.nostrface.cx",
+      "wss://relay2.nostrface.cx",
+      "wss://relay3.nostrface.cx"
+    ],
+    "tor": [
+      "ws://nostrfacer765mwwdv5rktad4zxdbs33x3d2bbnxpkd4juk4f6v5ityd.onion/relay",
+      "ws://nfrelayts5ygocgfl3ndw7xehmh2mvpnqab7v4pfvtkssn7dyr4ptcqd.onion"
+    ]
+  },
+  "git": {
+    "codeberg": [
+      "https://codeberg.org/nostrface/nostrface",
+      "https://codeberg.org/nostrface/nf-rs",
+      "https://codeberg.org/nostrface/nf-go"
+    ],
+    "github": [
+      "https://github.com/nostrface/nostrface",
+      "https://github.com/nostrface/nf-rs",
+      "https://github.com/nostrface/nf-go"
+    ]
+  },
+  "trackers": [
+    "udp://tracker.nostrface.co:6969/announce",
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://exodus.desync.com:6969/announce"
+  ]
+}

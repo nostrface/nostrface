@@ -18,9 +18,18 @@ export const ONION_RELAY2_URL =
 export const NSITE_NPUB =
   "npub14w4hlvvr3fa2v88dkyuczpm9r2azrxmeckp4avx8pdv2vak5vapq8fyd3c";
 export const NSITE_URL = `https://${NSITE_NPUB}.nsite.lol/`;
+export const CX_HOSTNAME = "nostrface.cx";
+export const CX_URL = `https://${CX_HOSTNAME}`;
+export const CODEBERG_PAGES_URL = "https://nostrface.codeberg.page";
 
 export function isOnionOrigin(): boolean {
   return typeof window !== "undefined" && window.location.hostname.endsWith(".onion");
+}
+
+export function isCxOrigin(): boolean {
+  if (typeof window === "undefined") return false;
+  const h = window.location.hostname.toLowerCase();
+  return h === CX_HOSTNAME || h.endsWith(`.${CX_HOSTNAME}`);
 }
 
 export const CLEARNET_DEFAULT_RELAYS = [
@@ -29,13 +38,21 @@ export const CLEARNET_DEFAULT_RELAYS = [
   "wss://relay3.nostrface.co",
 ];
 
+export const CX_DEFAULT_RELAYS = [
+  "wss://relay.nostrface.cx",
+  "wss://relay2.nostrface.cx",
+  "wss://relay3.nostrface.cx",
+];
+
 export const DEFAULT_RELAYS: string[] = isOnionOrigin()
   ? [`ws://${window.location.host}/relay`, ONION_RELAY2_URL]
-  : import.meta.env.MODE === "test"
-    ? ["ws://127.0.0.1:7777"]
-    : import.meta.env.DEV
-      ? ["ws://127.0.0.1:7777", "wss://relay.nostrface.co"]
-      : [...CLEARNET_DEFAULT_RELAYS];
+  : isCxOrigin()
+    ? [...CX_DEFAULT_RELAYS]
+    : import.meta.env.MODE === "test"
+      ? ["ws://127.0.0.1:7777"]
+      : import.meta.env.DEV
+        ? ["ws://127.0.0.1:7777", "wss://relay.nostrface.co"]
+        : [...CLEARNET_DEFAULT_RELAYS];
 
 /** Default Web-of-Trust follow list: NostrFace's primary swarm scraper/importer
  *  pubkey so fresh visitors see Trusted swarm health on first load (users can

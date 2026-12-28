@@ -2719,6 +2719,20 @@ export default {
       });
     }
 
+    if (pathname === "/api/v1/mirrors") {
+      const asset = await env.ASSETS.fetch(new Request(new URL("/api/mirrors.json", url.origin)));
+      if (asset.ok) {
+        return new Response(asset.body, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "public, max-age=300, stale-while-revalidate=3600",
+            "Access-Control-Allow-Origin": "*",
+          },
+        });
+      }
+    }
+
     if (pathname === "/api/patches-index.json") {
       return serveCachedPatchesIndex(`${url.origin}/api/patches-index.json`, ctx);
     }
