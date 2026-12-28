@@ -2719,7 +2719,7 @@ export default {
       });
     }
 
-    if (pathname === "/api/v1/mirrors") {
+    if (pathname === "/api/mirrors.json" || pathname === "/api/v1/mirrors") {
       const asset = await env.ASSETS.fetch(new Request(new URL("/api/mirrors.json", url.origin)));
       if (asset.ok) {
         return new Response(asset.body, {
