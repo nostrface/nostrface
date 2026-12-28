@@ -1539,20 +1539,20 @@ function recordArchivedInCache(repoId, type, commitSha, info) {
 
 async function refreshCatalogCache(force = false) {
   const now = Date.now();
-  if (!force && catalogCache.fetchedAt > 0 && now - catalogCache.fetchedAt < 60_000) {
+  if (!force && catalogCache.fetchedAt > 0 && now - catalogCache.fetchedAt < 300_000) {
     return;
   }
   if (catalogCache.inflight) return catalogCache.inflight;
   catalogCache.inflight = (async () => {
     try {
-      const res = await fetch(SNAPSHOT_URL, { signal: AbortSignal.timeout(8_000) });
+      const res = await fetch(SNAPSHOT_URL, { signal: AbortSignal.timeout(15_000) });
       if (!res.ok) return;
       const snap = await res.json();
       const events = Array.isArray(snap?.models) ? snap.models : [];
       const nextMap = new Map();
       const archivedRepoSeen = new Map();
       for (const raw of events) {
-        const parsed = parseModelEvent(raw);
+        const parsed = parseModelEvent(raw, { skipSignatureVerification: true });
         if (!parsed) continue;
         const info = {
           infoHash: parsed.infoHashHex,

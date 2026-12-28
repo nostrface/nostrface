@@ -2517,23 +2517,75 @@ export default {
       try {
         const upstream = await fetch(`https://relay.nostrface.co/archive/xray/${hash}`, {
           headers: { "User-Agent": "nostrface-web/1.0" },
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(8_000),
         });
-        const body = await upstream.text();
-        const ttl = upstream.status === 200 ? 600 : upstream.status === 404 ? 120 : 0;
-        const resp = new Response(body, {
-          status: upstream.status,
+        if (upstream.status === 404) {
+          const notFound = new Response(JSON.stringify({ ok: false, error: "not_found" }), {
+            status: 404,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "*",
+              "Cache-Control": "public, max-age=120",
+            },
+          });
+          ctx.waitUntil(cache.put(cacheKey, notFound.clone()));
+          return notFound;
+        }
+        if (!upstream.ok) {
+          return new Response(JSON.stringify({ ok: false, error: "xray_unavailable" }), {
+            status: 503,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "*",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+        const rawText = await upstream.text();
+        let outBody = rawText;
+        try {
+          const parsed = JSON.parse(rawText) as {
+            ok?: boolean;
+            xray?: { summary?: { checks?: Record<string, unknown> } };
+            summary?: { checks?: Record<string, unknown> };
+          };
+          if (parsed && parsed.ok === true && parsed.xray?.summary?.checks) {
+            outBody = rawText;
+          } else if (parsed && parsed.summary?.checks) {
+            outBody = JSON.stringify({ ok: true, xray: parsed });
+          } else {
+            return new Response(JSON.stringify({ ok: false, error: "not_found" }), {
+              status: 404,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "public, max-age=120",
+              },
+            });
+          }
+        } catch {
+          return new Response(JSON.stringify({ ok: false, error: "xray_invalid" }), {
+            status: 502,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "*",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+        const resp = new Response(outBody, {
+          status: 200,
           headers: {
             "Content-Type": "application/json; charset=utf-8",
             "Access-Control-Allow-Origin": "*",
-            "Cache-Control": ttl > 0 ? `public, max-age=${ttl}` : "no-store",
+            "Cache-Control": "public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400",
           },
         });
-        if (ttl > 0) ctx.waitUntil(cache.put(cacheKey, resp.clone()));
+        ctx.waitUntil(cache.put(cacheKey, resp.clone()));
         return resp;
       } catch {
-        return new Response(JSON.stringify({ ok: false, error: "not_found" }), {
-          status: 404,
+        return new Response(JSON.stringify({ ok: false, error: "xray_timeout" }), {
+          status: 503,
           headers: {
             "Content-Type": "application/json; charset=utf-8",
             "Access-Control-Allow-Origin": "*",
