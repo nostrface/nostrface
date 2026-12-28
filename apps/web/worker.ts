@@ -527,7 +527,8 @@ async function serveCachedRelayJson(
   }
 
   let sawNotFound = false;
-  const upstreamTimeoutMs = upstreamPath === "/snapshot.json" ? 12_000 : 4_500;
+  const upstreamTimeoutMs =
+    upstreamPath === "/snapshot.json" || upstreamPath === "/patches.json" ? 15_000 : 4_500;
   for (const origin of RELAY_ORIGINS) {
     try {
       const upstream = await fetch(`${origin.url}${upstreamPath}`, {
@@ -576,6 +577,181 @@ async function serveCachedRelayJson(
     status: 503,
     headers: { "Content-Type": "application/json; charset=utf-8" },
   });
+}
+
+interface RawPatchEvent {
+  id: string;
+  pubkey: string;
+  created_at: number;
+  kind: number;
+  tags: string[][];
+  content: string;
+  sig: string;
+}
+
+async function fetchRelayPatchesPayload(): Promise<{
+  originId: string;
+  patches: RawPatchEvent[];
+  updatedAt?: number;
+} | null> {
+  for (const origin of RELAY_ORIGINS) {
+    try {
+      const upstream = await fetch(`${origin.url}/patches.json`, {
+        cf: { cacheTtl: 60, cacheEverything: true },
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(15_000),
+      } as RequestInit);
+      if (!upstream.ok) continue;
+      const data = (await upstream.json()) as {
+        patches?: RawPatchEvent[];
+        updatedAt?: number;
+      };
+      if (!Array.isArray(data?.patches)) continue;
+      return {
+        originId: origin.id,
+        patches: data.patches,
+        updatedAt: typeof data.updatedAt === "number" ? data.updatedAt : undefined,
+      };
+    } catch {
+      /* fail over to next relay origin */
+    }
+  }
+  return null;
+}
+
+const PATCH_INLINE_MAX_CONTENT_CHARS = 4096;
+
+/**
+ * Lightweight edge-cached metadata index for `/patches` & `ModelDetail`.
+ * Omits large (>4 KiB) base64 payloads so 8+ GLP patches load in ~3 KiB gzip (<50 ms)
+ * instead of 4.75 MB, while keeping tiny QR-ready payloads inline.
+ */
+async function serveCachedPatchesIndex(
+  cacheUrl: string,
+  ctx?: ExecutionCtx,
+): Promise<Response> {
+  const cache = edgeCache();
+  const cacheKey = new Request(cacheUrl, { method: "GET" });
+  if (cache) {
+    const hit = await cache.match(cacheKey);
+    if (hit) {
+      const headers = new Headers(hit.headers);
+      headers.set("X-Edge-Cache", "HIT");
+      return new Response(hit.body, { status: hit.status, headers });
+    }
+  }
+
+  const fetched = await fetchRelayPatchesPayload();
+  if (!fetched) {
+    return new Response(JSON.stringify({ error: "relay_unavailable" }), {
+      status: 503,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": "*",
+      },
+    });
+  }
+
+  const slim = fetched.patches.map((ev) => {
+    const content = typeof ev.content === "string" ? ev.content : "";
+    const omit = content.length > PATCH_INLINE_MAX_CONTENT_CHARS;
+    return {
+      id: ev.id,
+      pubkey: ev.pubkey,
+      created_at: ev.created_at,
+      kind: ev.kind,
+      tags: ev.tags,
+      sig: ev.sig,
+      content: omit ? "" : content,
+      ...(omit ? { payloadOmitted: true, contentLength: content.length } : {}),
+    };
+  });
+
+  const body = JSON.stringify({
+    count: slim.length,
+    updatedAt: fetched.updatedAt ?? Math.floor(Date.now() / 1000),
+    patches: slim,
+  });
+  const res = new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=600",
+      "Access-Control-Allow-Origin": "*",
+      "X-Relay-Origin": fetched.originId,
+      "X-Edge-Cache": "MISS",
+    },
+  });
+  if (cache) {
+    const putPromise = cache.put(cacheKey, res.clone()).catch(() => undefined);
+    if (ctx) ctx.waitUntil(putPromise);
+    else await putPromise;
+  }
+  return res;
+}
+
+/**
+ * Immutable edge-cached single kind:2006 event with full binary `content` payload,
+ * fetched on demand when a user clicks "Verify & Inspect" or downloads `.gguf`/`.safetensors`.
+ */
+async function serveCachedSinglePatch(
+  cacheUrl: string,
+  eventId: string,
+  ctx?: ExecutionCtx,
+): Promise<Response> {
+  const cache = edgeCache();
+  const cacheKey = new Request(cacheUrl, { method: "GET" });
+  if (cache) {
+    const hit = await cache.match(cacheKey);
+    if (hit) {
+      const headers = new Headers(hit.headers);
+      headers.set("X-Edge-Cache", "HIT");
+      return new Response(hit.body, { status: hit.status, headers });
+    }
+  }
+
+  const fetched = await fetchRelayPatchesPayload();
+  if (!fetched) {
+    return new Response(JSON.stringify({ error: "relay_unavailable" }), {
+      status: 503,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": "*",
+      },
+    });
+  }
+
+  const target = eventId.toLowerCase();
+  const hit = fetched.patches.find((ev) => String(ev.id || "").toLowerCase() === target);
+  if (!hit) {
+    return new Response(JSON.stringify({ error: "not_found" }), {
+      status: 404,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=30",
+        "Access-Control-Allow-Origin": "*",
+      },
+    });
+  }
+
+  const res = new Response(JSON.stringify({ ok: true, event: hit }), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "public, max-age=86400, s-maxage=86400, immutable",
+      "Access-Control-Allow-Origin": "*",
+      "X-Relay-Origin": fetched.originId,
+      "X-Edge-Cache": "MISS",
+    },
+  });
+  if (cache) {
+    const putPromise = cache.put(cacheKey, res.clone()).catch(() => undefined);
+    if (ctx) ctx.waitUntil(putPromise);
+    else await putPromise;
+  }
+  return res;
 }
 
 interface CompactCatalogIndex {
@@ -2489,6 +2665,17 @@ export default {
           "Access-Control-Allow-Origin": "*",
         },
       });
+    }
+
+    if (pathname === "/api/patches-index.json") {
+      return serveCachedPatchesIndex(`${url.origin}/api/patches-index.json`, ctx);
+    }
+
+    if (pathname.startsWith("/api/patch/") && pathname.endsWith(".json")) {
+      const patchId = pathname.slice("/api/patch/".length, -".json".length).toLowerCase();
+      if (/^[0-9a-f]{64}$/.test(patchId)) {
+        return serveCachedSinglePatch(`${url.origin}/api/patch/${patchId}.json`, patchId, ctx);
+      }
     }
 
     if (

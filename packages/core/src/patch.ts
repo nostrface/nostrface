@@ -131,8 +131,10 @@ export interface ParsedWeightPatchEvent {
   glpHidden?: number;
   glpLayers?: string;
   glpContentSha256?: string;
-  /** Base64-encoded zlib payload stored in `event.content`. */
+  /** Base64-encoded zlib payload stored in `event.content` (empty when deferred via metadata index). */
   payloadBase64: string;
+  /** True when loaded from a metadata-only index (`/api/patches-index.json`) and binary content must be fetched on demand before verify/download. */
+  payloadOmitted?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1052,10 +1054,11 @@ export async function createWeightPatchEvent(
  */
 export function parseWeightPatchEvent(
   event: Event,
-  opts?: { skipSignatureVerification?: boolean },
+  opts?: { skipSignatureVerification?: boolean; allowOmittedPayload?: boolean },
 ): ParsedWeightPatchEvent | null {
   if (!event || event.kind !== WEIGHT_PATCH_EVENT_KIND) return null;
-  if (!opts?.skipSignatureVerification) {
+  const isOmitted = Boolean(opts?.allowOmittedPayload && (!event.content || event.content.length === 0));
+  if (!opts?.skipSignatureVerification && !isOmitted) {
     try {
       if (!verifyEvent(event)) return null;
     } catch {
@@ -1081,19 +1084,32 @@ export function parseWeightPatchEvent(
     return null;
   }
 
-  let zlibBytes: Uint8Array;
-  try {
-    zlibBytes = base64ToBytes(event.content);
-  } catch {
-    return null;
-  }
   const maxZlib = isGlp ? MAX_GLP_PATCH_ZLIB_BYTES : MAX_PATCH_ZLIB_BYTES;
   const maxRaw = isGlp ? MAX_GLP_PATCH_RAW_BYTES : MAX_PATCH_RAW_BYTES;
-  if (zlibBytes.byteLength === 0 || zlibBytes.byteLength > maxZlib) {
-    return null;
-  }
-  if (!isZlibHeader(zlibBytes)) {
-    return null;
+  let zlibByteLength = 0;
+  let payloadBase64 = "";
+
+  if (isOmitted) {
+    const zsizeTag = Number(tagVal("zsize") ?? 0);
+    if (!Number.isInteger(zsizeTag) || zsizeTag <= 0 || zsizeTag > maxZlib) {
+      return null;
+    }
+    zlibByteLength = zsizeTag;
+  } else {
+    let zlibBytes: Uint8Array;
+    try {
+      zlibBytes = base64ToBytes(event.content);
+    } catch {
+      return null;
+    }
+    if (zlibBytes.byteLength === 0 || zlibBytes.byteLength > maxZlib) {
+      return null;
+    }
+    if (!isZlibHeader(zlibBytes)) {
+      return null;
+    }
+    zlibByteLength = zlibBytes.byteLength;
+    payloadBase64 = event.content.replace(/\s+/g, "");
   }
 
   const rawSizeTag = Number(tagVal("size") ?? 0);
@@ -1150,8 +1166,8 @@ export function parseWeightPatchEvent(
     sha256: sha,
     zlibSha256: zlibSha && /^[0-9a-f]{64}$/.test(zlibSha) ? zlibSha : undefined,
     rawSize,
-    zlibSize: zlibBytes.byteLength,
-    qrReady: zlibBytes.byteLength <= MAX_QR_BINARY_BYTES,
+    zlibSize: zlibByteLength,
+    qrReady: zlibByteLength <= MAX_QR_BINARY_BYTES,
     layers,
     summary: tagVal("summary"),
     tags,
@@ -1161,7 +1177,8 @@ export function parseWeightPatchEvent(
     glpHidden,
     glpLayers: tagVal("glp_layers"),
     glpContentSha256: glpContentSha && /^[0-9a-f]{64}$/.test(glpContentSha) ? glpContentSha : undefined,
-    payloadBase64: event.content.replace(/\s+/g, ""),
+    payloadBase64,
+    ...(isOmitted ? { payloadOmitted: true } : {}),
   };
 }
 

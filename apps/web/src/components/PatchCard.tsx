@@ -26,8 +26,10 @@ import {
 import {
   downloadBinaryFile,
   downloadBinaryQrPng,
+  ensurePatchPayload,
   renderBinaryQrToCanvas,
 } from "../lib/patches";
+import { loadRelays } from "../lib/store";
 import { coolName } from "../lib/coolName";
 import { humanSize, relativeTime, toNpub, truncHex } from "../lib/format";
 import { getSocialRelation } from "../lib/socialGraph";
@@ -88,7 +90,8 @@ export default function PatchCard({ patch, compactBase = false }: PatchCardProps
     setInspecting(true);
     setInspectErr(null);
     try {
-      const res = await decodeAndVerifyWeightPatch(patch);
+      const fullPatch = await ensurePatchPayload(patch, loadRelays());
+      const res = await decodeAndVerifyWeightPatch(fullPatch);
       setVerifiedHeader(res.header);
       setVerifiedRaw(res.safetensorsBytes);
       return { raw: res.safetensorsBytes, header: res.header };

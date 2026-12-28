@@ -306,6 +306,48 @@ export default function Patches() {
         </p>
       </section>
 
+      {/* Compact Comparison Strip: Re-download Uncensored Fork vs Weightless GLP Patch */}
+      <section
+        aria-label="Weightless GLP Patch vs Full Uncensored Checkpoint"
+        className="grid grid-cols-1 md:grid-cols-2 gap-3 font-mono"
+      >
+        <div className="rounded-lg border border-danger/30 bg-danger-tint/20 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+          <div className="space-y-0.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-danger">
+              ✕ Re-download Uncensored Fork
+            </div>
+            <div className="text-xs text-ink-dim">
+              DeepSeek-V4.1-Flash full repacked checkpoint
+            </div>
+          </div>
+          <div className="flex items-center gap-3 text-[11px] tabular-nums">
+            <span className="font-bold text-danger">475 GiB</span>
+            <span className="text-ink-faint">·</span>
+            <span className="text-ink-dim">+475 GiB disk</span>
+            <span className="text-ink-faint">·</span>
+            <span className="text-ink-dim">2× VRAM</span>
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-ok/40 bg-ok-tint/25 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+          <div className="space-y-0.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-ok">
+              ✓ NostrFace Weightless GLP Patch · 826,000× Smaller
+            </div>
+            <div className="text-xs text-ink-dim">
+              Signed kind:2006 vector · untouched base weights
+            </div>
+          </div>
+          <div className="flex items-center gap-3 text-[11px] tabular-nums">
+            <span className="font-bold text-ok">603 KiB</span>
+            <span className="text-ink-faint">·</span>
+            <span className="text-ink">0 B extra RAM</span>
+            <span className="text-ink-faint">·</span>
+            <span className="text-ink">1× VRAM dual-model</span>
+          </div>
+        </div>
+      </section>
+
       {/* Collapsible QR / Safetensors / GLP GGUF Inspector & Publisher (native <details>) */}
       <details
         open={studioOpen}

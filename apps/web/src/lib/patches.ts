@@ -25,57 +25,155 @@ import {
 } from "@nostrface/core";
 import { isOnionOrigin } from "./store";
 
-function dedupeAndSort(events: Event[]): ParsedWeightPatchEvent[] {
+type IndexedPatchEvent = Event & { payloadOmitted?: boolean };
+
+function dedupeAndSort(events: IndexedPatchEvent[]): ParsedWeightPatchEvent[] {
   const byId = new Map<string, ParsedWeightPatchEvent>();
   for (const ev of events) {
-    const parsed = parseWeightPatchEvent(ev);
-    if (parsed && !byId.has(parsed.id)) {
+    const omitted = Boolean(ev.payloadOmitted || !ev.content);
+    const parsed = parseWeightPatchEvent(
+      ev,
+      omitted
+        ? { allowOmittedPayload: true, skipSignatureVerification: true }
+        : undefined,
+    );
+    if (!parsed) continue;
+    const prev = byId.get(parsed.id);
+    if (!prev || (prev.payloadOmitted && !parsed.payloadOmitted)) {
       byId.set(parsed.id, parsed);
     }
   }
   return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
 }
 
+const PATCHES_CACHE_TTL_MS = 60_000;
+let patchesCache: { ts: number; items: ParsedWeightPatchEvent[] } | null = null;
+let patchesInflight: Promise<ParsedWeightPatchEvent[]> | null = null;
+const hydratedPatchCache = new Map<string, ParsedWeightPatchEvent>();
+
+export function invalidatePatchesCache(): void {
+  patchesCache = null;
+}
+
 /**
- * Fetch all verified kind:2006 weight patches. Tries same-origin `/api/patches.json`
- * first (edge-cached on nostrface.co), then queries configured Nostr relays via WS.
+ * Fetch all verified kind:2006 weight patches via the lightweight edge-cached
+ * metadata index (`/api/patches-index.json`, ~3 KiB gzip, <50 ms) with an
+ * in-memory 60 s SWR cache. Falls back to WebSocket relay query only on `.onion`
+ * or when the edge index is unreachable, avoiding multi-MB WS re-downloads.
  */
 export async function fetchAllPatches(relays: string[]): Promise<ParsedWeightPatchEvent[]> {
-  const collected: Event[] = [];
+  if (patchesCache && Date.now() - patchesCache.ts < PATCHES_CACHE_TTL_MS) {
+    return patchesCache.items;
+  }
+  if (patchesInflight) return patchesInflight;
+
+  patchesInflight = (async () => {
+    if (typeof window !== "undefined" && !isOnionOrigin()) {
+      try {
+        const res = await fetch("/api/patches-index.json", {
+          headers: { accept: "application/json" },
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { patches?: IndexedPatchEvent[] };
+          if (Array.isArray(data.patches)) {
+            const parsed = dedupeAndSort(data.patches);
+            patchesCache = { ts: Date.now(), items: parsed };
+            return parsed;
+          }
+        }
+      } catch {
+        /* fall through to WebSocket relay query */
+      }
+    }
+
+    const collected: Event[] = [];
+    if (relays.length > 0) {
+      const pool = new RelayPool(relays, { timeoutMs: 12_000 });
+      try {
+        await pool.connect();
+        const wsEvents = await pool.query({
+          kinds: [WEIGHT_PATCH_EVENT_KIND],
+          limit: 200,
+        });
+        collected.push(...wsEvents);
+      } catch {
+        /* return empty if WS also fails */
+      } finally {
+        pool.close();
+      }
+    }
+
+    const parsed = dedupeAndSort(collected);
+    if (parsed.length > 0) {
+      patchesCache = { ts: Date.now(), items: parsed };
+    }
+    return parsed;
+  })();
+
+  try {
+    return await patchesInflight;
+  } finally {
+    patchesInflight = null;
+  }
+}
+
+/**
+ * Hydrate a deferred metadata-only patch into a full Schnorr-verified
+ * `ParsedWeightPatchEvent` with its binary payload on demand (clicking
+ * "Verify & Inspect" or downloading `.gguf`/`.safetensors`).
+ */
+export async function ensurePatchPayload(
+  patch: ParsedWeightPatchEvent,
+  relays: string[],
+): Promise<ParsedWeightPatchEvent> {
+  if (!patch.payloadOmitted && patch.payloadBase64) return patch;
+  const cached = hydratedPatchCache.get(patch.id);
+  if (cached) return cached;
 
   if (typeof window !== "undefined" && !isOnionOrigin()) {
     try {
-      const res = await fetch("/api/patches.json", {
+      const res = await fetch(`/api/patch/${encodeURIComponent(patch.id)}.json`, {
         headers: { accept: "application/json" },
-        signal: AbortSignal.timeout(8_000),
+        signal: AbortSignal.timeout(15_000),
       });
       if (res.ok) {
-        const data = (await res.json()) as { patches?: Event[] };
-        if (Array.isArray(data.patches)) collected.push(...data.patches);
+        const data = (await res.json()) as { event?: Event };
+        if (data?.event) {
+          const verified = parseWeightPatchEvent(data.event);
+          if (verified && verified.id === patch.id) {
+            hydratedPatchCache.set(patch.id, verified);
+            return verified;
+          }
+        }
       }
     } catch {
-      /* fall through to WebSocket relay query */
+      /* fall through to WebSocket lookup by exact event id */
     }
   }
 
-  // Also query live relays so freshly published events appear immediately
   if (relays.length > 0) {
-    const pool = new RelayPool(relays, { timeoutMs: 8_000 });
+    const pool = new RelayPool(relays, { timeoutMs: 12_000 });
     try {
       await pool.connect();
-      const wsEvents = await pool.query({
+      const events = await pool.query({
+        ids: [patch.id],
         kinds: [WEIGHT_PATCH_EVENT_KIND],
-        limit: 200,
+        limit: 1,
       });
-      collected.push(...wsEvents);
-    } catch {
-      /* keep HTTP results if WS fails */
+      for (const ev of events) {
+        const verified = parseWeightPatchEvent(ev);
+        if (verified && verified.id === patch.id) {
+          hydratedPatchCache.set(patch.id, verified);
+          return verified;
+        }
+      }
     } finally {
       pool.close();
     }
   }
 
-  return dedupeAndSort(collected);
+  throw new Error("Unable to fetch signed patch payload from edge cache or Nostr relays.");
 }
 
 /** Filter patches targeting a given model archive (by infohash or base model repo ID). */
@@ -117,6 +215,8 @@ export async function publishWeightPatch(
 
   const parsed = parseWeightPatchEvent(signed);
   if (!parsed) throw new Error("Signed weight patch failed local validation.");
+  hydratedPatchCache.set(parsed.id, parsed);
+  invalidatePatchesCache();
 
   const pool = new RelayPool(relays, { timeoutMs: 12_000 });
   await pool.connect();
