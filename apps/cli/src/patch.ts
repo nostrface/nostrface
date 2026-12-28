@@ -217,7 +217,11 @@ export async function runPatchPublish(
     return 0;
   }
 
-  if (!opts.nsec) throw new Error("patch publish: --nsec nsec1... or NF_NSEC env is required");
+  if (!opts.nsec) {
+    throw new Error(
+      "patch publish: Nostr key required (--nsec nsec1..., NF_NSEC env, or ~/.config/nostrface/nkey via `nf ui`)",
+    );
+  }
   if (opts.relays.length === 0) {
     throw new Error("patch publish: --relays ws://... or NF_RELAYS env is required");
   }

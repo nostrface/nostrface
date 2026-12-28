@@ -49,7 +49,7 @@ import { runHfProxyServer } from "./hf-proxy.js";
 import { runSeed } from "./seed.js";
 import { runSeedHfCache } from "./seed-hf-cache.js";
 import { runCrossSeed } from "./cross-seed.js";
-import { parseDiskSize, runPledge } from "./pledge.js";
+import { defaultConfigPath, parseDiskSize, runPledge } from "./pledge.js";
 import { runModel, type RuntimeChoice } from "./run.js";
 import { runScrape } from "./scrape.js";
 import { runImport, type ImportSource } from "./import.js";
@@ -65,7 +65,7 @@ import type { SeedPolicy } from "./download.js";
 import type { EngineKind, EngineOptions } from "./engine/types.js";
 import { parseDuration } from "@nostrface/relay/scrape";
 import { writeFile } from "node:fs/promises";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, flag, flagAll, hasFlag, relayList, type ParsedArgs } from "./args.js";
@@ -835,6 +835,15 @@ export async function main(argv: string[]): Promise<number> {
         if (!file) {
           throw new Error("patch publish: usage: nf patch publish <file.safetensors|file.gguf|file.zlib> [--base <org/model>] [--title T] [--summary S] [--relays ...] [--nsec ...]");
         }
+        let resolvedNsec = flag(args, "nsec") ?? envNsec();
+        if (!resolvedNsec) {
+          try {
+            const raw = readFileSync(path.join(path.dirname(defaultConfigPath()), "nkey"), "utf8").trim();
+            if (raw) resolvedNsec = raw;
+          } catch {
+            // no saved nkey
+          }
+        }
         return await runPatchPublish({
           file,
           baseModelId,
@@ -844,7 +853,7 @@ export async function main(argv: string[]): Promise<number> {
           tags: flagAll(args, "tag"),
           dryRun: hasFlag(args, "dry-run"),
           relays: effectiveRelays,
-          nsec: flag(args, "nsec") ?? envNsec(),
+          nsec: resolvedNsec,
         });
       }
       if (sub === "export") {

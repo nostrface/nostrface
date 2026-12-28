@@ -30,11 +30,9 @@ import {
   renderBinaryQrToCanvas,
 } from "../lib/patches";
 import { loadRelays } from "../lib/store";
-import { coolName } from "../lib/coolName";
-import { humanSize, relativeTime, toNpub, truncHex } from "../lib/format";
+import { humanSize, relativeTime, truncHex } from "../lib/format";
 import { getSocialRelation } from "../lib/socialGraph";
-import SocialDistanceBadge from "./SocialDistanceBadge";
-import UserAvatar from "./UserAvatar";
+import PublisherBadge from "./PublisherBadge";
 
 interface PatchCardProps {
   patch: ParsedWeightPatchEvent;
@@ -61,7 +59,6 @@ export default function PatchCard({ patch, compactBase = false }: PatchCardProps
   const [copiedCmd, setCopiedCmd] = useState(false);
   const qrCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const npub = toNpub(patch.pubkey);
   const rel = getSocialRelation(patch.pubkey);
   const isGlp = patch.format === "glp-gguf";
   const fileSlug =
@@ -183,11 +180,7 @@ export default function PatchCard({ patch, compactBase = false }: PatchCardProps
             <span />
           )}
           <div className="flex items-center gap-1.5 shrink-0">
-            <Link to={`/p/${npub}`} className="inline-flex items-center gap-1 hover:text-primary">
-              <UserAvatar pubkey={patch.pubkey} size={18} />
-              <span>{coolName(patch.pubkey)}</span>
-            </Link>
-            <SocialDistanceBadge relation={rel} />
+            <PublisherBadge pubkey={patch.pubkey} relation={rel} compact />
             <span className="text-ink-faint">· {relativeTime(patch.createdAt)}</span>
           </div>
         </div>
