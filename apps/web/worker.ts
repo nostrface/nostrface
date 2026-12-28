@@ -1837,6 +1837,7 @@ function buildSitemapXml(stats: RelayStats | null): string {
     "/swarm",
     "/swarm/3d",
     "/persistence",
+    "/mirrors",
     "/cli",
     "/guides",
     ...Object.keys(GUIDE_SSR_META).map((slug) => `/guides/${slug}`),
@@ -3499,6 +3500,8 @@ export default {
       "/swarm",
       "/swarm/3d",
       "/persistence",
+      "/mirrors",
+      "/mirror",
       "/archive",
       "/publish",
       "/cli",
@@ -3725,6 +3728,12 @@ export default {
         "Configure custom Nostr relays, NIP-07/NIP-46 signer, and Web of Trust publisher filtering on NostrFace.";
       pageOgImage = "https://nostrface.co/og/page/settings.png";
       pageOgAlt = "NostrFace Settings — Relays, Signer & Web of Trust";
+      fallbackHtml = renderHomeSsr(stats, ssrOpts);
+    } else if (cleanPath === "/mirrors" || cleanPath === "/mirror") {
+      pageTitle = "Mirrors & Fallback Endpoints — NostrFace";
+      pageDesc =
+        "Every NostrFace web mirror (.co, .cx, Codeberg Pages, Tor .onion v3, Nsite/Blossom), Nostr relay, code forge, and zero-website escape hatch.";
+      pageCanonical = "https://nostrface.co/mirrors";
       fallbackHtml = renderHomeSsr(stats, ssrOpts);
     } else if (cleanPath === "/privacy") {
       pageTitle = "Privacy Policy — NostrFace";

@@ -1,12 +1,12 @@
 /** App shell: React Router routes + shared TopNavBar + terminal grid background. */
 import { lazy, Suspense, useEffect } from "react";
-import { Link, Route, Routes, useLocation } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import TopNavBar from "./components/TopNavBar";
 import CommandPalette from "./components/CommandPalette";
 import PublicChatWidget from "./components/PublicChatWidget";
 import NostrFaceLogo from "./components/NostrFaceLogo";
 import Home from "./pages/Home";
-import { NSITE_URL, ONION_URL, isOnionOrigin } from "./lib/store";
+import { isOnionOrigin } from "./lib/store";
 import { warmSocialGraph } from "./lib/socialGraph";
 import { isTabActive } from "./lib/tabActivity";
 import { useT } from "./lib/i18n";
@@ -32,6 +32,7 @@ const Swarm3D = lazy(() => import("./pages/Swarm3D"));
 const Cli = lazy(() => import("./pages/Cli"));
 const Guides = lazy(() => import("./pages/Guides"));
 const Persistence = lazy(() => import("./pages/Persistence"));
+const Mirrors = lazy(() => import("./pages/Mirrors"));
 const Privacy = lazy(() => import("./pages/Privacy"));
 const Terms = lazy(() => import("./pages/Terms"));
 const Donate = lazy(() => import("./pages/Donate"));
@@ -142,6 +143,8 @@ export default function App() {
               }
             />
             <Route path="/persistence" element={<Persistence />} />
+            <Route path="/mirrors" element={<Mirrors />} />
+            <Route path="/mirror" element={<Navigate to="/mirrors" replace />} />
             <Route path="/archive" element={<Archive />} />
             <Route path="/publish" element={<Publish />} />
             <Route path="/cli" element={<Cli />} />
@@ -240,23 +243,13 @@ export default function App() {
             <Link to="/terms" className="hover:text-primary transition-colors">
               {t("shell.footer.terms")}
             </Link>
-            <a
-              href={ONION_URL}
-              rel="noopener noreferrer"
+            <Link
+              to="/mirrors"
               className="hover:text-primary transition-colors"
-              title={t("shell.footer.torTitle")}
+              title="Web mirrors (.co, .cx, Codeberg, Tor .onion, Nsite), Nostr relays, and code mirrors"
             >
-              Tor .onion
-            </a>
-            <a
-              href={NSITE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-primary transition-colors"
-              title={t("shell.footer.nsiteTitle")}
-            >
-              Nsite
-            </a>
+              Mirrors
+            </Link>
             <a
               href="https://github.com/nostrface/nostrface"
               target="_blank"
