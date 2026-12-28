@@ -114,11 +114,34 @@ export const FOLLOWS_CHANGED_EVENT = "ow:follows-changed";
 export const MUTES_CHANGED_EVENT = "ow:mutes-changed";
 export const SOCIAL_GRAPH_SETTINGS_CHANGED_EVENT = "ow:social-graph-settings-changed";
 
+function normalizeRelayUrl(url: string): string {
+  return url.trim().toLowerCase().replace(/\/+$/, "");
+}
+
+/** Count how many connected relay URLs belong to the user's configured relay list. */
+export function countConfiguredConnected(
+  connectedUrls: readonly string[],
+  configuredRelays: readonly string[] = loadRelays(),
+): { online: number; total: number } {
+  const configuredSet = new Set(configuredRelays.map(normalizeRelayUrl));
+  let online = 0;
+  const matched = new Set<string>();
+  for (const url of connectedUrls) {
+    const norm = normalizeRelayUrl(url);
+    if (configuredSet.has(norm) && !matched.has(norm)) {
+      matched.add(norm);
+      online += 1;
+    }
+  }
+  return { online, total: configuredSet.size };
+}
+
 export function reportRelayActivity(online: number, total: number): void {
   if (typeof window !== "undefined" && online > 0 && total > 0) {
+    const clampedOnline = Math.min(online, total);
     window.dispatchEvent(
       new CustomEvent<{ online: number; total: number }>(RELAY_ACTIVITY_EVENT, {
-        detail: { online, total },
+        detail: { online: clampedOnline, total },
       }),
     );
   }
@@ -262,9 +285,15 @@ export function saveSocialGraphSettings(
 /** Probe relay WS reachability + round-trip open latency in ms. */
 export function probeRelayLatency(
   url: string,
-  timeoutMs = 3000,
+  timeoutMs = 5000,
 ): Promise<{ ok: boolean; ms: number | null }> {
   return new Promise((resolve) => {
+    let settled = false;
+    const done = (result: { ok: boolean; ms: number | null }) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
     const start = performance.now();
     try {
       const ws = new WebSocket(url);
@@ -274,7 +303,7 @@ export function probeRelayLatency(
         } catch {
           /* ignore */
         }
-        resolve({ ok: false, ms: null });
+        done({ ok: false, ms: null });
       }, timeoutMs);
       ws.onopen = () => {
         clearTimeout(timer);
@@ -284,19 +313,19 @@ export function probeRelayLatency(
         } catch {
           /* ignore */
         }
-        resolve({ ok: true, ms });
+        done({ ok: true, ms });
       };
       ws.onerror = () => {
         clearTimeout(timer);
-        resolve({ ok: false, ms: null });
+        done({ ok: false, ms: null });
       };
     } catch {
-      resolve({ ok: false, ms: null });
+      done({ ok: false, ms: null });
     }
   });
 }
 
 /** Is the browser relay WS reachable? Quick probe used by Settings status dots. */
-export async function probeRelay(url: string, timeoutMs = 3000): Promise<boolean> {
+export async function probeRelay(url: string, timeoutMs = 5000): Promise<boolean> {
   return (await probeRelayLatency(url, timeoutMs)).ok;
 }

@@ -44,6 +44,7 @@ import {
 import {
   RELAYS_CHANGED_EVENT,
   allowPublicSocialRelays,
+  countConfiguredConnected,
   loadRelays,
   reportRelayActivity,
 } from "./store";
@@ -437,7 +438,10 @@ export async function withSharedRelayPool<T>(
       opened = freshPool.connectedRelays.length;
     }
     if (opened > 0) {
-      reportRelayActivity(opened, clean.length);
+      const configured = countConfiguredConnected(activeEntry.pool.connectedRelays);
+      if (configured.online > 0) {
+        reportRelayActivity(configured.online, configured.total);
+      }
     }
     return await fn(activeEntry.pool, opened);
   } finally {
@@ -1351,7 +1355,10 @@ export function useModelFeed(
 
       const opened = pool.connectedRelays.length;
       setConnectedRelays((c) => Math.max(c, opened));
-      if (opened > 0) reportRelayActivity(opened, relays.length);
+      if (opened > 0) {
+        const configured = countConfiguredConnected(pool.connectedRelays, relays);
+        if (configured.online > 0) reportRelayActivity(configured.online, configured.total);
+      }
       if (opened === 0) {
         if (hasSnapshot || modelsRef.current.length > 0) {
           setStatus("degraded");

@@ -297,8 +297,14 @@ export default function TopNavBar() {
     let cancelled = false;
     const probeAll = async () => {
       const relays = loadRelays();
-      if (!cancelled) setRelayStats((s) => ({ ...s, total: relays.length, checking: true }));
-      const results = await Promise.all(relays.map((u) => probeRelay(u, 2500)));
+      if (!cancelled) {
+        setRelayStats((s) => ({
+          online: Math.min(s.online, relays.length),
+          total: relays.length,
+          checking: true,
+        }));
+      }
+      const results = await Promise.all(relays.map((u) => probeRelay(u, 5000)));
       if (!cancelled) {
         setRelayStats({
           online: results.filter(Boolean).length,
@@ -314,9 +320,11 @@ export default function TopNavBar() {
     const onActivity = (ev: Event) => {
       const detail = (ev as CustomEvent<{ online: number; total: number }>).detail;
       if (!detail || cancelled) return;
+      const configuredTotal = loadRelays().length;
+      if (configuredTotal <= 0 || detail.total !== configuredTotal) return;
       setRelayStats((prev) => ({
-        online: Math.max(prev.online, detail.online),
-        total: detail.total || prev.total,
+        online: Math.min(configuredTotal, Math.max(Math.min(prev.online, configuredTotal), detail.online)),
+        total: configuredTotal,
         checking: false,
       }));
     };
