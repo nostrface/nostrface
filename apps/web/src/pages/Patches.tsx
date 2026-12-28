@@ -20,6 +20,7 @@ import {
   Upload,
 } from "lucide-react";
 import {
+  MAX_GLP_PATCH_ZLIB_BYTES,
   MAX_PATCH_ZLIB_BYTES,
   MAX_QR_BINARY_BYTES,
   inspectWeightPatchBytes,
@@ -182,10 +183,25 @@ export default function Patches() {
       };
       setDraft(nextDraft);
 
-      // Auto-suggest a sensible title if blank
+      // Auto-populate base model, title, and summary from Weightless GLP GGUF metadata when present
+      const glp = inspected.header.glp;
+      if (glp?.baseModel && !baseModelId.trim()) {
+        setBaseModelId(glp.baseModel);
+        const match = uniqueCatalogModels.find(
+          (m) => m.modelId.toLowerCase() === glp.baseModel!.toLowerCase(),
+        );
+        if (match && !baseInfoHash.trim()) setBaseInfoHash(match.infoHashHex);
+      }
       if (!title.trim()) {
-        const firstLayer = inspected.header.layers[0] ?? "weight";
-        setTitle(`${inspected.header.format.toUpperCase()} patch (${firstLayer})`);
+        if (glp?.name) {
+          setTitle(glp.name);
+        } else {
+          const firstLayer = inspected.header.layers[0] ?? "weight";
+          setTitle(`${inspected.header.format.toUpperCase()} patch (${firstLayer})`);
+        }
+      }
+      if (glp?.description && !summary.trim()) {
+        setSummary(glp.description.slice(0, 500));
       }
     } catch (err) {
       setDraft(null);
@@ -258,22 +274,24 @@ export default function Patches() {
         </h1>
         <p className="font-mono text-xs text-ink-dim max-w-3xl leading-relaxed">
           Compact safetensors deltas (rank-1 Q4 patches, micro-LoRAs, steering vectors ≤{" "}
-          {humanSize(MAX_PATCH_ZLIB_BYTES)} zlib) stored directly inside signed Nostr events — works
-          for any open-weight model from 7B to 422B+. Patches ≤{" "}
-          {MAX_QR_BINARY_BYTES.toLocaleString()} B fit inside a single scannable Version-40 binary QR
-          code with zero hosting or seeders required.
+          {humanSize(MAX_PATCH_ZLIB_BYTES)} zlib) and{" "}
+          <strong className="text-ink">Weightless GLP GGUF v3 steering vectors</strong> (≤{" "}
+          {humanSize(MAX_GLP_PATCH_ZLIB_BYTES)} zlib, 0 B extra weight RAM, dual-model serving)
+          stored directly inside signed Nostr events — works for any open-weight model from 7B to
+          552B+. Patches ≤ {MAX_QR_BINARY_BYTES.toLocaleString()} B fit inside a single scannable
+          Version-40 binary QR code with zero hosting or seeders required.
         </p>
       </section>
 
-      {/* Interactive QR / Safetensors Inspector & Publisher */}
+      {/* Interactive QR / Safetensors / GLP GGUF Inspector & Publisher */}
       <section className="rounded-lg border border-edge-strong bg-panel p-5 space-y-5">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <h2 className="font-display text-base font-bold text-ink flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-primary" aria-hidden="true" />
-            <span>QR &amp; Safetensors Patch Studio</span>
+            <span>QR, Safetensors &amp; GLP GGUF Patch Studio</span>
           </h2>
           <span className="font-mono text-[11px] text-ink-faint">
-            100% local in-browser decode · zlib + safetensors + SHA-256
+            100% local in-browser decode · safetensors / GGUF v3 + zlib + SHA-256
           </span>
         </div>
 
@@ -300,7 +318,7 @@ export default function Patches() {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".safetensors,.zlib,.bin,image/png,image/jpeg,image/webp"
+            accept=".safetensors,.gguf,.zlib,.bin,image/png,image/jpeg,image/webp"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -314,12 +332,12 @@ export default function Patches() {
             </div>
             <p className="font-mono text-xs font-semibold text-ink">
               {decoding
-                ? "Decoding QR / decompressing safetensors…"
-                : "Drop a Version-40 QR image (.png/.jpg) or .safetensors / .zlib patch here"}
+                ? "Decoding QR / decompressing & verifying tensors…"
+                : "Drop a Weightless GLP .gguf vector, .safetensors / .zlib patch, or Version-40 QR image here"}
             </p>
             <p className="font-mono text-[11px] text-ink-faint">
-              Inspects tensors, shapes, scales &amp; SHA-256 locally — then download, generate QR, or
-              publish signed kind:2006 to Nostr relays.
+              Inspects tensors, unit norms, hook points &amp; SHA-256 locally — then download,
+              generate QR, or publish signed kind:2006 to Nostr relays.
             </p>
           </div>
         </div>
@@ -339,8 +357,13 @@ export default function Patches() {
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="inline-flex items-center gap-1.5 font-semibold text-ok">
                     <ShieldCheck className="w-4 h-4" aria-hidden="true" />
-                    Decoded {draft.sourceKind === "qr-image" ? "QR Image" : "Safetensors"}:{" "}
-                    {draft.sourceName}
+                    Decoded{" "}
+                    {draft.sourceKind === "qr-image"
+                      ? "QR Image"
+                      : draft.header.format === "glp-gguf"
+                        ? "Weightless GLP GGUF v3"
+                        : "Safetensors"}
+                    : {draft.sourceName}
                   </span>
                   <span className="text-[11px] text-ink-dim tabular-nums">
                     {draft.zlibBytes.byteLength.toLocaleString()} B zlib ·{" "}
@@ -358,6 +381,19 @@ export default function Patches() {
                   )}
                   <span className="text-ink-faint break-all">sha256:{draft.sha256.slice(0, 16)}…</span>
                 </div>
+                {draft.header.glp && (
+                  <div className="rounded border border-edge bg-panel px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 flex-wrap">
+                    <code className="text-ink font-semibold">
+                      GLP v{draft.header.glp.specVersion} · {draft.header.glp.hookPoint ?? draft.header.glp.mode}
+                    </code>
+                    <span className="text-ok tabular-nums">
+                      {draft.header.glp.layerRange} · H={draft.header.glp.hiddenSize}
+                      {draft.header.glp.alphaDefault !== undefined
+                        ? ` · α=${draft.header.glp.alphaDefault}`
+                        : ""}
+                    </span>
+                  </div>
+                )}
                 {draft.header.rank1Layers.map((r1) => (
                   <div
                     key={r1.layer}
@@ -376,13 +412,13 @@ export default function Patches() {
                     onClick={() =>
                       downloadBinaryFile(
                         draft.safetensorsBytes,
-                        `${draft.sha256.slice(0, 12)}.safetensors`,
+                        `${draft.sha256.slice(0, 12)}.${draft.header.format === "glp-gguf" ? "gguf" : "safetensors"}`,
                       )
                     }
                     className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel px-2.5 py-1 text-[11px] font-semibold text-ink hover:border-primary hover:text-primary cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                    Download .safetensors
+                    Download .{draft.header.format === "glp-gguf" ? "gguf" : "safetensors"}
                   </button>
                   {draft.qrReady && (
                     <button
@@ -581,6 +617,7 @@ export default function Patches() {
             {(
               [
                 ["all", "All"],
+                ["glp-gguf", "GLP GGUF"],
                 ["qr", "QR-Ready"],
                 ["rank1-q4", "Rank-1 Q4"],
                 ["lora", "LoRA"],

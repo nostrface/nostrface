@@ -832,8 +832,8 @@ export async function main(argv: string[]): Promise<number> {
       if (sub === "publish") {
         const file = args.positional[1];
         const baseModelId = flag(args, "base") ?? flag(args, "id");
-        if (!file || !baseModelId) {
-          throw new Error("patch publish: usage: nf patch publish <file.safetensors|file.zlib> --base <org/model> [--title T] [--summary S] [--relays ...] [--nsec ...]");
+        if (!file) {
+          throw new Error("patch publish: usage: nf patch publish <file.safetensors|file.gguf|file.zlib> [--base <org/model>] [--title T] [--summary S] [--relays ...] [--nsec ...]");
         }
         return await runPatchPublish({
           file,

@@ -211,6 +211,7 @@ const MAX_EVENT_BYTES = 512 * 1024;
 const MAX_MANIFEST_EVENT_BYTES = MAX_PAYLOAD_BYTES - 4096;
 function maxEventBytesForKind(kind: number): number {
   return kind === 2003 ||
+    kind === WEIGHT_PATCH_EVENT_KIND ||
     kind === OAP_MANIFEST_EVENT_KIND ||
     kind === OAP_LEGACY_MANIFEST_EVENT_KIND
     ? MAX_MANIFEST_EVENT_BYTES

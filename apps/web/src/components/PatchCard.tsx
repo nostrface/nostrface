@@ -44,6 +44,7 @@ const FORMAT_LABELS: Record<ParsedWeightPatchEvent["format"], string> = {
   "rank1-q4": "RANK-1 Q4",
   lora: "MICRO-LORA",
   steering: "STEERING",
+  "glp-gguf": "GLP GGUF",
   safetensors: "SAFETENSORS",
 };
 
@@ -60,7 +61,16 @@ export default function PatchCard({ patch, compactBase = false }: PatchCardProps
 
   const npub = toNpub(patch.pubkey);
   const rel = getSocialRelation(patch.pubkey);
-  const applyCmd = `nf patch apply ${patch.id} --model ./${patch.baseModelId.split("/").pop() ?? "model"}`;
+  const isGlp = patch.format === "glp-gguf";
+  const fileSlug =
+    patch.title.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-|-$/g, "") ||
+    patch.id.slice(0, 12);
+  const fileExt = isGlp ? "gguf" : "safetensors";
+  const glpAlpha = verifiedHeader?.glp?.alphaDefault ?? patch.glpAlpha ?? 1;
+  const applyCmd = isGlp
+    ? `nf patch export ${patch.id} --out ${fileSlug}.gguf`
+    : `nf patch apply ${patch.id} --model ./${patch.baseModelId.split("/").pop() ?? "model"}`;
+  const ds41Cmd = `ds41-serve ... --glp ${fileSlug}.gguf --glp-alpha ${glpAlpha} --glp-dual-model`;
 
   useEffect(() => {
     if (!qrOpen || !qrCanvasRef.current || !patch.qrReady) return;
@@ -99,11 +109,10 @@ export default function PatchCard({ patch, compactBase = false }: PatchCardProps
     }
   }
 
-  async function handleDownloadSafetensors() {
+  async function handleDownloadRaw() {
     const res = await ensureVerified();
     if (!res) return;
-    const slug = patch.title.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-|-$/g, "") || patch.id.slice(0, 12);
-    downloadBinaryFile(res.raw, `${slug}.safetensors`);
+    downloadBinaryFile(res.raw, `${fileSlug}.${fileExt}`);
   }
 
   function handleDownloadQrPng() {
@@ -135,7 +144,13 @@ export default function PatchCard({ patch, compactBase = false }: PatchCardProps
             <span className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary-tint px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-primary">
               <Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
               {FORMAT_LABELS[patch.format]}
+              {isGlp && patch.glpVersion ? ` v${patch.glpVersion}` : ""}
             </span>
+            {isGlp && (
+              <span className="inline-flex items-center gap-1 rounded border border-ok/40 bg-ok-tint px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-ok">
+                0 B RAM · DUAL-MODEL
+              </span>
+            )}
             {patch.qrReady && (
               <span className="inline-flex items-center gap-1 rounded border border-ok/40 bg-ok-tint px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-ok">
                 <QrCode className="w-2.5 h-2.5" aria-hidden="true" />
@@ -175,17 +190,42 @@ export default function PatchCard({ patch, compactBase = false }: PatchCardProps
         <p className="font-mono text-xs text-ink-dim leading-relaxed">{patch.summary}</p>
       )}
 
-      {/* Target layers & SHA-256 */}
+      {/* Target layers / GLP metadata & SHA-256 */}
       <div className="flex items-center gap-1.5 flex-wrap font-mono text-[11px]">
-        {patch.layers.slice(0, 4).map((layer) => (
-          <code
-            key={layer}
-            className="rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink-dim"
-          >
-            {layer}
-          </code>
-        ))}
-        {patch.layers.length > 4 && (
+        {isGlp && (
+          <>
+            {patch.glpHook && (
+              <code className="rounded border border-primary/30 bg-primary-tint/50 px-1.5 py-0.5 text-[10px] text-primary">
+                {patch.glpHook}
+              </code>
+            )}
+            {patch.glpLayers && (
+              <code className="rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink">
+                {patch.glpLayers}
+              </code>
+            )}
+            {patch.glpHidden && (
+              <code className="rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink-dim">
+                H={patch.glpHidden}
+              </code>
+            )}
+            {patch.glpAlpha !== undefined && (
+              <code className="rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink-dim">
+                α={patch.glpAlpha}
+              </code>
+            )}
+          </>
+        )}
+        {!isGlp &&
+          patch.layers.slice(0, 4).map((layer) => (
+            <code
+              key={layer}
+              className="rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink-dim"
+            >
+              {layer}
+            </code>
+          ))}
+        {!isGlp && patch.layers.length > 4 && (
           <span className="text-[10px] text-ink-faint">+{patch.layers.length - 4} more</span>
         )}
         <span className="ml-auto text-[10px] text-ink-faint" title={`SHA-256: ${patch.sha256}`}>
@@ -218,11 +258,11 @@ export default function PatchCard({ patch, compactBase = false }: PatchCardProps
 
         <button
           type="button"
-          onClick={handleDownloadSafetensors}
+          onClick={handleDownloadRaw}
           className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel-subtle px-2.5 py-1 font-mono text-[11px] font-semibold text-ink-dim hover:border-primary hover:text-primary transition-colors cursor-pointer"
         >
           <Download className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>.safetensors</span>
+          <span>.{fileExt}</span>
         </button>
 
         <button
@@ -236,7 +276,15 @@ export default function PatchCard({ patch, compactBase = false }: PatchCardProps
           ) : (
             <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
           )}
-          <span>{copiedCmd ? "Copied nf patch apply" : "Copy CLI apply"}</span>
+          <span>
+            {copiedCmd
+              ? isGlp
+                ? "Copied nf patch export"
+                : "Copied nf patch apply"
+              : isGlp
+                ? "Copy CLI export"
+                : "Copy CLI apply"}
+          </span>
           {!copiedCmd && <Copy className="w-3 h-3 opacity-60" aria-hidden="true" />}
         </button>
       </div>
@@ -255,6 +303,32 @@ export default function PatchCard({ patch, compactBase = false }: PatchCardProps
                 </span>
                 <span className="text-ink-faint break-all">event:{truncHex(patch.id, 10, 6)}</span>
               </div>
+
+              {verifiedHeader.glp && (
+                <div className="rounded border border-ok/35 bg-ok-tint/30 p-2.5 space-y-1.5 text-[10px]">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="font-semibold text-ink">
+                      Weightless GLP v{verifiedHeader.glp.specVersion} ({verifiedHeader.glp.mode})
+                      {verifiedHeader.glp.hookPoint ? ` · ${verifiedHeader.glp.hookPoint}` : ""}
+                    </span>
+                    <span className="text-ok font-semibold tabular-nums">
+                      {verifiedHeader.glp.layerRange} · H={verifiedHeader.glp.hiddenSize}
+                      {verifiedHeader.glp.alphaDefault !== undefined
+                        ? ` · α=${verifiedHeader.glp.alphaDefault}`
+                        : ""}
+                    </span>
+                  </div>
+                  <div className="text-ink-dim">
+                    0 B extra weight RAM · serve stock + steered simultaneously via{" "}
+                    <code className="text-primary break-all">{ds41Cmd}</code>
+                  </div>
+                  {verifiedHeader.glp.computedContentSha256 && (
+                    <div className="text-ink-faint break-all">
+                      glp.content_sha256 verified: {verifiedHeader.glp.computedContentSha256}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {verifiedHeader.rank1Layers.length > 0 && (
                 <div className="space-y-1">

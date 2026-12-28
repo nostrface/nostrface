@@ -77,6 +77,7 @@ export async function runPatchInspect(
           qrMaxBytes: MAX_QR_BINARY_BYTES,
           layers: verified.header.layers,
           rank1Layers: verified.header.rank1Layers,
+          glp: verified.header.glp ?? null,
           tensors: verified.header.tensors,
         },
         null,
@@ -103,6 +104,7 @@ export async function runPatchInspect(
         qrMaxBytes: MAX_QR_BINARY_BYTES,
         layers: inspected.header.layers,
         rank1Layers: inspected.header.rank1Layers,
+        glp: inspected.header.glp ?? null,
         tensors: inspected.header.tensors,
       },
       null,
@@ -169,7 +171,7 @@ export async function runPatchList(
 export async function runPatchPublish(
   opts: {
     file: string;
-    baseModelId: string;
+    baseModelId?: string;
     title?: string;
     baseInfoHashHex?: string;
     summary?: string;
@@ -182,9 +184,15 @@ export async function runPatchPublish(
 ): Promise<number> {
   const bytes = new Uint8Array(await readFile(path.resolve(opts.file)));
   const inspected = await inspectWeightPatchBytes(bytes);
+  const baseModelId = (opts.baseModelId?.trim() || inspected.header.glp?.baseModel || "").trim();
+  if (!baseModelId) {
+    throw new Error("patch publish: --base org/model is required (not found in file metadata)");
+  }
   const title =
     opts.title?.trim() ||
-    `${opts.baseModelId.split("/").pop() ?? opts.baseModelId} ${inspected.header.format} patch`;
+    inspected.header.glp?.name ||
+    `${baseModelId.split("/").pop() ?? baseModelId} ${inspected.header.format} patch`;
+  const summary = opts.summary?.trim() || inspected.header.glp?.description || undefined;
 
   if (opts.dryRun) {
     write(
@@ -193,12 +201,13 @@ export async function runPatchPublish(
           ok: true,
           dryRun: true,
           title,
-          baseModelId: opts.baseModelId,
+          baseModelId,
           format: inspected.header.format,
           rawSize: inspected.safetensorsBytes.byteLength,
           zlibSize: inspected.zlibBytes.byteLength,
           qrReady: inspected.qrReady,
           layers: inspected.header.layers,
+          glp: inspected.header.glp ?? null,
           sha256: inspected.sha256,
         },
         null,
@@ -217,9 +226,9 @@ export async function runPatchPublish(
   const event = await createWeightPatchEvent(
     {
       title,
-      baseModelId: opts.baseModelId,
+      baseModelId,
       baseInfoHashHex: opts.baseInfoHashHex,
-      summary: opts.summary,
+      summary,
       tags: opts.tags,
       zlibBytes: inspected.zlibBytes,
     },
@@ -238,11 +247,12 @@ export async function runPatchPublish(
           pubkey: event.pubkey,
           npub: nip19.npubEncode(event.pubkey),
           title,
-          baseModelId: opts.baseModelId,
+          baseModelId,
           format: inspected.header.format,
           rawSize: inspected.safetensorsBytes.byteLength,
           zlibSize: inspected.zlibBytes.byteLength,
           qrReady: inspected.qrReady,
+          glp: inspected.header.glp ?? null,
           sha256: inspected.sha256,
           relaysAccepted: res.accepted ? opts.relays.length : 0,
         },
@@ -265,15 +275,24 @@ export async function runPatchExport(
   const outBytes = opts.zlib ? verified.zlibBytes : verified.safetensorsBytes;
   const resolved = path.resolve(opts.outPath);
   await writeFile(resolved, outBytes);
+  const isGlp = verified.header.format === "glp-gguf";
+  const alpha = verified.header.glp?.alphaDefault ?? parsed.glpAlpha ?? 1.0;
   write(
     JSON.stringify(
       {
         ok: true,
         eventId: parsed.id,
         out: resolved,
-        encoding: opts.zlib ? "zlib" : "safetensors",
+        format: verified.header.format,
+        encoding: opts.zlib ? "zlib" : isGlp ? "gguf" : "safetensors",
         bytes: outBytes.byteLength,
         sha256: parsed.sha256,
+        ...(isGlp
+          ? {
+              glp: verified.header.glp ?? null,
+              ds41ServeHint: `--glp ${resolved} --glp-alpha ${alpha} --glp-dual-model`,
+            }
+          : {}),
       },
       null,
       2,
@@ -345,14 +364,26 @@ export async function runPatchApply(
   write: (s: string) => void = (s) => process.stdout.write(s),
 ): Promise<number> {
   let safetensorsBytes: Uint8Array;
+  let inspectedHeaderFormat: string | null = null;
+  let glpAlpha: number | undefined;
   if (HEX64_RE.test(opts.target.trim())) {
     const parsed = await fetchPatchEventById(opts.target.trim(), opts.relays);
     const verified = await decodeAndVerifyWeightPatch(parsed);
     safetensorsBytes = verified.safetensorsBytes;
+    inspectedHeaderFormat = verified.header.format;
+    glpAlpha = verified.header.glp?.alphaDefault ?? parsed.glpAlpha;
   } else {
     const raw = new Uint8Array(await readFile(path.resolve(opts.target)));
     const inspected = await inspectWeightPatchBytes(raw);
     safetensorsBytes = inspected.safetensorsBytes;
+    inspectedHeaderFormat = inspected.header.format;
+    glpAlpha = inspected.header.glp?.alphaDefault;
+  }
+
+  if (inspectedHeaderFormat === "glp-gguf") {
+    throw new Error(
+      `patch apply: Weightless GLP GGUF vectors steer activations at runtime with 0 B extra weight RAM (no weight repacking needed). Export with 'nf patch export ${opts.target.trim()} --out vector.gguf' and pass '--glp vector.gguf --glp-alpha ${glpAlpha ?? 1.0} --glp-dual-model' to ds41-serve.`,
+    );
   }
 
   const patchHeader = parseSafetensorsHeader(safetensorsBytes);

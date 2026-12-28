@@ -98,6 +98,74 @@ test("relay accepts, indexes, exposes /patches.json & /model/:hash.json patches,
     const mJson = await mHttp.json();
     assert.equal(mJson.patches.length, 1);
     assert.equal(mJson.patches[0].id, patchEv.id);
+
+    // Weightless GLP GGUF v3 kind:2006 event (>64 KiB raw, gguf+zlib+base64)
+    const enc = new TextEncoder();
+    const hidden = 4096;
+    const layers = [1, 2, 3, 4, 5]; // 5 * 16 KiB = 80 KiB raw (>64 KiB safetensors limit)
+    const parts = [];
+    const u32 = (v) => {
+      const b = new Uint8Array(4);
+      new DataView(b.buffer).setUint32(0, v, true);
+      return b;
+    };
+    const u64 = (v) => {
+      const b = new Uint8Array(8);
+      new DataView(b.buffer).setUint32(0, v >>> 0, true);
+      return b;
+    };
+    const f32 = (v) => {
+      const b = new Uint8Array(4);
+      new DataView(b.buffer).setFloat32(0, v, true);
+      return b;
+    };
+    const str = (s) => {
+      const b = enc.encode(s);
+      parts.push(u64(b.byteLength), b);
+    };
+    parts.push(enc.encode("GGUF"), u32(3), u64(layers.length), u64(4));
+    str("glp.spec_version"); parts.push(u32(4), u32(3));
+    str("glp.mode"); parts.push(u32(8)); str("project");
+    str("glp.hook_point"); parts.push(u32(8)); str("hc_fold_pre_engram");
+    str("glp.alpha_default"); parts.push(u32(6), f32(1.0));
+    let off = 0;
+    for (const l of layers) {
+      str(`direction.${l}`);
+      parts.push(u32(1), u64(hidden), u32(0), u64(off));
+      off += hidden * 4;
+    }
+    const hdrSize = parts.reduce((a, b) => a + b.byteLength, 0);
+    const aligned = Math.ceil(hdrSize / 32) * 32;
+    if (aligned > hdrSize) parts.push(new Uint8Array(aligned - hdrSize));
+    for (const l of layers) {
+      const td = new Uint8Array(hidden * 4);
+      const dv = new DataView(td.buffer);
+      const v = 1 / Math.sqrt(hidden);
+      for (let j = 0; j < hidden; j++) dv.setFloat32(j * 4, ((j + l) % 2 === 0 ? v : -v), true);
+      parts.push(td);
+    }
+    const total = parts.reduce((a, b) => a + b.byteLength, 0);
+    const glpRaw = new Uint8Array(total);
+    let pos = 0;
+    for (const p of parts) {
+      glpRaw.set(p, pos);
+      pos += p.byteLength;
+    }
+
+    const glpEv = await createWeightPatchEvent(
+      {
+        title: "DeepSeek-V4.1-Flash GLP L1-5",
+        baseModelId: "moonshotai/Kimi-K3",
+        baseInfoHashHex: infoHash,
+        safetensorsBytes: glpRaw,
+      },
+      sk,
+    );
+    const gRes = await pool.publish(glpEv);
+    assert.equal(gRes.accepted, true);
+    const pHttp2 = await fetch(`http://127.0.0.1:${relay.port}/patches.json`);
+    const pJson2 = await pHttp2.json();
+    assert.equal(pJson2.totalPatches, 2);
   } finally {
     pool.close();
     await relay.close();

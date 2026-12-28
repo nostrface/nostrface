@@ -4,6 +4,14 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
+## v0.7.4 (2026-12-28) — Weightless GLP GGUF v3 Steering Vectors (`kind:2006`, `nf-rs v0.8.6`, `nf-go v0.7.4`)
+
+- **Weightless GLP GGUF v3 Support (`glp-gguf`, `gguf+zlib+base64`)**: Added first-class `kind:2006` support for Matt Suiche's Weightless GLP (GGUF Layer Projection) steering vectors across `@nostrface/core`, `nf-rs v0.8.6`, and `nf-go v0.7.4` — enabling `0 B` extra weight RAM dual-model serving (`ds41-serve --glp ... --glp-dual-model`) without downloading or repacking 476 GB checkpoints.
+- **Zero-Dependency GGUF v3 GLP Validation**: Strict header parser verifying `"GGUF"` v3 magic, `glp.spec_version` (`1–3`), `glp.mode == "project"`, `glp.hook_point` (`hc_fold_pre_engram` / `residual_stream_post_layer`), `glp.alpha_default`, finite `F32` unit-norm direction vectors (`|‖d‖₂ - 1| <= 1e-3`), `glp.layer_ids_zero_based`, and canonical ascending-layer `glp.content_sha256` verification.
+- **2 MiB Inline Relay Support & CLI / Web Studio**: Raised `kind:2006` relay allowance to `2 MiB` (with `1 MiB` zlib / `1.5 MiB` raw cap for `glp-gguf`) across `nf-relay v0.8.6` and `@nostrface/relay`, added auto-filled `nf patch publish <vector.gguf>` + `nf patch export` (`ds41ServeHint`), and updated `/patches` + `PatchCard` with `GLP GGUF v3` / `0 B RAM · DUAL-MODEL` badges, `.gguf` drag-and-drop decoding, and 1-click `.gguf` export.
+
+---
+
 ## v0.7.3 (2026-12-27) — Bitcoin Anchor #2 (`seq=1`), Security & Relay DoS Hardening (`nf-rs v0.8.4`, `nf-go v0.7.3`), Month of Open Weights & Windows Support
 
 ### Bitcoin Mainnet Anchor #2 (`seq=1`) & Resilient Delta Anchoring (`dad60da`)
