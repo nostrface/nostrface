@@ -348,6 +348,72 @@ export default function Patches() {
         </div>
       </section>
 
+      {/* Safety, Verification & Open-Source Disclosure (native <details>) */}
+      <details className="group rounded-lg border border-edge bg-panel-subtle/60 overflow-hidden">
+        <summary className="flex items-center justify-between gap-3 px-4 py-2.5 cursor-pointer list-none select-none hover:bg-panel-subtle transition-colors [&::-webkit-details-marker]:hidden font-mono text-[11px]">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <ShieldCheck className="w-3.5 h-3.5 text-ok shrink-0" aria-hidden="true" />
+            <span className="font-semibold text-ink">Are patches safe to use?</span>
+            <span className="text-ink-dim">
+              Zero code execution (pure F32/Q4 tensors · no pickle/Python) · 4-layer local crypto check · 100% open source
+            </span>
+          </div>
+          <span className="inline-flex items-center gap-1 text-primary shrink-0">
+            <span>How to verify</span>
+            <ChevronDown
+              className="w-3.5 h-3.5 transition-transform group-open:rotate-180"
+              aria-hidden="true"
+            />
+          </span>
+        </summary>
+        <div className="px-4 pb-3.5 pt-2.5 border-t border-edge/70 grid grid-cols-1 md:grid-cols-3 gap-3 font-mono text-[11px] text-ink-dim leading-relaxed">
+          <div className="space-y-1">
+            <div className="font-semibold text-ink">1. Pure Data, Zero Code Execution</div>
+            <p>
+              Weightless GLP patches are raw GGUF v3 <code className="text-primary">F32</code> unit
+              vectors (and safetensors deltas are raw tensor bytes). No pickle, no Python, no{" "}
+              <code className="text-ink">trust_remote_code</code> — base model weights remain 100%
+              untouched.
+            </p>
+          </div>
+          <div className="space-y-1">
+            <div className="font-semibold text-ink">2. 4-Layer Local Verification</div>
+            <p>
+              Click <strong className="text-ink">Verify &amp; Inspect</strong> on any card or run{" "}
+              <code className="text-primary">nf patch inspect &lt;event-id&gt;</code> to check
+              Schnorr signature, file &amp; zlib SHA-256, inner{" "}
+              <code className="text-ink">glp.content_sha256</code>, tensor shapes, finite values,
+              and unit norms locally.
+            </p>
+          </div>
+          <div className="space-y-1">
+            <div className="font-semibold text-ink">3. 100% Open Source &amp; Reversible</div>
+            <p>
+              Vectors are permissively licensed (Apache-2.0 / MIT) using the open{" "}
+              <a
+                href="https://github.com/msuiche/weightless"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-primary hover:underline"
+              >
+                Weightless GLP spec
+              </a>
+              , and all NostrFace verifiers &amp; CLIs are open source at{" "}
+              <a
+                href="https://github.com/nostrface"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-primary hover:underline"
+              >
+                github.com/nostrface
+              </a>
+              . A/B test stock vs steered live with{" "}
+              <code className="text-ink">--glp-dual-model</code>.
+            </p>
+          </div>
+        </div>
+      </details>
+
       {/* Collapsible QR / Safetensors / GLP GGUF Inspector & Publisher (native <details>) */}
       <details
         open={studioOpen}
