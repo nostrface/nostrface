@@ -136,11 +136,11 @@ export default function PatchCard({ patch, compactBase = false }: PatchCardProps
     : `/search?q=${encodeURIComponent(patch.baseModelId)}`;
 
   return (
-    <article className="rounded border border-edge bg-panel p-4 space-y-3 hover:border-edge-strong transition-colors">
-      {/* Header row */}
-      <div className="flex items-start justify-between gap-3 flex-wrap">
-        <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-2 flex-wrap">
+    <article className="flex flex-col h-full rounded-lg border border-edge bg-panel p-4 gap-3 hover:border-edge-strong transition-colors">
+      {/* Header region */}
+      <header className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <span className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary-tint px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-primary">
               <Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
               {FORMAT_LABELS[patch.format]}
@@ -157,84 +157,98 @@ export default function PatchCard({ patch, compactBase = false }: PatchCardProps
                 QR-READY
               </span>
             )}
-            <span className="font-mono text-[11px] text-ink-faint tabular-nums">
-              {humanSize(patch.zlibSize)} zlib
-              {patch.rawSize > 0 ? ` · ${humanSize(patch.rawSize)} raw` : ""}
-            </span>
           </div>
-          <h3 className="font-display text-base font-bold text-ink break-words">
-            {patch.title}
-          </h3>
-          {!compactBase && (
-            <div className="font-mono text-xs text-ink-dim">
+          <span className="font-mono text-[11px] text-ink-faint tabular-nums">
+            {humanSize(patch.zlibSize)} zlib
+            {patch.rawSize > 0 ? ` · ${humanSize(patch.rawSize)} raw` : ""}
+          </span>
+        </div>
+
+        <h3 className="font-display text-base font-bold text-ink leading-snug break-words">
+          {patch.title}
+        </h3>
+
+        <div className="flex items-center justify-between gap-2 flex-wrap font-mono text-[11px] text-ink-dim">
+          {!compactBase ? (
+            <span className="min-w-0 truncate">
               Base:{" "}
-              <Link to={baseLink} className="text-primary hover:underline break-all">
+              <Link to={baseLink} className="text-primary hover:underline">
                 {patch.baseModelId}
               </Link>
-            </div>
+            </span>
+          ) : (
+            <span />
           )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Link to={`/p/${npub}`} className="inline-flex items-center gap-1 hover:text-primary">
+              <UserAvatar pubkey={patch.pubkey} size={18} />
+              <span>{coolName(patch.pubkey)}</span>
+            </Link>
+            <SocialDistanceBadge relation={rel} />
+            <span className="text-ink-faint">· {relativeTime(patch.createdAt)}</span>
+          </div>
         </div>
+      </header>
 
-        {/* Author + timestamp */}
-        <div className="flex items-center gap-2 font-mono text-[11px] text-ink-dim shrink-0">
-          <Link to={`/p/${npub}`} className="inline-flex items-center gap-1.5 hover:text-primary">
-            <UserAvatar pubkey={patch.pubkey} size={20} />
-            <span>{coolName(patch.pubkey)}</span>
-          </Link>
-          <SocialDistanceBadge relation={rel} />
-          <span className="text-ink-faint">· {relativeTime(patch.createdAt)}</span>
+      {/* Content region */}
+      <div className="space-y-2.5 flex-1">
+        {patch.summary && (
+          <p
+            className={`font-mono text-xs text-ink-dim leading-relaxed ${
+              expanded ? "" : "line-clamp-2"
+            }`}
+            title={expanded ? undefined : patch.summary}
+          >
+            {patch.summary}
+          </p>
+        )}
+
+        {/* Target layers / GLP metadata & SHA-256 */}
+        <div className="flex items-center gap-1.5 flex-wrap font-mono text-[11px]">
+          {isGlp && (
+            <>
+              {patch.glpHook && (
+                <code className="rounded border border-primary/30 bg-primary-tint/50 px-1.5 py-0.5 text-[10px] text-primary">
+                  {patch.glpHook}
+                </code>
+              )}
+              {patch.glpLayers && (
+                <code className="rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink">
+                  {patch.glpLayers}
+                </code>
+              )}
+              {patch.glpHidden && (
+                <code className="rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink-dim">
+                  H={patch.glpHidden}
+                </code>
+              )}
+              {patch.glpAlpha !== undefined && (
+                <code className="rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink-dim">
+                  α={patch.glpAlpha}
+                </code>
+              )}
+            </>
+          )}
+          {!isGlp &&
+            patch.layers.slice(0, 4).map((layer) => (
+              <code
+                key={layer}
+                className="rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink-dim"
+              >
+                {layer}
+              </code>
+            ))}
+          {!isGlp && patch.layers.length > 4 && (
+            <span className="text-[10px] text-ink-faint">+{patch.layers.length - 4} more</span>
+          )}
+          <span className="ml-auto text-[10px] text-ink-faint tabular-nums" title={`SHA-256: ${patch.sha256}`}>
+            sha256:{truncHex(patch.sha256, 8, 4)}
+          </span>
         </div>
       </div>
 
-      {patch.summary && (
-        <p className="font-mono text-xs text-ink-dim leading-relaxed">{patch.summary}</p>
-      )}
-
-      {/* Target layers / GLP metadata & SHA-256 */}
-      <div className="flex items-center gap-1.5 flex-wrap font-mono text-[11px]">
-        {isGlp && (
-          <>
-            {patch.glpHook && (
-              <code className="rounded border border-primary/30 bg-primary-tint/50 px-1.5 py-0.5 text-[10px] text-primary">
-                {patch.glpHook}
-              </code>
-            )}
-            {patch.glpLayers && (
-              <code className="rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink">
-                {patch.glpLayers}
-              </code>
-            )}
-            {patch.glpHidden && (
-              <code className="rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink-dim">
-                H={patch.glpHidden}
-              </code>
-            )}
-            {patch.glpAlpha !== undefined && (
-              <code className="rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink-dim">
-                α={patch.glpAlpha}
-              </code>
-            )}
-          </>
-        )}
-        {!isGlp &&
-          patch.layers.slice(0, 4).map((layer) => (
-            <code
-              key={layer}
-              className="rounded border border-edge bg-panel-subtle px-1.5 py-0.5 text-[10px] text-ink-dim"
-            >
-              {layer}
-            </code>
-          ))}
-        {!isGlp && patch.layers.length > 4 && (
-          <span className="text-[10px] text-ink-faint">+{patch.layers.length - 4} more</span>
-        )}
-        <span className="ml-auto text-[10px] text-ink-faint" title={`SHA-256: ${patch.sha256}`}>
-          sha256:{truncHex(patch.sha256, 8, 4)}
-        </span>
-      </div>
-
-      {/* Action bar */}
-      <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-edge/60">
+      {/* Footer action bar */}
+      <footer className="mt-auto flex items-center gap-2 flex-wrap pt-2.5 border-t border-edge/60">
         <button
           type="button"
           onClick={toggleInspect}
@@ -287,7 +301,7 @@ export default function PatchCard({ patch, compactBase = false }: PatchCardProps
           </span>
           {!copiedCmd && <Copy className="w-3 h-3 opacity-60" aria-hidden="true" />}
         </button>
-      </div>
+      </footer>
 
       {/* Expanded tensor verification drawer */}
       {expanded && (

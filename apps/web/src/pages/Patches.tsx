@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } 
 import { useSearchParams } from "react-router-dom";
 import {
   CheckCircle2,
+  ChevronDown,
   Download,
   FileCode2,
   QrCode,
@@ -63,7 +64,8 @@ export default function Patches() {
   const [query, setQuery] = useState(searchParams.get("q") ?? "");
   const [formatFilter, setFormatFilter] = useState<"all" | WeightPatchFormat | "qr">("all");
 
-  // Drop-zone & publisher state
+  // Drop-zone & publisher state (collapsed by default for content-first browsing; auto-opens on ?base=)
+  const [studioOpen, setStudioOpen] = useState(() => Boolean(searchParams.get("base")));
   const [dragging, setDragging] = useState(false);
   const [decoding, setDecoding] = useState(false);
   const [decodeError, setDecodeError] = useState<string | null>(null);
@@ -244,10 +246,32 @@ export default function Patches() {
     }
   }
 
+  const unhiddenPatches = useMemo(
+    () => patches.filter((p) => !shouldHideAuthor(p.pubkey)),
+    [patches],
+  );
+
+  const formatCounts = useMemo(() => {
+    const counts = {
+      all: unhiddenPatches.length,
+      "glp-gguf": 0,
+      qr: 0,
+      "rank1-q4": 0,
+      lora: 0,
+      steering: 0,
+    };
+    for (const p of unhiddenPatches) {
+      if (p.qrReady) counts.qr += 1;
+      if (p.format in counts) {
+        counts[p.format as keyof typeof counts] += 1;
+      }
+    }
+    return counts;
+  }, [unhiddenPatches]);
+
   const visiblePatches = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return patches.filter((p) => {
-      if (shouldHideAuthor(p.pubkey)) return false;
+    return unhiddenPatches.filter((p) => {
       if (formatFilter === "qr" && !p.qrReady) return false;
       if (formatFilter !== "all" && formatFilter !== "qr" && p.format !== formatFilter) return false;
       if (!q) return true;
@@ -259,10 +283,10 @@ export default function Patches() {
         p.sha256.includes(q)
       );
     });
-  }, [patches, query, formatFilter]);
+  }, [unhiddenPatches, query, formatFilter]);
 
   return (
-    <main className="mx-auto max-w-6xl px-4 py-8 space-y-8">
+    <main className="mx-auto max-w-6xl px-4 py-7 space-y-6">
       {/* Header */}
       <section className="space-y-2">
         <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-primary">
@@ -273,27 +297,45 @@ export default function Patches() {
           Weight Patches &amp; QR Micro-Adapters
         </h1>
         <p className="font-mono text-xs text-ink-dim max-w-3xl leading-relaxed">
-          Compact safetensors deltas (rank-1 Q4 patches, micro-LoRAs, steering vectors ≤{" "}
-          {humanSize(MAX_PATCH_ZLIB_BYTES)} zlib) and{" "}
+          Compact safetensors deltas (≤ {humanSize(MAX_PATCH_ZLIB_BYTES)} zlib) and{" "}
           <strong className="text-ink">Weightless GLP GGUF v3 steering vectors</strong> (≤{" "}
           {humanSize(MAX_GLP_PATCH_ZLIB_BYTES)} zlib, 0 B extra weight RAM, dual-model serving)
-          stored directly inside signed Nostr events — works for any open-weight model from 7B to
-          552B+. Patches ≤ {MAX_QR_BINARY_BYTES.toLocaleString()} B fit inside a single scannable
-          Version-40 binary QR code with zero hosting or seeders required.
+          stored directly inside signed Nostr events. Patches ≤{" "}
+          {MAX_QR_BINARY_BYTES.toLocaleString()} B fit inside a single scannable Version-40 binary
+          QR code with zero hosting or seeders required.
         </p>
       </section>
 
-      {/* Interactive QR / Safetensors / GLP GGUF Inspector & Publisher */}
-      <section className="rounded-lg border border-edge-strong bg-panel p-5 space-y-5">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h2 className="font-display text-base font-bold text-ink flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-primary" aria-hidden="true" />
-            <span>QR, Safetensors &amp; GLP GGUF Patch Studio</span>
-          </h2>
-          <span className="font-mono text-[11px] text-ink-faint">
-            100% local in-browser decode · safetensors / GGUF v3 + zlib + SHA-256
+      {/* Collapsible QR / Safetensors / GLP GGUF Inspector & Publisher (native <details>) */}
+      <details
+        open={studioOpen}
+        onToggle={(e) => setStudioOpen(e.currentTarget.open)}
+        className="group rounded-lg border border-edge-strong bg-panel overflow-hidden"
+      >
+        <summary className="flex items-center justify-between gap-3 px-4 py-3 cursor-pointer list-none select-none hover:bg-panel-subtle/70 transition-colors [&::-webkit-details-marker]:hidden">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="inline-flex items-center justify-center rounded border border-primary/40 bg-primary-tint p-1 text-primary shrink-0">
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <span className="font-display text-sm font-bold text-ink">
+                Publish or Inspect a Patch
+              </span>
+              <span className="hidden sm:inline font-mono text-[11px] text-ink-faint ml-2.5">
+                Drop a Weightless GLP .gguf, .safetensors / .zlib, or Version-40 QR · 100% local decode
+              </span>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-primary shrink-0">
+            <span>{studioOpen ? "Hide Studio" : "Open Studio"}</span>
+            <ChevronDown
+              className="w-3.5 h-3.5 transition-transform group-open:rotate-180"
+              aria-hidden="true"
+            />
           </span>
-        </div>
+        </summary>
+
+        <div className="px-5 pb-5 pt-2 border-t border-edge space-y-5">
 
         {/* Dropzone */}
         <div
@@ -594,7 +636,8 @@ export default function Patches() {
             </div>
           </div>
         )}
-      </section>
+        </div>
+      </details>
 
       {/* Community Patches Feed */}
       <section className="space-y-4">
@@ -623,20 +666,30 @@ export default function Patches() {
                 ["lora", "LoRA"],
                 ["steering", "Steering"],
               ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setFormatFilter(id)}
-                className={`rounded border px-2.5 py-1 transition-colors cursor-pointer ${
-                  formatFilter === id
-                    ? "border-primary bg-primary-tint text-primary font-semibold"
-                    : "border-edge bg-panel text-ink-dim hover:border-edge-strong hover:text-ink"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+            ).map(([id, label]) => {
+              const count = formatCounts[id];
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setFormatFilter(id)}
+                  className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 transition-colors cursor-pointer ${
+                    formatFilter === id
+                      ? "border-primary bg-primary-tint text-primary font-semibold"
+                      : "border-edge bg-panel text-ink-dim hover:border-edge-strong hover:text-ink"
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span
+                    className={`tabular-nums text-[10px] ${
+                      formatFilter === id ? "text-primary/80" : "text-ink-faint"
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -650,12 +703,12 @@ export default function Patches() {
               No matching weight patches indexed yet.
             </p>
             <p className="font-mono text-[11px] text-ink-faint">
-              Drop a Version-40 QR code or .safetensors micro-adapter above — or run{" "}
-              <code className="text-primary">nf patch publish patch.safetensors --base org/model</code>.
+              Open Patch Studio above to drop a GLP .gguf or .safetensors micro-adapter — or run{" "}
+              <code className="text-primary">nf patch publish vector.gguf --base org/model</code>.
             </p>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
             {visiblePatches.map((patch) => (
               <PatchCard key={patch.id} patch={patch} />
             ))}
