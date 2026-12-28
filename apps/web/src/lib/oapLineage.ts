@@ -271,7 +271,13 @@ export function resolveLineageEndpointUrls(
 
   const urls: string[] = [];
   const isLocalDev = host === "localhost" || host === "127.0.0.1";
-  if (host === "nostrface.co" || host.endsWith(".nostrface.co") || isLocalDev) {
+  if (
+    host === "nostrface.co" ||
+    host.endsWith(".nostrface.co") ||
+    host === "nostrface.cx" ||
+    host.endsWith(".nostrface.cx") ||
+    isLocalDev
+  ) {
     urls.push("/api/oap-lineage.json");
   }
 

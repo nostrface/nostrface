@@ -239,7 +239,19 @@ function isNostrFaceRelay(url: string): boolean {
   return (
     url.includes("relay.nostrface.co") ||
     url.includes("relay2.nostrface.co") ||
-    url.includes("relay3.nostrface.co")
+    url.includes("relay3.nostrface.co") ||
+    url.includes("relay.nostrface.cx") ||
+    url.includes("relay2.nostrface.cx") ||
+    url.includes("relay3.nostrface.cx")
+  );
+}
+
+function isNostrFaceHost(host: string): boolean {
+  return (
+    host === "nostrface.co" ||
+    host.endsWith(".nostrface.co") ||
+    host === "nostrface.cx" ||
+    host.endsWith(".nostrface.cx")
   );
 }
 
@@ -273,7 +285,7 @@ function canUseEdgeApi(relays: string[]): boolean {
 function resolveHttpStatsUrls(relays: string[]): string[] {
   if (!canUseEdgeApi(relays)) return [];
   const host = window.location.hostname.toLowerCase();
-  const isNostrFaceOrigin = host === "nostrface.co" || host.endsWith(".nostrface.co");
+  const isNostrFaceOrigin = isNostrFaceHost(host);
   const urls: string[] = [];
   // Prefer compact v2 catalog index (~2.9× smaller JSON, ~7× smaller gzipped)
   if (isNostrFaceOrigin) {
@@ -300,7 +312,7 @@ function resolveHttpModelUrls(encodedKey: string, relays: string[]): string[] {
   if (!canUseEdgeApi(relays)) return [];
   const host = window.location.hostname.toLowerCase();
   const urls: string[] = [];
-  if (host === "nostrface.co" || host.endsWith(".nostrface.co")) {
+  if (isNostrFaceHost(host)) {
     urls.push(`/api/model/${encodedKey}.json`);
   }
   for (const r of relays) {
