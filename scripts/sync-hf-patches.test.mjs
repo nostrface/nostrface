@@ -7,6 +7,7 @@ import test from "node:test";
 
 import {
   buildBaseModelIndex,
+  decodeSecretKey,
   extractExistingHashes,
   formatPatchMetadata,
   isSafeGgufFilePath,
@@ -337,4 +338,12 @@ test("formatPatchMetadata produces clean title and summary with source URL", () 
   });
   assert.equal(m.title, "Qwen4-35B-A3B-FP8 · Weightless GLP Refusal Vector (L1-39, α=0.5)");
   assert.ok(m.summary.includes("https://huggingface.co/msuiche/Qwen4-35B-A3B-msuiche-cyber-GLP-L39"));
+});
+
+test("decodeSecretKey handles 64-hex and rejects invalid keys", () => {
+  const hex = "11".repeat(32);
+  const sk = decodeSecretKey(hex);
+  assert.equal(sk.length, 32);
+  assert.equal(sk[0], 0x11);
+  assert.throws(() => decodeSecretKey("not-a-key"));
 });

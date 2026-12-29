@@ -36,19 +36,35 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const corePath = path.resolve(__dir, "../packages/core/dist/index.js");
+const coreReq = createRequire(path.resolve(__dir, "../packages/core/package.json"));
+const { nip19 } = coreReq("nostr-tools");
 const {
   MAX_GLP_PATCH_RAW_BYTES,
   MAX_GLP_PATCH_ZLIB_BYTES,
   RelayPool,
   createWeightPatchEvent,
-  decodeSecretKey,
   inspectWeightPatchBytes,
 } = await import(pathToFileURL(corePath).href);
+
+export function decodeSecretKey(input) {
+  const s = String(input || "").trim();
+  if (/^[0-9a-fA-F]{64}$/.test(s)) {
+    return Uint8Array.from(Buffer.from(s, "hex"));
+  }
+  if (s.startsWith("nsec1")) {
+    const decoded = nip19.decode(s);
+    if (decoded.type === "nsec" && decoded.data instanceof Uint8Array && decoded.data.length === 32) {
+      return decoded.data;
+    }
+  }
+  throw new Error("Invalid Nostr secret key (expected nsec1... or 64-hex)");
+}
 
 export const DEFAULT_TRUSTED_AUTHORS = ["msuiche", "voidasi"];
 export const DEFAULT_SEARCH_QUERIES = [
