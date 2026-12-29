@@ -456,7 +456,10 @@ export async function syncHfPatches(options = {}) {
       if (!res.accepted) {
         throw new Error(`all relays rejected event ${ev.id}`);
       }
-      return { eventId: ev.id, pubkey: ev.pubkey, relaysAccepted: res.successes.length };
+      const relaysAccepted = Array.isArray(res.results)
+        ? res.results.filter((r) => r?.accepted || r?.ok).length
+        : relays.length;
+      return { eventId: ev.id, pubkey: ev.pubkey, relaysAccepted };
     };
   };
 
