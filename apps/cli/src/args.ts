@@ -39,6 +39,9 @@ export function parseArgs(
     "no-startup",
     "no-cross-seed",
     "uninstall",
+    "no-open",
+    "show",
+    "reveal",
     "help",
   ]),
 ): ParsedArgs {

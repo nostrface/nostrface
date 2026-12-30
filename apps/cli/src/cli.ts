@@ -49,11 +49,12 @@ import { runHfProxyServer } from "./hf-proxy.js";
 import { runSeed } from "./seed.js";
 import { runSeedHfCache } from "./seed-hf-cache.js";
 import { runCrossSeed } from "./cross-seed.js";
-import { defaultConfigPath, parseDiskSize, runPledge } from "./pledge.js";
+import { parseDiskSize, runPledge } from "./pledge.js";
 import { runModel, type RuntimeChoice } from "./run.js";
 import { runScrape } from "./scrape.js";
 import { runImport, type ImportSource } from "./import.js";
 import { runProfile } from "./profile.js";
+import { requireSigningKey, resolveNsec, runKeyCommand, runLoginCommand } from "./key.js";
 import {
   runPatchApply,
   runPatchExport,
@@ -65,7 +66,7 @@ import type { SeedPolicy } from "./download.js";
 import type { EngineKind, EngineOptions } from "./engine/types.js";
 import { parseDuration } from "@nostrface/relay/scrape";
 import { writeFile } from "node:fs/promises";
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, flag, flagAll, hasFlag, relayList, type ParsedArgs } from "./args.js";
@@ -84,7 +85,7 @@ function wotOptions(args: ParsedArgs): CliSocialGraphOptions {
   }
   return {
     root: flag(args, "root"),
-    nsec: flag(args, "nsec") ?? envNsec(),
+    nsec: resolveNsec({ nsec: flag(args, "nsec"), nsecFile: flag(args, "nsec-file") })?.nsec,
     maxDistance,
     includeOvermuted: hasFlag(args, "include-overmuted"),
     disabled: hasFlag(args, "no-wot"),
@@ -210,10 +211,6 @@ function envRelays(): string[] {
     .filter(Boolean);
 }
 
-function envNsec(): string | undefined {
-  return process.env.NF_NSEC ?? process.env.OW_NSEC;
-}
-
 /** Default local output folder for `nf pull <org/name>` when `--dir` is omitted. */
 export function defaultPullDir(modelId: string): string {
   const parts = modelId
@@ -246,13 +243,15 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   switch (cmd) {
+    case "login":
+      return await runLoginCommand(args);
+    case "key":
+      return await runKeyCommand(args);
     case "publish": {
       const fromHf = flag(args, "from-hf");
       const dir = args.positional[0];
       if (!dir && !fromHf) throw new Error(USAGE);
       const modelId = flag(args, "id");
-      const nsec = flag(args, "nsec") ?? envNsec();
-      if (dir && !nsec) throw new Error("publish: --nsec nsec1... or NF_NSEC env is required");
       const typeFlag = flag(args, "type") ?? (hasFlag(args, "dataset") ? "dataset" : undefined);
       if (typeFlag !== undefined && typeFlag !== "model" && typeFlag !== "dataset") {
         throw new Error("publish: --type must be model or dataset");
@@ -310,6 +309,7 @@ export async function main(argv: string[]): Promise<number> {
       if (leechers !== undefined && (!/^\d+$/.test(leechers) || leechers === "true")) {
         throw new Error("publish: --leechers must be a non-negative integer");
       }
+      const nsec = (await requireSigningKey(args, "publish")).nsec;
       const relays = relayList(args);
       const flatWebSeeds = flagAll(args, "flat-webseed");
       if (hf?.webSeed && !hasFlag(args, "no-hf-webseed")) flatWebSeeds.push(hf.webSeed);
@@ -484,7 +484,9 @@ export async function main(argv: string[]): Promise<number> {
       const cacheDir = args.positional[0] ?? flag(args, "cache-dir");
       const publish = hasFlag(args, "publish");
       const dryRun = hasFlag(args, "dry-run");
-      const nsec = flag(args, "nsec") ?? envNsec();
+      const nsec = publish && !dryRun
+        ? (await requireSigningKey(args, "seed-hf-cache")).nsec
+        : resolveNsec({ nsec: flag(args, "nsec"), nsecFile: flag(args, "nsec-file") })?.nsec;
       const typeFlag = flag(args, "type") ?? (hasFlag(args, "dataset") ? "dataset" : undefined);
       if (typeFlag !== undefined && typeFlag !== "model" && typeFlag !== "dataset") {
         throw new Error("seed-hf-cache: --type must be model or dataset");
@@ -607,8 +609,7 @@ export async function main(argv: string[]): Promise<number> {
       const modelId = args.positional[0];
       if (!all && !modelId) throw new Error("scrape: usage: ow scrape <org/name> | --all");
       const publish = hasFlag(args, "publish");
-      const nsec = flag(args, "nsec") ?? envNsec();
-      if (publish && !nsec) throw new Error("scrape: --publish requires --nsec nsec1... or NF_NSEC env");
+      const nsec = publish ? (await requireSigningKey(args, "scrape")).nsec : undefined;
       const relays = relayList(args);
       return await runScrape(
         {
@@ -649,6 +650,10 @@ export async function main(argv: string[]): Promise<number> {
         throw new Error("import: --min-seeders must be a non-negative integer");
       }
       const relays = relayList(args);
+      const dryRun = hasFlag(args, "dry-run");
+      const nsec = dryRun
+        ? resolveNsec({ nsec: flag(args, "nsec"), nsecFile: flag(args, "nsec-file") })?.nsec
+        : (await requireSigningKey(args, "import")).nsec;
       return await runImport(
         {
           source,
@@ -659,12 +664,12 @@ export async function main(argv: string[]): Promise<number> {
           withHealth: hasFlag(args, "with-health"),
           scrape: hasFlag(args, "scrape"),
           scrapeTimeoutMs: durationFlag(args, "timeout"),
-          dryRun: hasFlag(args, "dry-run"),
+          dryRun,
           force: hasFlag(args, "force"),
           file: flag(args, "file"),
           url: flag(args, "url"),
           relays: relays.length > 0 ? relays : envRelays(),
-          nsec: flag(args, "nsec") ?? envNsec(),
+          nsec,
         },
         (s) => process.stdout.write(s),
       );
@@ -689,8 +694,7 @@ export async function main(argv: string[]): Promise<number> {
     case "comment": {
       const modelId = args.positional[0];
       if (!modelId) throw new Error(USAGE);
-      const nsec = flag(args, "nsec") ?? envNsec();
-      if (!nsec) throw new Error("comment: --nsec nsec1... or NF_NSEC env is required");
+      const nsec = (await requireSigningKey(args, "comment")).nsec;
       const relays = relayList(args);
       return await runComment(
         {
@@ -707,8 +711,7 @@ export async function main(argv: string[]): Promise<number> {
     case "seed-status": {
       const modelId = args.positional[0];
       if (!modelId) throw new Error(USAGE);
-      const nsec = flag(args, "nsec") ?? envNsec();
-      if (!nsec) throw new Error("seed-status: --nsec nsec1... or NF_NSEC env is required");
+      const nsec = (await requireSigningKey(args, "seed-status")).nsec;
       const relays = relayList(args);
       return await runSeedStatus(
         {
@@ -727,8 +730,7 @@ export async function main(argv: string[]): Promise<number> {
     case "report": {
       const modelId = args.positional[0];
       if (!modelId) throw new Error(USAGE);
-      const nsec = flag(args, "nsec") ?? envNsec();
-      if (!nsec) throw new Error("report: --nsec nsec1... or NF_NSEC env is required");
+      const nsec = (await requireSigningKey(args, "report")).nsec;
       const relays = relayList(args);
       return await runReport(
         {
@@ -835,15 +837,10 @@ export async function main(argv: string[]): Promise<number> {
         if (!file) {
           throw new Error("patch publish: usage: nf patch publish <file.safetensors|file.gguf|file.zlib> [--base <org/model>] [--title T] [--summary S] [--relays ...] [--nsec ...]");
         }
-        let resolvedNsec = flag(args, "nsec") ?? envNsec();
-        if (!resolvedNsec) {
-          try {
-            const raw = readFileSync(path.join(path.dirname(defaultConfigPath()), "nkey"), "utf8").trim();
-            if (raw) resolvedNsec = raw;
-          } catch {
-            // no saved nkey
-          }
-        }
+        const dryRun = hasFlag(args, "dry-run");
+        const resolvedNsec = dryRun
+          ? resolveNsec({ nsec: flag(args, "nsec"), nsecFile: flag(args, "nsec-file") })?.nsec
+          : (await requireSigningKey(args, "patch publish")).nsec;
         return await runPatchPublish({
           file,
           baseModelId,
@@ -851,7 +848,7 @@ export async function main(argv: string[]): Promise<number> {
           baseInfoHashHex: flag(args, "infohash") ?? flag(args, "x"),
           summary: flag(args, "summary") ?? flag(args, "content"),
           tags: flagAll(args, "tag"),
-          dryRun: hasFlag(args, "dry-run"),
+          dryRun,
           relays: effectiveRelays,
           nsec: resolvedNsec,
         });
@@ -898,7 +895,8 @@ export async function main(argv: string[]): Promise<number> {
               "wss://relay3.nostrface.co",
             ];
       const result = await runProfile({
-        nsec: flag(args, "nsec") ?? envNsec(),
+        nsec: flag(args, "nsec"),
+        nsecFile: flag(args, "nsec-file"),
         keyFile: flag(args, "key-file"),
         relays: effectiveRelays,
         show: hasFlag(args, "show"),

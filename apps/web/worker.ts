@@ -924,7 +924,7 @@ const HTML_CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
-  "connect-src 'self' wss: https:",
+  "connect-src 'self' wss: https: http://127.0.0.1:*",
   "worker-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'self'",
@@ -3502,6 +3502,7 @@ export default {
       "/persistence",
       "/mirrors",
       "/mirror",
+      "/cli-auth",
       "/archive",
       "/publish",
       "/cli",
@@ -3734,6 +3735,11 @@ export default {
       pageDesc =
         "Every NostrFace web mirror (.co, .cx, Codeberg Pages, Tor .onion v3, Nsite/Blossom), Nostr relay, code forge, and zero-website escape hatch.";
       pageCanonical = "https://nostrface.co/mirrors";
+      fallbackHtml = renderHomeSsr(stats, ssrOpts);
+    } else if (cleanPath === "/cli-auth") {
+      pageTitle = "Link NostrFace CLI — NostrFace";
+      pageDesc = "Link your browser NostrFace key to your local nf CLI via loopback 127.0.0.1.";
+      pageCanonical = "https://nostrface.co/cli-auth";
       fallbackHtml = renderHomeSsr(stats, ssrOpts);
     } else if (cleanPath === "/privacy") {
       pageTitle = "Privacy Policy — NostrFace";

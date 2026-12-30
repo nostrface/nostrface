@@ -4,10 +4,16 @@
  */
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, type Event } from "nostr-tools";
 import { RelayPool } from "@nostrface/core/node";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { decodeSecretKey } from "./nsec.js";
+import {
+  defaultLegacyPublisherKeyPath,
+  defaultNkeyPath,
+  resolveNsec,
+  writeSecretKeyFile,
+} from "./key.js";
 
 export const NIP_A3_KIND = 10133;
 
@@ -144,28 +150,39 @@ export function resolvePublisherKeyPath(explicit?: string): string {
 
 export function loadOrCreateProfileSecretKey(opts: {
   nsec?: string;
+  nsecFile?: string;
   keyFile?: string;
 }): { sk: Uint8Array; created: boolean; keyPath: string | null } {
-  const envOrFlag = opts.nsec?.trim() || process.env.NF_NSEC?.trim() || process.env.OW_NSEC?.trim();
-  if (envOrFlag) {
-    return { sk: decodeSecretKey(envOrFlag), created: false, keyPath: null };
+  const explicitKeyFile = opts.keyFile?.trim();
+  if (explicitKeyFile) {
+    const resolved = resolveNsec({ nsec: opts.nsec, nsecFile: opts.nsecFile });
+    if (resolved && (resolved.source === "flag" || resolved.source === "nsec-file" || resolved.source === "env")) {
+      return { sk: resolved.secret, created: false, keyPath: resolved.path };
+    }
+    if (existsSync(explicitKeyFile)) {
+      const raw = readFileSync(explicitKeyFile, "utf8").trim();
+      if (!raw) throw new Error(`profile: key file ${explicitKeyFile} is empty`);
+      return { sk: decodeSecretKey(raw), created: false, keyPath: explicitKeyFile };
+    }
+    const sk = generateSecretKey();
+    writeSecretKeyFile(explicitKeyFile, sk);
+    return { sk, created: true, keyPath: explicitKeyFile };
   }
-  const keyPath = resolvePublisherKeyPath(opts.keyFile);
-  if (existsSync(keyPath)) {
-    const raw = readFileSync(keyPath, "utf8").trim();
-    if (!raw) throw new Error(`profile: key file ${keyPath} is empty`);
-    return { sk: decodeSecretKey(raw), created: false, keyPath };
+
+  const resolved = resolveNsec({ nsec: opts.nsec, nsecFile: opts.nsecFile });
+  if (resolved) {
+    return { sk: resolved.secret, created: false, keyPath: resolved.path };
   }
+  const legacy = defaultLegacyPublisherKeyPath();
+  if (existsSync(legacy)) {
+    const raw = readFileSync(legacy, "utf8").trim();
+    if (!raw) throw new Error(`profile: key file ${legacy} is empty`);
+    return { sk: decodeSecretKey(raw), created: false, keyPath: legacy };
+  }
+  const nkeyPath = defaultNkeyPath();
   const sk = generateSecretKey();
-  const dir = path.dirname(keyPath);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(keyPath, `${nip19.nsecEncode(sk)}\n`, { mode: 0o600 });
-  try {
-    chmodSync(keyPath, 0o600);
-  } catch {
-    /* non-posix */
-  }
-  return { sk, created: true, keyPath };
+  writeSecretKeyFile(nkeyPath, sk);
+  return { sk, created: true, keyPath: nkeyPath };
 }
 
 export function mergeKind0Metadata(
@@ -211,6 +228,7 @@ export function buildNipA3Tags(existingTags: readonly string[][] | null, xmrAddr
 
 export interface ProfileRunOptions {
   nsec?: string;
+  nsecFile?: string;
   keyFile?: string;
   relays: string[];
   show?: boolean;
@@ -256,6 +274,7 @@ export async function runProfile(opts: ProfileRunOptions): Promise<ProfileRunRes
 
   const { sk, created, keyPath } = loadOrCreateProfileSecretKey({
     nsec: opts.nsec,
+    nsecFile: opts.nsecFile,
     keyFile: opts.keyFile,
   });
   const pubkey = getPublicKey(sk);

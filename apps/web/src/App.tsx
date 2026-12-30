@@ -33,6 +33,7 @@ const Cli = lazy(() => import("./pages/Cli"));
 const Guides = lazy(() => import("./pages/Guides"));
 const Persistence = lazy(() => import("./pages/Persistence"));
 const Mirrors = lazy(() => import("./pages/Mirrors"));
+const CliAuth = lazy(() => import("./pages/CliAuth"));
 const Privacy = lazy(() => import("./pages/Privacy"));
 const Terms = lazy(() => import("./pages/Terms"));
 const Donate = lazy(() => import("./pages/Donate"));
@@ -145,6 +146,7 @@ export default function App() {
             <Route path="/persistence" element={<Persistence />} />
             <Route path="/mirrors" element={<Mirrors />} />
             <Route path="/mirror" element={<Navigate to="/mirrors" replace />} />
+            <Route path="/cli-auth" element={<CliAuth />} />
             <Route path="/archive" element={<Archive />} />
             <Route path="/publish" element={<Publish />} />
             <Route path="/cli" element={<Cli />} />

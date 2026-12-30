@@ -28,6 +28,8 @@ export const USAGE = [
   "  wot <action>           Manage local Web-of-Trust follow/mute graph",
   "",
   "Publish & Patch:",
+  "  login                  Link your browser NostrFace key to this CLI (loopback)",
+  "  key <subcmd>           Manage saved nsec (show|login|generate|import|clear)",
   "  publish <dir>          Hash, create .torrent, and publish to Nostr",
   "  profile [options]      Set name, Lightning Zap (lud16) & Monero Xap (XMR)",
   "  patch <subcmd>         Inspect, list, publish, export, or apply patches",
@@ -52,6 +54,37 @@ export function hasHelpFlag(rest: string[]): boolean {
 }
 
 const COMMAND_HELP: Record<string, string> = {
+  login: `nf login — Link your browser NostrFace key to this CLI (loopback 127.0.0.1)
+
+Usage:
+  nf login [options]
+
+Options:
+  --origin <url>           Web origin to open (default: https://nostrface.co)
+  --no-open                Print the link without launching a browser
+  --json                   Print machine-readable JSON output
+
+Examples:
+  nf login
+  nf login --origin https://nostrface.cx --no-open`,
+
+  key: `nf key — Manage your local Nostr signing key (~/.config/nostrface/nkey)
+
+Usage:
+  nf key [show|login|generate|import|clear] [options]
+
+Subcommands:
+  show [--reveal]          Show active npub, pubkey, source, and key file path
+  login                    Link browser key via loopback handshake (same as nf login)
+  generate [--force]       Generate a fresh secp256k1 key (chmod 600)
+  import [--nsec-file P]   Import nsec1... from file, stdin, or prompt
+  clear                    Remove saved ~/.config/nostrface/nkey
+
+Examples:
+  nf key
+  nf key generate
+  nf key import --nsec-file ./my.nsec`,
+
   pull: `nf pull — Download a model or dataset (alias: download)
 
 Usage:
