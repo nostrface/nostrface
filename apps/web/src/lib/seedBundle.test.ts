@@ -66,7 +66,26 @@ describe("buildZipArchive & buildVolunteerSetupZip", () => {
     expect(dv.getUint16(zip.byteLength - 12, true)).toBe(2); // total entries
   });
 
-  it("bundles README, magnets.txt, pledge-plan.json, and launchers", () => {
+  it("allocates sparse partial-piece slices of oversized frontier models when enabled", () => {
+    const items = [
+      makeItem(1, { totalSize: 476_000_000_000, seeders: 1 }), // 476 GB flagship
+      makeItem(2, { totalSize: 10_000_000_000, seeders: 1 }),
+    ];
+    const plan = allocateVolunteerSlice(items, {
+      budgetBytes: 25_000_000_000,
+      scope: "endangered",
+      seed: 7,
+      includePartialSlices: true,
+    });
+    expect(plan.pieceSliceCount).toBe(1);
+    expect(plan.used).toBeLessThanOrEqual(25_000_000_000);
+    const slice = plan.assignments.find((a) => a.mode === "piece-slice");
+    expect(slice).toBeDefined();
+    expect(slice!.assignedBytes).toBeGreaterThanOrEqual(4_000_000_000);
+    expect(slice!.assignedBytes).toBeLessThan(25_000_000_000);
+  });
+
+  it("bundles README, volunteer.py, magnets.txt, pledge-plan.json, and launchers", () => {
     const items = [makeItem(1), makeItem(2)];
     const zip = buildVolunteerSetupZip({
       budgetLabel: "25 GB",
@@ -78,6 +97,9 @@ describe("buildZipArchive & buildVolunteerSetupZip", () => {
     });
     const text = new TextDecoder("latin1").decode(zip);
     expect(text).toContain("README.txt");
+    expect(text).toContain("volunteer.py");
+    expect(text).toContain("# /// script");
+    expect(text).toContain("storage_mode_sparse");
     expect(text).toContain("magnets.txt");
     expect(text).toContain("pledge-plan.json");
     expect(text).toContain("start-seeding.sh");

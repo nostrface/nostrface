@@ -4,6 +4,7 @@
  * no coordinator server, no tracking token, works offline/Tor/Nsite).
  */
 import { DEFAULT_TRACKERS } from "@nostrface/core";
+import { buildVolunteerPy } from "./volunteerScript";
 
 export type VolunteerScope = "endangered" | "flagships" | "datasets" | "all";
 
@@ -20,8 +21,17 @@ export interface VolunteerCandidate {
   formats?: string[];
 }
 
+export interface AllocatedAssignment<T extends VolunteerCandidate = VolunteerCandidate> {
+  candidate: T;
+  mode: "whole" | "piece-slice";
+  /** Bytes assigned to this volunteer (equals totalSize for whole, subset for piece-slice). */
+  assignedBytes: number;
+  /** Deterministic slot index for non-overlapping sparse piece windows. */
+  slot?: number;
+}
+
 export interface CategorySlice {
-  id: "endangered-models" | "webseed-models" | "flagships" | "datasets";
+  id: "piece-slices" | "endangered-models" | "webseed-models" | "flagships" | "datasets";
   label: string;
   bytes: number;
   count: number;
@@ -30,12 +40,14 @@ export interface CategorySlice {
 
 export interface VolunteerPlan<T extends VolunteerCandidate = VolunteerCandidate> {
   selected: T[];
+  assignments: AllocatedAssignment<T>[];
   selectedHashes: Set<string>;
   used: number;
   budgetBytes: number;
   pct: number;
   categories: CategorySlice[];
   oversizedFlagships: number;
+  pieceSliceCount: number;
 }
 
 /** Fast deterministic PRNG (Mulberry32) for reproducible per-slice anti-herd shuffles. */
@@ -63,9 +75,10 @@ export function allocateVolunteerSlice<T extends VolunteerCandidate>(
     scope: VolunteerScope;
     seed: number;
     maxItems?: number;
+    includePartialSlices?: boolean;
   },
 ): VolunteerPlan<T> {
-  const { budgetBytes, scope, seed, maxItems = 48 } = opts;
+  const { budgetBytes, scope, seed, maxItems = 48, includePartialSlices = false } = opts;
 
   const eligible = allRows.filter((r) => {
     if (r.totalSize <= 0) return false;
@@ -75,52 +88,89 @@ export function allocateVolunteerSlice<T extends VolunteerCandidate>(
     return r.seeders <= 5;
   });
 
-  const oversizedFlagships = eligible.filter(
+  const oversizedCandidates = eligible.filter(
     (r) => r.type === "model" && r.totalSize > budgetBytes && r.seeders <= 2,
-  ).length;
+  );
+  const oversizedFlagships = oversizedCandidates.length;
 
   // Compute weighted random priority (Efraimidis-Spirakis exponential key: -ln(u) / weight)
   // Higher weight = lower key = picked earlier. Endangered 1-2 seeder swarms get highest priority.
   const rand = mulberry32(seed || 1);
-  const scored = eligible
-    .filter((r) => r.totalSize <= budgetBytes)
-    .map((item) => {
-      const seederWeight = 1 / Math.pow(Math.max(0, item.seeders) + 1, 2);
-      const urgencyBoost =
-        item.seeders >= 1 && item.seeders <= 2
-          ? 3.0 // 1-2 seeders: closest to dying -> rescue first
-          : item.seeders === 0
-            ? 1.5
-            : 0.6;
-      const scopeBoost =
-        scope === "flagships" && item.totalSize >= FLAGSHIP_THRESHOLD_BYTES
-          ? 2.5
-          : scope === "datasets" && item.type === "dataset"
-            ? 2.0
-            : 1.0;
-      const leecherBoost = item.leechers > 0 ? 1 + Math.min(2, item.leechers * 0.25) : 1;
-      const weight = Math.max(1e-6, seederWeight * urgencyBoost * scopeBoost * leecherBoost);
-      const u = Math.max(1e-9, rand());
-      const key = -Math.log(u) / weight;
-      return { item, key };
-    })
-    .sort((a, b) => a.key - b.key);
+  const scoreItem = (item: T) => {
+    const seederWeight = 1 / Math.pow(Math.max(0, item.seeders) + 1, 2);
+    const urgencyBoost =
+      item.seeders >= 1 && item.seeders <= 2
+        ? 3.0 // 1-2 seeders: closest to dying -> rescue first
+        : item.seeders === 0
+          ? 1.5
+          : 0.6;
+    const scopeBoost =
+      scope === "flagships" && item.totalSize >= FLAGSHIP_THRESHOLD_BYTES
+        ? 2.5
+        : scope === "datasets" && item.type === "dataset"
+          ? 2.0
+          : 1.0;
+    const leecherBoost = item.leechers > 0 ? 1 + Math.min(2, item.leechers * 0.25) : 1;
+    const weight = Math.max(1e-6, seederWeight * urgencyBoost * scopeBoost * leecherBoost);
+    const u = Math.max(1e-9, rand());
+    return -Math.log(u) / weight;
+  };
 
   let used = 0;
   const selected: T[] = [];
+  const assignments: AllocatedAssignment<T>[] = [];
   const selectedHashes = new Set<string>();
+  let pieceSliceCount = 0;
+
+  // Optional sparse partial-piece slices for giant frontier models that exceed the user's whole-file budget
+  if (includePartialSlices && oversizedCandidates.length > 0 && budgetBytes >= 10_000_000_000) {
+    const sliceCapBytes = Math.floor(budgetBytes * (scope === "flagships" ? 0.85 : 0.45));
+    const maxSlices = scope === "flagships" ? 3 : 2;
+    const perSliceBytes = Math.max(
+      4_000_000_000,
+      Math.min(50_000_000_000, Math.floor(sliceCapBytes / maxSlices)),
+    );
+    const rankedBig = oversizedCandidates
+      .map((item) => ({ item, key: scoreItem(item) }))
+      .sort((a, b) => a.key - b.key);
+
+    for (const { item } of rankedBig) {
+      if (pieceSliceCount >= maxSlices || selected.length >= maxItems) break;
+      const sliceBytes = Math.min(perSliceBytes, budgetBytes - used);
+      if (sliceBytes < 4_000_000_000) break;
+      const slot = Math.floor(rand() * 1024);
+      selected.push(item);
+      selectedHashes.add(item.infoHashHex.toLowerCase());
+      assignments.push({ candidate: item, mode: "piece-slice", assignedBytes: sliceBytes, slot });
+      used += sliceBytes;
+      pieceSliceCount += 1;
+    }
+  }
+
+  const scored = eligible
+    .filter((r) => r.totalSize <= budgetBytes && !selectedHashes.has(r.infoHashHex.toLowerCase()))
+    .map((item) => ({ item, key: scoreItem(item) }))
+    .sort((a, b) => a.key - b.key);
 
   for (const { item } of scored) {
     if (selected.length >= maxItems) break;
     if (used + item.totalSize <= budgetBytes) {
       selected.push(item);
       selectedHashes.add(item.infoHashHex.toLowerCase());
+      assignments.push({ candidate: item, mode: "whole", assignedBytes: item.totalSize });
       used += item.totalSize;
     }
   }
 
   // Category mix breakdown
   const buckets: Record<CategorySlice["id"], CategorySlice> = {
+    "piece-slices": {
+      id: "piece-slices",
+      label: "Frontier piece slices (sparse)",
+      bytes: 0,
+      count: 0,
+      colorClass: "bg-primary",
+    },
     flagships: {
       id: "flagships",
       label: "Frontier models (≥50 GB)",
@@ -151,18 +201,22 @@ export function allocateVolunteerSlice<T extends VolunteerCandidate>(
     },
   };
 
-  for (const s of selected) {
-    if (s.type === "dataset") {
-      buckets.datasets.bytes += s.totalSize;
+  for (const a of assignments) {
+    const s = a.candidate;
+    if (a.mode === "piece-slice") {
+      buckets["piece-slices"].bytes += a.assignedBytes;
+      buckets["piece-slices"].count += 1;
+    } else if (s.type === "dataset") {
+      buckets.datasets.bytes += a.assignedBytes;
       buckets.datasets.count += 1;
     } else if (s.totalSize >= FLAGSHIP_THRESHOLD_BYTES) {
-      buckets.flagships.bytes += s.totalSize;
+      buckets.flagships.bytes += a.assignedBytes;
       buckets.flagships.count += 1;
     } else if (s.seeders >= 1 && s.seeders <= 2) {
-      buckets["endangered-models"].bytes += s.totalSize;
+      buckets["endangered-models"].bytes += a.assignedBytes;
       buckets["endangered-models"].count += 1;
     } else {
-      buckets["webseed-models"].bytes += s.totalSize;
+      buckets["webseed-models"].bytes += a.assignedBytes;
       buckets["webseed-models"].count += 1;
     }
   }
@@ -175,12 +229,14 @@ export function allocateVolunteerSlice<T extends VolunteerCandidate>(
 
   return {
     selected,
+    assignments,
     selectedHashes,
     used,
     budgetBytes,
     pct,
     categories,
     oversizedFlagships,
+    pieceSliceCount,
   };
 }
 
@@ -300,17 +356,42 @@ export function buildZipArchive(entries: readonly ZipEntryInput[]): Uint8Array {
   return out;
 }
 
+function uploadCapToKib(uploadCap: string): number {
+  const m = uploadCap.trim().toUpperCase().match(/^(\d+(?:\.\d+)?)\s*([KMGT])?$/);
+  if (!m) return 0;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const u = m[2] || "K";
+  if (u === "M") return Math.round(n * 1024);
+  if (u === "G") return Math.round(n * 1024 * 1024);
+  return Math.round(n);
+}
+
 export function buildVolunteerSetupZip(opts: {
   budgetLabel: string;
   cliArg: string;
   uploadCap: string;
   scope: VolunteerScope;
   items: readonly VolunteerCandidate[];
+  assignments?: readonly AllocatedAssignment[];
   relays: readonly string[];
 }): Uint8Array {
   const { budgetLabel, cliArg, uploadCap, scope, items, relays } = opts;
+  const resolvedAssignments: readonly AllocatedAssignment[] =
+    opts.assignments && opts.assignments.length > 0
+      ? opts.assignments
+      : items.map((candidate) => ({
+          candidate,
+          mode: "whole" as const,
+          assignedBytes: candidate.totalSize,
+        }));
+
   const limitFlag = uploadCap === "unlimited" ? "" : ` --upload-limit ${uploadCap}`;
-  const magnetsTxt = items.map((i) => i.magnetUri).join("\n") + "\n";
+  const wholeOnly = resolvedAssignments.filter((a) => a.mode === "whole");
+  const magnetsTxt =
+    (wholeOnly.length > 0 ? wholeOnly : resolvedAssignments)
+      .map((a) => a.candidate.magnetUri)
+      .join("\n") + "\n";
 
   const planJson = JSON.stringify(
     {
@@ -320,20 +401,25 @@ export function buildVolunteerSetupZip(opts: {
       scope,
       relays,
       trackers: DEFAULT_TRACKERS,
-      count: items.length,
-      totalBytes: items.reduce((s, i) => s + i.totalSize, 0),
-      assignments: items.map((i) => ({
-        modelId: i.modelId,
-        type: i.type,
-        infoHashHex: i.infoHashHex,
-        totalSize: i.totalSize,
-        seedersAtGeneration: i.seeders,
-        magnetUri: i.magnetUri,
+      count: resolvedAssignments.length,
+      totalBytes: resolvedAssignments.reduce((s, a) => s + a.assignedBytes, 0),
+      assignments: resolvedAssignments.map((a) => ({
+        modelId: a.candidate.modelId,
+        type: a.candidate.type,
+        mode: a.mode,
+        infoHashHex: a.candidate.infoHashHex,
+        totalSize: a.candidate.totalSize,
+        sliceBytes: a.assignedBytes,
+        ...(a.slot !== undefined ? { slot: a.slot } : {}),
+        seedersAtGeneration: a.candidate.seeders,
+        magnetUri: a.candidate.magnetUri,
       })),
     },
     null,
     2,
   );
+
+  const volunteerPy = buildVolunteerPy(uploadCapToKib(uploadCap));
 
   const shLines = [
     "#!/usr/bin/env bash",
@@ -344,43 +430,57 @@ export function buildVolunteerSetupZip(opts: {
     "  curl -fsSL https://nostrface.co/install.sh | sh",
     '  export PATH="$HOME/.local/bin:$PATH"',
     "fi",
-    `echo "Starting NostrFace volunteer rescue (${items.length} archives, budget ${budgetLabel})..."`,
+    `echo "Starting NostrFace volunteer rescue (${resolvedAssignments.length} archives, budget ${budgetLabel})..."`,
     `exec nf pledge --disk ${cliArg}${limitFlag}`,
     "",
   ].join("\n");
 
   const ps1Lines = [
     "$ErrorActionPreference = 'Stop'",
-    `Write-Host "Starting NostrFace volunteer rescue (${items.length} archives, budget ${budgetLabel})..."`,
+    `Write-Host "Starting NostrFace volunteer rescue (${resolvedAssignments.length} archives, budget ${budgetLabel})..."`,
     `nf pledge --disk ${cliArg}${limitFlag}`,
     "",
   ].join("\r\n");
 
+  const partialNote = resolvedAssignments.some((a) => a.mode === "piece-slice")
+    ? "  (Includes sparse partial-piece slices of 100 GB+ frontier models — use Option A!)"
+    : "";
+
   const readme = [
-    `NostrFace Volunteer Storage Bundle (${budgetLabel} · ${items.length} archives)`,
+    `NostrFace Volunteer Storage Bundle (${budgetLabel} · ${resolvedAssignments.length} assignments)`,
     "================================================================",
     "",
-    "Option A — qBittorrent / Transmission (zero CLI):",
-    "  1. Open magnets.txt and copy all lines.",
-    "  2. In qBittorrent: File -> Add Torrent Link -> paste all lines -> Download & Seed.",
+    "Option A — Zero-install Python helper (supports exact slice + sparse partial pieces):",
+    partialNote,
+    "  1. Install uv (https://docs.astral.sh/uv/) if not installed.",
+    "  2. Inspect your slice:  uv run volunteer.py",
+    "  3. Start seeding:       uv run volunteer.py --start",
     "",
-    "Option B — Automated nf CLI (SHA-256 verified + auto-replaces healthy swarms):",
+    "Option B — Automated nf CLI (auto-installs nf + auto-replaces healthy swarms):",
     "  macOS / Linux:  bash start-seeding.sh",
     "  Windows:        .\\start-seeding.ps1",
     "",
+    "Option C — qBittorrent / Transmission (whole archives, zero CLI):",
+    "  1. Open magnets.txt and copy all lines.",
+    "  2. In qBittorrent: File -> Add Torrent Link -> paste -> Download & Seed.",
+    "",
     "Privacy & Safety Notes:",
-    "  - Every file is SHA-256 verified against signed Nostr kind:2003 manifests.",
+    "  - Every archive/piece is SHA-256 / BEP-52 verified against signed Nostr kind:2003 manifests.",
+    "  - volunteer.py rejects private torrents and symlinks before downloading payload bytes.",
     "  - BitTorrent peers can see your IP address; use a VPN or `nf --proxy` if you want IP privacy.",
     "  - No tracking token or account is embedded in this ZIP.",
     "",
     "Mirrors: https://nostrface.co/mirrors  |  https://nostrface.cx/mirrors",
     "",
-  ].join("\n");
+  ]
+    .filter((l, idx) => !(idx === 4 && !l))
+    .join("\n");
 
   return buildZipArchive([
     { name: "README.txt", content: readme },
-    { name: "magnets.txt", content: magnetsTxt },
+    { name: "volunteer.py", content: volunteerPy, executable: true },
     { name: "pledge-plan.json", content: planJson + "\n" },
+    { name: "magnets.txt", content: magnetsTxt },
     { name: "start-seeding.sh", content: shLines, executable: true },
     { name: "start-seeding.ps1", content: ps1Lines },
   ]);

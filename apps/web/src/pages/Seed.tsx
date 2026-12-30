@@ -77,7 +77,7 @@ const DISK_DETENTS: readonly DiskDetent[] = [
   { gb: 4096, label: "4 TB", cliArg: "4T", tagline: "Heavy archival guardian" },
 ] as const;
 
-type JoinMode = "pledge" | "qbittorrent" | "cross-seed" | "docker";
+type JoinMode = "pledge" | "uv" | "qbittorrent" | "cross-seed" | "docker";
 type UploadCap = "2M" | "5M" | "20M" | "unlimited";
 type QueueTab = "budget" | "endangered" | "webseed";
 
@@ -202,6 +202,7 @@ export default function Seed() {
     Math.max(1, Math.floor(Math.random() * 0x7fffffff)),
   );
   const [joinMode, setJoinMode] = useState<JoinMode>("pledge");
+  const [includePartialSlices, setIncludePartialSlices] = useState<boolean>(true);
   const [uploadCap, setUploadCap] = useState<UploadCap>("5M");
   const [includeCrossSeed, setIncludeCrossSeed] = useState<boolean>(true);
   const [queueTab, setQueueTab] = useState<QueueTab>("budget");
@@ -440,12 +441,13 @@ export default function Seed() {
       scope,
       seed: sliceSeed,
       maxItems: 48,
+      includePartialSlices: joinMode === "uv" && includePartialSlices,
     });
     return {
       ...allocated,
       selectedRows: allocated.selected.map((s) => s.row),
     };
-  }, [volunteerCandidates, currentDetent, scope, sliceSeed]);
+  }, [volunteerCandidates, currentDetent, scope, sliceSeed, joinMode, includePartialSlices]);
 
   const downloadSetupZip = useCallback(() => {
     if (plan.selected.length === 0) return;
@@ -455,6 +457,7 @@ export default function Seed() {
       uploadCap,
       scope,
       items: plan.selected,
+      assignments: plan.assignments,
       relays: loadRelays(),
     });
     const blob = new Blob([zipBytes.buffer as ArrayBuffer], { type: "application/zip" });
@@ -478,6 +481,9 @@ export default function Seed() {
   );
 
   const generatedCmd = useMemo(() => {
+    if (joinMode === "uv") {
+      return "uv run volunteer.py --start";
+    }
     const limitFlag = uploadCap === "unlimited" ? "" : ` --upload-limit ${uploadCap}`;
     if (joinMode === "cross-seed") {
       return `nf cross-seed --auto${limitFlag}`;
@@ -788,20 +794,33 @@ export default function Seed() {
 
             {/* Honest Safety / Oversized Flagships Note */}
             <p className="font-mono text-[11px] text-ink-faint leading-relaxed">
-              {plan.oversizedFlagships > 0 && (
+              {plan.pieceSliceCount > 0 ? (
+                <>
+                  Includes <strong className="text-ink">{plan.pieceSliceCount}</strong> sparse
+                  partial-piece slice{plan.pieceSliceCount === 1 ? "" : "s"} of oversized frontier
+                  models via <code className="text-ink-dim">volunteer.py</code>.{" "}
+                </>
+              ) : plan.oversizedFlagships > 0 ? (
                 <>
                   {plan.oversizedFlagships.toLocaleString()} larger endangered model
-                  {plan.oversizedFlagships === 1 ? "" : "s"} exceed {currentDetent.label} (raise
-                  budget to include whole frontier checkpoints).{" "}
+                  {plan.oversizedFlagships === 1 ? "" : "s"} exceed {currentDetent.label} (switch to{" "}
+                  <button
+                    type="button"
+                    onClick={() => setJoinMode("uv")}
+                    className="text-primary hover:underline cursor-pointer"
+                  >
+                    uv Helper
+                  </button>{" "}
+                  to seed sparse piece slices of 100 GB+ flagships).{" "}
                 </>
-              )}
+              ) : null}
               Every file is SHA-256 verified against signed Nostr{" "}
               <code className="text-ink-dim">kind:2003</code> manifests. BitTorrent peers can see
               your IP address unless behind a VPN or <code className="text-ink-dim">--proxy</code>.
             </p>
 
             {/* Native Accessible Disclosure Drawer: Review N Assignments */}
-            {plan.selected.length > 0 && (
+            {plan.assignments.length > 0 && (
               <details className="group border-t border-edge/60 pt-2">
                 <summary className="list-none flex items-center gap-1.5 font-mono text-[11px] font-semibold text-primary hover:underline cursor-pointer select-none">
                   <ChevronRight
@@ -809,28 +828,38 @@ export default function Seed() {
                     aria-hidden="true"
                   />
                   <span>
-                    Review {plan.selected.length} assignment
-                    {plan.selected.length === 1 ? "" : "s"}
+                    Review {plan.assignments.length} assignment
+                    {plan.assignments.length === 1 ? "" : "s"}
                   </span>
                 </summary>
                 <ul
                   role="list"
                   className="mt-2 max-h-48 overflow-y-auto space-y-1 pr-1 font-mono text-[11px]"
                 >
-                  {plan.selected.map((item) => (
+                  {plan.assignments.map((a) => (
                     <li
-                      key={item.infoHashHex}
+                      key={a.candidate.infoHashHex}
                       className="flex items-center justify-between gap-2 rounded border border-edge/70 bg-panel px-2.5 py-1.5"
                     >
-                      <Link
-                        to={`/model/${item.infoHashHex}`}
-                        className="text-ink hover:text-primary truncate min-w-0"
-                        title={item.modelId}
-                      >
-                        {item.modelId}
-                      </Link>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Link
+                          to={`/model/${a.candidate.infoHashHex}`}
+                          className="text-ink hover:text-primary truncate min-w-0"
+                          title={a.candidate.modelId}
+                        >
+                          {a.candidate.modelId}
+                        </Link>
+                        {a.mode === "piece-slice" && (
+                          <span className="rounded border border-primary/45 bg-primary-tint px-1 py-0.5 text-[9px] font-bold uppercase text-primary shrink-0">
+                            SLICE
+                          </span>
+                        )}
+                      </div>
                       <span className="text-ink-faint tabular-nums shrink-0">
-                        {humanSize(item.totalSize)} · {item.seeders}s
+                        {a.mode === "piece-slice"
+                          ? `${humanSize(a.assignedBytes)} of ${humanSize(a.candidate.totalSize)}`
+                          : humanSize(a.assignedBytes)}{" "}
+                        · {a.candidate.seeders}s
                       </span>
                     </li>
                   ))}
@@ -869,6 +898,7 @@ export default function Seed() {
                   onChange={setJoinMode}
                   options={[
                     { value: "pledge", label: "nf CLI" },
+                    { value: "uv", label: "uv Helper" },
                     { value: "qbittorrent", label: "qBittorrent" },
                     { value: "cross-seed", label: "Cross-Seed" },
                     { value: "docker", label: "Docker" },
@@ -894,6 +924,21 @@ export default function Seed() {
               </div>
             </div>
           </div>
+
+          {joinMode === "uv" && (
+            <label className="inline-flex items-center gap-2 font-mono text-[11px] text-ink-dim cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includePartialSlices}
+                onChange={(e) => setIncludePartialSlices(e.target.checked)}
+                className="accent-primary w-3.5 h-3.5"
+              />
+              <span>
+                Include sparse partial-piece slices of 100 GB+ frontier models (stores only your
+                assigned pieces on disk)
+              </span>
+            </label>
+          )}
 
           {joinMode === "pledge" && (
             <label className="inline-flex items-center gap-2 font-mono text-[11px] text-ink-dim cursor-pointer select-none">
@@ -963,28 +1008,44 @@ export default function Seed() {
                 trackers, and HTTP WebSeeds.
               </div>
             ) : (
-              <div className="flex items-stretch gap-2 rounded border border-primary/45 bg-bg p-2.5">
-                <code className="flex-1 min-w-0 font-mono text-xs text-primary break-all self-center select-all">
-                  {generatedCmd}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => void copyCommand(generatedCmd, "Join command copied", "main-cmd")}
-                  className="ow-btn-secondary shrink-0 inline-flex items-center gap-1.5 rounded border border-primary/50 bg-primary-tint px-3 py-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-primary hover:bg-primary hover:text-on-primary cursor-pointer"
-                  aria-label="Copy join command"
-                >
-                  {copiedId === "main-cmd" ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Copy</span>
-                    </>
-                  )}
-                </button>
+              <div className="space-y-1.5">
+                {joinMode === "uv" && (
+                  <p className="font-mono text-[11px] text-ink-dim">
+                    Download &amp; unzip the Setup ZIP above, install{" "}
+                    <a
+                      href="https://docs.astral.sh/uv/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-primary hover:underline"
+                    >
+                      uv
+                    </a>
+                    , and run inside the unzipped folder (seeds your exact reviewed slice):
+                  </p>
+                )}
+                <div className="flex items-stretch gap-2 rounded border border-primary/45 bg-bg p-2.5">
+                  <code className="flex-1 min-w-0 font-mono text-xs text-primary break-all self-center select-all">
+                    {generatedCmd}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void copyCommand(generatedCmd, "Join command copied", "main-cmd")}
+                    className="ow-btn-secondary shrink-0 inline-flex items-center gap-1.5 rounded border border-primary/50 bg-primary-tint px-3 py-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-primary hover:bg-primary hover:text-on-primary cursor-pointer"
+                    aria-label="Copy join command"
+                  >
+                    {copiedId === "main-cmd" ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             )}
           </div>
