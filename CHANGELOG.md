@@ -4,6 +4,31 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
+## v0.8.0 (2026-12-30) — Multi-Plane Mirrors, GGUF Security X-Ray, Volunteer Storage (`volunteer.py`) & Automated GLP Patch Ecosystem (`nf-rs v0.8.7`, `nf-go v0.8.0`)
+
+### Multi-Plane Censorship Resistance & `/mirrors` (`27ff595`, `203bdfb`, `88ff651`, `cb510a2`)
+- **Independent Non-US Fallback (`https://nostrface.cx`)**: Provisioned `nostrface.cx` via Njalla DNS pointing directly to our EU London origin with zero Cloudflare in the path, full `.co`-parity security headers (`CSP`, `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `Permissions-Policy`), local `/api/*` catalog/stats/X-Ray cache, `noindex, nofollow` SEO isolation, self-hosted static `og-image.png`, and 3 independent fallback relay aliases (`wss://relay.nostrface.cx`, `wss://relay2.nostrface.cx`, `wss://relay3.nostrface.cx`).
+- **Codeberg Code & Static Frontend Mirrors (`https://nostrface.codeberg.page`)**: Configured automated Git push mirroring across `nostrface`, `nf-rs`, and `nf-go` on Codeberg (DE non-profit) plus a live Codeberg Pages SPA mirror with `noindex` isolation and self-hosted static OG cards.
+- **Unified `/mirrors` Directory & Machine Manifest (`/api/mirrors.json`, `/api/v1/mirrors`)**: Added a lazy-loaded `/mirrors` page (`/mirror` redirect) listing all 5 web planes (`.co`, `.cx`, Codeberg Pages, Tor v3 `.onion`, Nsite/Blossom), all 8 Nostr relays with an on-demand clearnet RTT probe (disabled on `.onion`), Codeberg/GitHub source mirrors, and zero-website escape hatches (`nf ui`, Bitcoin `OP_RETURN`), consolidating the footer `Tor .onion` and `Nsite` links into a single `Mirrors` link.
+
+### GGUF Security X-Ray Pipeline (`113485d`, `7e6c4f4`)
+- **Zero-Disk GGUF Backdoor & Container Triage (`scripts/gguf_scan.py`, `scripts/gguf-xray.py`)**: Vendored MIT `xerj-team/Gemini-gguf-backdoor-finder` (`gguf_scan.py`) and wrapped it in a zero-disk HTTP Range scanner (8–32 MiB header + 4 KiB tail check past the last tensor offset) that catches poisoned Jinja chat templates (SSTI/RCE CVE-2024-34359, stealth prompt injection, trigger-word branches, invisible Unicode), parser-bomb headers, duplicate metadata keys, and appended ZIP/ELF/PE/pickle polyglot cargo — while emitting chat template SHA-256 and vocab SHA-256 fingerprints.
+- **Archiver, Backfill & ModelDetail Integration**: Wired `gguf-xray.py` into `scripts/hf-archiver.mjs` (auto-scanning new GGUF repos and merging `weight-xray+gguf-scan` on dual-format repos) and `scripts/backfill-weight-xray.mjs` (closing the 600+ GGUF model coverage gap), served static X-Ray sidecars with 1h edge cache, and updated `ModelDetail.tsx` with GGUF check labels, template/vocab SHA-256 chips, and tailored local reproduce commands.
+
+### Volunteer Storage `/seed` Upgrade & Sparse Partial-Piece `volunteer.py` (`113485d`, `a581f21`)
+- **Anti-Herd Slice Allocator & Setup ZIP (`apps/web/src/lib/seedBundle.ts`, `Seed.tsx`)**: Upgraded `/seed` with a `25 GB` starter detent, **Archive Scope** selector (`Endangered First`, `Frontier Models`, `Datasets`, `Everything`), inverse-seeder weighted slice allocation (`1 / (seeders + 1)²`) + **Reshuffle Slice**, stacked Category Mix breakdown, native accessible `<details>` **Review N assignments** drawer, **qBittorrent** 1-click Copy All Magnets mode, and zero-dependency client-side **Download Setup ZIP**.
+- **PEP 723 `volunteer.py` (`uv run volunteer.py --start`)**: Bundled a self-contained Python BitTorrent helper (`libtorrent` `storage_mode_sparse` + `piece_priorities`) inside every Setup ZIP so even `25 GB` volunteers can keep non-overlapping piece windows of 100 GB–700 GB frontier models alive — zero central coordinator, zero tracking token, with `sha1(info_section)` verification, symlink/private-torrent rejection, upload rate capping, and `.fastresume` persistence.
+
+### Weightless GLP Patch Ecosystem & Auto-Indexer Cron (`10e1acf`, `d575de4`, `dd0d6d1`, `3c8a741`, `658e4ad`–`bc62bc0`)
+- **`/patches` Studio & Edge Index**: Upgraded `/patches` to a 2-column card grid, collapsible Patch Studio, comparison strip, 4-layer safety & open-source disclosure, real `kind:0` publisher names on `PatchCard`, and edge-cached `/api/patches-index.json` + on-demand `/api/patch/:id.json`.
+- **1.375 MiB GLP Limit & Saved `nkey` Fallback (`nf-rs v0.8.7`, `nf-go v0.8.0`)**: Raised `MAX_GLP_PATCH_ZLIB_BYTES` to `1.375 MiB` (`2 MiB` raw) across all three repos + relays and wired `--nsec > NF_NSEC > ~/.config/nostrface/nkey` fallback into `nf patch publish`.
+- **6-Hour HF GLP Patch Auto-Indexer (`scripts/sync-hf-patches.mjs`)**: Deployed `nostrface-hf-patches.timer` with curated trusted-author allowlist + pending review queue, expanding `/patches` to **33 live verified Weightless GLP patches** across 3/3 relays.
+
+### Reliability & Native CLI Fixes (`e7ec6c9`, `a156012`, `nf-rs v0.8.7`)
+- Fixed `4/3 relays` indicator overflow and bumped WS probe timeout to 5s (`a156012`), fixed pinned revision ranking & incremental HF refresh (`e7ec6c9`, closing `nostrface#18`), eliminated 60s Schnorr verification freezes on cold start (`7e6c4f4`), and shipped `nf-rs v0.8.7` fixing `resolve_model_event` `#d`/`#i` filtering (`nf-rs#1`) and the `nf-relay` REQ flood permit race.
+
+---
+
 ## v0.7.4 (2026-12-28) — Weightless GLP GGUF v3 Steering Vectors (`kind:2006`, `nf-rs v0.8.6`, `nf-go v0.7.4`)
 
 - **Weightless GLP GGUF v3 Support (`glp-gguf`, `gguf+zlib+base64`)**: Added first-class `kind:2006` support for Matt Suiche's Weightless GLP (GGUF Layer Projection) steering vectors across `@nostrface/core`, `nf-rs v0.8.6`, and `nf-go v0.7.4` — enabling `0 B` extra weight RAM dual-model serving (`ds41-serve --glp ... --glp-dual-model`) without downloading or repacking 476 GB checkpoints.
