@@ -201,6 +201,9 @@ interface WeightXrayReport {
     mode?: string;
     network_mb_downloaded?: number;
     elapsed_sec?: number;
+    template_sha256?: string;
+    vocab_sha256?: string;
+    files_scanned?: string[];
     checks?: Record<string, { status?: string; metrics?: Record<string, unknown> }>;
   } | null;
 }
@@ -213,6 +216,10 @@ const XRAY_CHECK_LABELS: Record<string, string> = {
   effective_rank: "Effective Rank",
   aux_modules: "Aux Modules",
   vram_fit: "VRAM Fit",
+  gguf_container: "GGUF Container",
+  chat_template: "Chat Template (Jinja)",
+  tokenizer_vocab: "Tokenizer & Vocab",
+  tensor_layout: "Tensor Layout & Tail",
 };
 
 export default function ModelDetail({ routeType }: { routeType?: "model" | "dataset" } = {}) {
@@ -3451,7 +3458,9 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                 <div className="flex items-center gap-2 flex-wrap">
                   <Activity className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
                   <h2 id="xray-dialog-title" className="font-display text-base font-bold text-ink">
-                    Weight X-Ray Forensic Report
+                    {xrayReport.tool === "gguf-scan"
+                      ? "GGUF Security X-Ray Report"
+                      : "Weight X-Ray Forensic Report"}
                   </h2>
                   <Badge
                     tone={
@@ -3511,6 +3520,23 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
               </div>
             )}
 
+            {(xrayReport.summary?.template_sha256 || xrayReport.summary?.vocab_sha256) && (
+              <div className="flex items-center gap-3 flex-wrap rounded border border-edge bg-panel-subtle px-3 py-2 font-mono text-[11px] text-ink-dim">
+                {xrayReport.summary.template_sha256 && (
+                  <span>
+                    Template SHA-256:{" "}
+                    <code className="text-ink">{xrayReport.summary.template_sha256}</code>
+                  </span>
+                )}
+                {xrayReport.summary.vocab_sha256 && (
+                  <span>
+                    Vocab SHA-256:{" "}
+                    <code className="text-ink">{xrayReport.summary.vocab_sha256}</code>
+                  </span>
+                )}
+              </div>
+            )}
+
             {Array.isArray(xrayReport.summary?.flags) && xrayReport.summary!.flags!.length > 0 ? (
               <div className="space-y-1.5">
                 <div className="font-mono text-[10px] uppercase tracking-wider text-ink-faint">
@@ -3529,53 +3555,84 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
               </div>
             ) : xrayReport.status === "healthy" ? (
               <div className="rounded border border-ok/35 bg-ok-tint/25 px-3 py-2.5 font-mono text-xs text-ok">
-                All sampled tensor projections passed forensic health checks with no outlier, norm, or quantization anomalies.
+                {xrayReport.tool === "gguf-scan"
+                  ? "Static GGUF container, Jinja chat template, tokenizer vocab, and trailing-payload checks passed with zero backdoor or parser-bait findings."
+                  : "All sampled tensor projections passed forensic health checks with no outlier, norm, or quantization anomalies."}
               </div>
             ) : (
               <div className="rounded border border-warn/35 bg-warn-tint/25 px-3 py-2.5 font-mono text-xs text-warn">
-                Weight X-Ray flagged this checkpoint as {xrayReport.status.toUpperCase()} — inspect individual check rows above or reproduce locally for full layer details.
+                X-Ray flagged this checkpoint as {xrayReport.status.toUpperCase()} — inspect individual check rows above or reproduce locally for full details.
               </div>
             )}
 
-            <div className="space-y-1.5 pt-2 border-t border-edge/70 font-mono text-xs">
-              <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-ink-faint">
-                <span>Reproduce locally (zero full download)</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    copy(
-                      "xray-cli",
-                      `weight-xray health ${xrayReport.hfRepoId}${xrayReport.commitSha ? ` --revision ${xrayReport.commitSha}` : ""} --out ./xray --mode quick --max-gb 0.5`,
-                    )
-                  }
-                  className="inline-flex items-center gap-1 text-primary hover:underline cursor-pointer"
-                >
-                  {copied === "xray-cli" ? (
-                    <>
-                      <Check className="w-3 h-3 text-ok" aria-hidden="true" />
-                      <span>{t("detail.copied")}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" aria-hidden="true" />
-                      <span>{t("detail.copy")}</span>
-                    </>
-                  )}
-                </button>
-              </div>
-              <pre className="rounded border border-edge bg-panel-subtle p-2.5 text-[11px] text-primary overflow-x-auto whitespace-pre-wrap break-all">{`weight-xray health ${xrayReport.hfRepoId}${xrayReport.commitSha ? ` --revision ${xrayReport.commitSha}` : ""} --out ./xray --mode quick --max-gb 0.5`}</pre>
-            </div>
+            {(() => {
+              const reproCmd =
+                xrayReport.tool === "gguf-scan"
+                  ? `curl -fsSLO https://raw.githubusercontent.com/xerj-team/Gemini-gguf-backdoor-finder/main/gguf_scan.py && python3 gguf_scan.py ${xrayReport.summary?.files_scanned?.[0] ?? "model.gguf"}`
+                  : `weight-xray health ${xrayReport.hfRepoId}${xrayReport.commitSha ? ` --revision ${xrayReport.commitSha}` : ""} --out ./xray --mode quick --max-gb 0.5`;
+              return (
+                <div className="space-y-1.5 pt-2 border-t border-edge/70 font-mono text-xs">
+                  <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-ink-faint">
+                    <span>
+                      {xrayReport.tool === "gguf-scan"
+                        ? "Reproduce locally (static header & template scan)"
+                        : "Reproduce locally (zero full download)"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copy("xray-cli", reproCmd)}
+                      className="inline-flex items-center gap-1 text-primary hover:underline cursor-pointer"
+                    >
+                      {copied === "xray-cli" ? (
+                        <>
+                          <Check className="w-3 h-3 text-ok" aria-hidden="true" />
+                          <span>{t("detail.copied")}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" aria-hidden="true" />
+                          <span>{t("detail.copy")}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <pre className="rounded border border-edge bg-panel-subtle p-2.5 text-[11px] text-primary overflow-x-auto whitespace-pre-wrap break-all">
+                    {reproCmd}
+                  </pre>
+                </div>
+              );
+            })()}
 
-            <div className="flex items-center justify-between gap-3 border-t border-edge pt-3.5 font-mono text-[11px] text-ink-faint">
-              <a
-                href="https://github.com/aktor-lab/weight-xray"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-primary hover:underline"
-              >
-                <span>aktor-lab/weight-xray{xrayReport.summary?.tool_version ? ` v${xrayReport.summary.tool_version}` : ""}</span>
-                <ExternalLink className="w-3 h-3" aria-hidden="true" />
-              </a>
+            <div className="flex items-center justify-between gap-3 border-t border-edge pt-3.5 font-mono text-[11px] text-ink-faint flex-wrap">
+              <div className="flex items-center gap-3 flex-wrap">
+                {xrayReport.tool !== "gguf-scan" && (
+                  <a
+                    href="https://github.com/aktor-lab/weight-xray"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-primary hover:underline"
+                  >
+                    <span>
+                      aktor-lab/weight-xray
+                      {xrayReport.summary?.tool_version && xrayReport.tool === "weight-xray"
+                        ? ` v${xrayReport.summary.tool_version}`
+                        : ""}
+                    </span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </a>
+                )}
+                {(xrayReport.tool === "gguf-scan" || xrayReport.tool === "weight-xray+gguf-scan") && (
+                  <a
+                    href="https://github.com/xerj-team/Gemini-gguf-backdoor-finder"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-primary hover:underline"
+                  >
+                    <span>xerj-team/gguf_scan</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </a>
+                )}
+              </div>
               <form method="dialog">
                 <button
                   type="submit"

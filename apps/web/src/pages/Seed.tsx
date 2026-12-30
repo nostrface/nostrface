@@ -17,8 +17,10 @@ import {
   AlertTriangle,
   ArrowRight,
   Check,
+  ChevronRight,
   Copy,
   Database,
+  Download,
   HardDrive,
   Heart,
   HeartHandshake,
@@ -27,10 +29,17 @@ import {
   Radio,
   Server,
   ShieldCheck,
+  Shuffle,
   Terminal,
   Zap,
 } from "lucide-react";
-import { DEFAULT_TRACKERS } from "@nostrface/core";
+import { createMagnet, DEFAULT_TRACKERS } from "@nostrface/core";
+import {
+  allocateVolunteerSlice,
+  buildVolunteerSetupZip,
+  type VolunteerCandidate,
+  type VolunteerScope,
+} from "../lib/seedBundle";
 import { useCatalogSeedingStatuses, useModelFeed, useSwarmHealth } from "../lib/feed";
 import { resolveHealth } from "../lib/health";
 import { getSocialRelation, shouldHideAuthor, useSocialGraph } from "../lib/socialGraph";
@@ -58,6 +67,7 @@ interface DiskDetent {
 }
 
 const DISK_DETENTS: readonly DiskDetent[] = [
+  { gb: 25, label: "25 GB", cliArg: "25G", tagline: "Quick laptop / spare slice" },
   { gb: 50, label: "50 GB", cliArg: "50G", tagline: "Laptop / spare SSD slice" },
   { gb: 100, label: "100 GB", cliArg: "100G", tagline: "Mini PC / home server" },
   { gb: 250, label: "250 GB", cliArg: "250G", tagline: "Dedicated NVMe partition" },
@@ -67,7 +77,7 @@ const DISK_DETENTS: readonly DiskDetent[] = [
   { gb: 4096, label: "4 TB", cliArg: "4T", tagline: "Heavy archival guardian" },
 ] as const;
 
-type JoinMode = "pledge" | "cross-seed" | "docker";
+type JoinMode = "pledge" | "qbittorrent" | "cross-seed" | "docker";
 type UploadCap = "2M" | "5M" | "20M" | "unlimited";
 type QueueTab = "budget" | "endangered" | "webseed";
 
@@ -186,7 +196,11 @@ export default function Seed() {
   const sg = useSocialGraph();
 
   const dialInputId = useId();
-  const [detentIdx, setDetentIdx] = useState<number>(3); // Default: 500 GB
+  const [detentIdx, setDetentIdx] = useState<number>(2); // Default: 100 GB
+  const [scope, setScope] = useState<VolunteerScope>("endangered");
+  const [sliceSeed, setSliceSeed] = useState<number>(() =>
+    Math.max(1, Math.floor(Math.random() * 0x7fffffff)),
+  );
   const [joinMode, setJoinMode] = useState<JoinMode>("pledge");
   const [uploadCap, setUploadCap] = useState<UploadCap>("5M");
   const [includeCrossSeed, setIncludeCrossSeed] = useState<boolean>(true);
@@ -380,29 +394,88 @@ export default function Seed() {
       });
   }, [rows]);
 
-  const currentDetent = DISK_DETENTS[detentIdx] ?? DISK_DETENTS[3];
+  const currentDetent = DISK_DETENTS[detentIdx] ?? DISK_DETENTS[2];
 
-  // Greedy budget allocation matching `nf pledge --disk` behavior (SI decimal bytes matching humanSize labels)
+  // Weighted anti-herd slice allocator (inspired by swarm.manycopies.org, 100% client-side)
+  const volunteerCandidates = useMemo(() => {
+    return rows
+      .filter((r) => r.m.totalSize > 0)
+      .map((r) => {
+        let magnetUri = `magnet:?xt=urn:btih:${r.m.infoHashHex.toLowerCase()}&dn=${encodeURIComponent(r.m.modelId)}`;
+        try {
+          magnetUri = createMagnet({
+            infoHashHex: r.m.infoHashHex,
+            infoHashV2Hex: r.m.infoHashV2,
+            name: r.m.modelId,
+            trackers: r.m.trackers.length > 0 ? r.m.trackers : [...DEFAULT_TRACKERS],
+            webSeeds: r.m.webSeeds,
+            length: r.m.totalSize,
+          });
+        } catch {
+          /* fallback magnet above */
+        }
+        return {
+          infoHashHex: r.m.infoHashHex,
+          modelId: r.m.modelId,
+          title: r.m.title,
+          type: r.m.type,
+          totalSize: r.m.totalSize,
+          seeders: r.health.seeders,
+          leechers: r.health.leechers,
+          createdAt: r.m.event.created_at,
+          magnetUri,
+          formats: r.m.formats,
+          row: r,
+        } satisfies VolunteerCandidate & { row: (typeof rows)[number] };
+      });
+  }, [rows]);
+
   const plan = useMemo(() => {
     const budgetBytes =
       currentDetent.gb >= 1024
         ? (currentDetent.gb / 1024) * 1_000_000_000_000
         : currentDetent.gb * 1_000_000_000;
-    let used = 0;
-    const selected: typeof rescuePool = [];
-    const selectedHashes = new Set<string>();
-    for (const r of rescuePool) {
-      if (r.m.totalSize <= 0) continue;
-      if (used + r.m.totalSize <= budgetBytes) {
-        selected.push(r);
-        selectedHashes.add(r.m.infoHashHex.toLowerCase());
-        used += r.m.totalSize;
-      }
-      if (selected.length >= 60) break;
-    }
-    const pct = budgetBytes > 0 ? Math.min(100, Math.round((used / budgetBytes) * 100)) : 0;
-    return { selected, selectedHashes, used, budgetBytes, pct };
-  }, [rescuePool, currentDetent]);
+    const allocated = allocateVolunteerSlice(volunteerCandidates, {
+      budgetBytes,
+      scope,
+      seed: sliceSeed,
+      maxItems: 48,
+    });
+    return {
+      ...allocated,
+      selectedRows: allocated.selected.map((s) => s.row),
+    };
+  }, [volunteerCandidates, currentDetent, scope, sliceSeed]);
+
+  const downloadSetupZip = useCallback(() => {
+    if (plan.selected.length === 0) return;
+    const zipBytes = buildVolunteerSetupZip({
+      budgetLabel: currentDetent.label,
+      cliArg: currentDetent.cliArg,
+      uploadCap,
+      scope,
+      items: plan.selected,
+      relays: loadRelays(),
+    });
+    const blob = new Blob([zipBytes.buffer as ArrayBuffer], { type: "application/zip" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `nostrface-volunteer-${currentDetent.cliArg.toLowerCase()}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    showCopyToast(
+      `Downloaded setup ZIP (${plan.selected.length} archives · ${humanSize(plan.used)})`,
+      "download-zip",
+    );
+  }, [plan.selected, plan.used, currentDetent, uploadCap, scope, showCopyToast]);
+
+  const allSliceMagnets = useMemo(
+    () => plan.selected.map((s) => s.magnetUri).join("\n"),
+    [plan.selected],
+  );
 
   const generatedCmd = useMemo(() => {
     const limitFlag = uploadCap === "unlimited" ? "" : ` --upload-limit ${uploadCap}`;
@@ -417,7 +490,7 @@ export default function Seed() {
   }, [joinMode, currentDetent, uploadCap, includeCrossSeed]);
 
   const visibleQueue = useMemo(() => {
-    if (queueTab === "budget") return plan.selected.slice(0, 16);
+    if (queueTab === "budget") return plan.selectedRows.slice(0, 16);
     if (queueTab === "endangered") {
       return rescuePool.filter((r) => r.health.seeders >= 1 && r.health.seeders <= 2).slice(0, 16);
     }
@@ -648,61 +721,177 @@ export default function Seed() {
             </div>
           </div>
 
-          {/* Live Impact Allocation Bar */}
-          <div className="rounded border border-edge bg-panel-subtle p-3.5 space-y-2">
-            <div className="flex items-center justify-between gap-2 flex-wrap font-mono text-xs">
-              <span className="text-ink">
-                Rescues{" "}
-                <strong key={`cnt-${plan.selected.length}`} className="nf-digit-roll text-primary">
-                  {plan.selected.length}
-                </strong>{" "}
-                endangered archive{plan.selected.length === 1 ? "" : "s"}
-              </span>
-              <span className="text-ink-dim tabular-nums">
-                {humanSize(plan.used)} / {currentDetent.label} ({plan.pct}%)
-              </span>
+          {/* Volunteer Slice Allocation Card (Many Copies-inspired mix + anti-herd reshuffle) */}
+          <div className="rounded border border-edge bg-panel-subtle p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="font-mono text-xs text-ink">
+                Up to{" "}
+                <strong className="text-primary tabular-nums">{humanSize(plan.used)}</strong> of{" "}
+                <span className="tabular-nums">{currentDetent.label}</span>{" "}
+                <span className="text-ink-faint">
+                  ({plan.selected.length} archive{plan.selected.length === 1 ? "" : "s"} · {plan.pct}%)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSliceSeed((s) => (s + 0x9e3779b9) >>> 0)}
+                className="inline-flex items-center gap-1 rounded border border-edge-strong bg-panel px-2 py-1 min-h-[26px] font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-dim hover:border-primary hover:text-primary transition-colors cursor-pointer"
+                title="Deal a fresh anti-herd slice weighted toward the rarest swarms"
+              >
+                <Shuffle className="w-3 h-3" aria-hidden="true" />
+                <span>Reshuffle Slice</span>
+              </button>
             </div>
-            <div className="h-2 w-full rounded-full bg-panel overflow-hidden border border-edge">
-              <div
-                className="h-full bg-primary transition-all duration-300"
-                style={{ width: `${plan.pct}%` }}
-              />
+
+            {/* Stacked Category Mix Meter */}
+            <div className="h-2 w-full rounded-full bg-panel overflow-hidden border border-edge flex">
+              {plan.categories.length > 0 ? (
+                plan.categories.map((cat) => {
+                  const widthPct =
+                    plan.budgetBytes > 0
+                      ? Math.max(1, (cat.bytes / plan.budgetBytes) * 100)
+                      : 0;
+                  return (
+                    <div
+                      key={cat.id}
+                      className={`h-full ${cat.colorClass} transition-all duration-300`}
+                      style={{ width: `${widthPct}%` }}
+                      title={`${cat.label}: ${humanSize(cat.bytes)} (${cat.count})`}
+                    />
+                  );
+                })
+              ) : (
+                <div
+                  className="h-full bg-primary transition-all duration-300"
+                  style={{ width: `${plan.pct}%` }}
+                />
+              )}
             </div>
+
+            {/* Category Breakdown Grid */}
+            {plan.categories.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-1 font-mono text-[11px]">
+                {plan.categories.map((cat) => (
+                  <div key={cat.id} className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-ink-dim truncate">
+                      <span
+                        aria-hidden="true"
+                        className={`inline-block w-2 h-2 rounded-sm shrink-0 ${cat.colorClass}`}
+                      />
+                      <span className="truncate">{cat.label}</span>
+                    </span>
+                    <span className="text-ink tabular-nums shrink-0">{humanSize(cat.bytes)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Honest Safety / Oversized Flagships Note */}
+            <p className="font-mono text-[11px] text-ink-faint leading-relaxed">
+              {plan.oversizedFlagships > 0 && (
+                <>
+                  {plan.oversizedFlagships.toLocaleString()} larger endangered model
+                  {plan.oversizedFlagships === 1 ? "" : "s"} exceed {currentDetent.label} (raise
+                  budget to include whole frontier checkpoints).{" "}
+                </>
+              )}
+              Every file is SHA-256 verified against signed Nostr{" "}
+              <code className="text-ink-dim">kind:2003</code> manifests. BitTorrent peers can see
+              your IP address unless behind a VPN or <code className="text-ink-dim">--proxy</code>.
+            </p>
+
+            {/* Native Accessible Disclosure Drawer: Review N Assignments */}
+            {plan.selected.length > 0 && (
+              <details className="group border-t border-edge/60 pt-2">
+                <summary className="list-none flex items-center gap-1.5 font-mono text-[11px] font-semibold text-primary hover:underline cursor-pointer select-none">
+                  <ChevronRight
+                    className="w-3.5 h-3.5 transition-transform group-open:rotate-90"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Review {plan.selected.length} assignment
+                    {plan.selected.length === 1 ? "" : "s"}
+                  </span>
+                </summary>
+                <ul
+                  role="list"
+                  className="mt-2 max-h-48 overflow-y-auto space-y-1 pr-1 font-mono text-[11px]"
+                >
+                  {plan.selected.map((item) => (
+                    <li
+                      key={item.infoHashHex}
+                      className="flex items-center justify-between gap-2 rounded border border-edge/70 bg-panel px-2.5 py-1.5"
+                    >
+                      <Link
+                        to={`/model/${item.infoHashHex}`}
+                        className="text-ink hover:text-primary truncate min-w-0"
+                        title={item.modelId}
+                      >
+                        {item.modelId}
+                      </Link>
+                      <span className="text-ink-faint tabular-nums shrink-0">
+                        {humanSize(item.totalSize)} · {item.seeders}s
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
           </div>
 
-          {/* Mode + Upload Cap Controls */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          {/* Scope + Mode + Upload Cap Controls */}
+          <div className="space-y-3 pt-1">
             <div className="space-y-1.5">
               <div className="font-mono text-[10px] uppercase tracking-wider text-ink-faint">
-                Join Mode
+                Archive Scope
               </div>
-              <Segmented<JoinMode>
-                ariaLabel="Seeding mode"
-                value={joinMode}
-                onChange={setJoinMode}
+              <Segmented<VolunteerScope>
+                ariaLabel="Volunteer archive scope"
+                value={scope}
+                onChange={setScope}
                 options={[
-                  { value: "pledge", label: "Auto-Rescue" },
-                  { value: "cross-seed", label: "Cross-Seed" },
-                  { value: "docker", label: "Docker" },
+                  { value: "endangered", label: "Endangered First" },
+                  { value: "flagships", label: "Frontier Models" },
+                  { value: "datasets", label: "Datasets" },
+                  { value: "all", label: "Everything" },
                 ]}
               />
             </div>
 
-            <div className="space-y-1.5">
-              <div className="font-mono text-[10px] uppercase tracking-wider text-ink-faint">
-                Upload Rate Cap
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-ink-faint">
+                  Join Mode
+                </div>
+                <Segmented<JoinMode>
+                  ariaLabel="Seeding mode"
+                  value={joinMode}
+                  onChange={setJoinMode}
+                  options={[
+                    { value: "pledge", label: "nf CLI" },
+                    { value: "qbittorrent", label: "qBittorrent" },
+                    { value: "cross-seed", label: "Cross-Seed" },
+                    { value: "docker", label: "Docker" },
+                  ]}
+                />
               </div>
-              <Segmented<UploadCap>
-                ariaLabel="Upload rate cap"
-                value={uploadCap}
-                onChange={setUploadCap}
-                options={[
-                  { value: "2M", label: "2 MB/s" },
-                  { value: "5M", label: "5 MB/s" },
-                  { value: "20M", label: "20 MB/s" },
-                  { value: "unlimited", label: "Max" },
-                ]}
-              />
+
+              <div className="space-y-1.5">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-ink-faint">
+                  Upload Rate Cap
+                </div>
+                <Segmented<UploadCap>
+                  ariaLabel="Upload rate cap"
+                  value={uploadCap}
+                  onChange={setUploadCap}
+                  options={[
+                    { value: "2M", label: "2 MB/s" },
+                    { value: "5M", label: "5 MB/s" },
+                    { value: "20M", label: "20 MB/s" },
+                    { value: "unlimited", label: "Max" },
+                  ]}
+                />
+              </div>
             </div>
           </div>
 
@@ -718,41 +907,86 @@ export default function Seed() {
             </label>
           )}
 
-          {/* One-Command Join Box with Spring-Bounce Copy */}
-          <div className="mt-auto space-y-2 pt-2 border-t border-edge/60">
-            <div className="flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-wider text-ink-faint">
-              <span className="inline-flex items-center gap-1.5 text-ink">
-                <Terminal className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
-                Join With One Command
-              </span>
-              <Link to="/cli" className="text-primary hover:underline">
+          {/* Setup ZIP + One-Command Join Box */}
+          <div className="mt-auto space-y-2.5 pt-2 border-t border-edge/60">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={downloadSetupZip}
+                disabled={plan.selected.length === 0}
+                className="ow-btn-primary inline-flex items-center gap-1.5 rounded bg-primary px-3.5 py-2 min-h-[36px] font-mono text-xs font-bold uppercase tracking-wider text-on-primary hover:bg-primary-hover disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Download Setup ZIP</span>
+              </button>
+
+              {joinMode === "qbittorrent" && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyCommand(
+                      allSliceMagnets,
+                      `Copied ${plan.selected.length} magnet links for qBittorrent`,
+                      "qbt-magnets",
+                    )
+                  }
+                  disabled={plan.selected.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded border border-edge-strong bg-panel-subtle px-3 py-2 min-h-[36px] font-mono text-xs font-semibold uppercase tracking-wider text-ink hover:border-primary hover:text-primary disabled:opacity-45 cursor-pointer"
+                >
+                  {copiedId === "qbt-magnets" ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-ok" aria-hidden="true" />
+                      <span className="text-ok">Copied Magnets</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Copy All {plan.selected.length} Magnets</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              <Link
+                to="/cli"
+                className="ml-auto font-mono text-[11px] text-primary hover:underline"
+              >
                 Install nf CLI →
               </Link>
             </div>
 
-            <div className="flex items-stretch gap-2 rounded border border-primary/45 bg-bg p-2.5">
-              <code className="flex-1 min-w-0 font-mono text-xs text-primary break-all self-center select-all">
-                {generatedCmd}
-              </code>
-              <button
-                type="button"
-                onClick={() => void copyCommand(generatedCmd, "Join command copied", "main-cmd")}
-                className="ow-btn-primary shrink-0 inline-flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-on-primary hover:bg-primary-hover cursor-pointer"
-                aria-label="Copy join command"
-              >
-                {copiedId === "main-cmd" ? (
-                  <>
-                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Copy</span>
-                  </>
-                )}
-              </button>
-            </div>
+            {joinMode === "qbittorrent" ? (
+              <div className="rounded border border-edge bg-bg px-3 py-2.5 font-mono text-[11px] text-ink-dim leading-relaxed">
+                Unzip or click <strong className="text-ink">Copy All Magnets</strong>, then open{" "}
+                <strong className="text-ink">qBittorrent → File → Add Torrent Link</strong> and
+                paste. All {plan.selected.length} archives include BEP-52 hybrid hashes, public
+                trackers, and HTTP WebSeeds.
+              </div>
+            ) : (
+              <div className="flex items-stretch gap-2 rounded border border-primary/45 bg-bg p-2.5">
+                <code className="flex-1 min-w-0 font-mono text-xs text-primary break-all self-center select-all">
+                  {generatedCmd}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void copyCommand(generatedCmd, "Join command copied", "main-cmd")}
+                  className="ow-btn-secondary shrink-0 inline-flex items-center gap-1.5 rounded border border-primary/50 bg-primary-tint px-3 py-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-primary hover:bg-primary hover:text-on-primary cursor-pointer"
+                  aria-label="Copy join command"
+                >
+                  {copiedId === "main-cmd" ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
         </Panel>
 

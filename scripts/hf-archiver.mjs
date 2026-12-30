@@ -2578,7 +2578,13 @@ async function processJob(job, sk, lane) {
   saveState();
 
   if (XRAY_ENABLED && type === "model") {
-    enqueueXrayCheck({ repoId: modelId, hfRepoId, commitSha, infoHash: infoHashV1 });
+    enqueueXrayCheck({
+      repoId: modelId,
+      hfRepoId,
+      commitSha,
+      infoHash: infoHashV1,
+      formats: Array.isArray(input.formats) ? input.formats : [],
+    });
   }
 
   const dt = Math.max(0.1, (Date.now() - t0) / 1000);
@@ -2926,6 +2932,57 @@ export function enqueueXrayCheck(item) {
   return true;
 }
 
+const GGUF_XRAY_SCRIPT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "gguf-xray.py",
+);
+const PYTHON_BIN = (process.env.ARCHIVER_PYTHON_BIN || "python3").trim();
+
+async function spawnXrayProc(bin, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"], env: process.env });
+    let errBuf = "";
+    child.stderr?.on("data", (d) => {
+      if (errBuf.length < 2048) errBuf += String(d);
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      reject(new Error(`${path.basename(bin)} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ exitCode: code ?? 3, stderr: errBuf });
+    });
+  });
+}
+
+async function runGgufXraySidecar(item, tmpRoot) {
+  if (!existsSync(GGUF_XRAY_SCRIPT)) return null;
+  const ggufOut = path.join(tmpRoot, "gguf");
+  mkdirSync(ggufOut, { recursive: true });
+  const args = [GGUF_XRAY_SCRIPT, item.hfRepoId, "--out", ggufOut, "--max-files", "2"];
+  if (item.commitSha && /^[0-9a-f]{7,40}$/i.test(item.commitSha)) {
+    args.push("--revision", item.commitSha);
+  }
+  const { exitCode, stderr } = await spawnXrayProc(
+    PYTHON_BIN,
+    args,
+    Math.min(XRAY_TIMEOUT_MS, 90_000),
+  );
+  const summaryPath = path.join(ggufOut, "health_summary.json");
+  if ((exitCode === 0 || exitCode === 1 || exitCode === 2) && existsSync(summaryPath)) {
+    const summary = JSON.parse(readFileSync(summaryPath, "utf8"));
+    if (summary && typeof summary === "object" && summary.checks) {
+      return { exitCode, summary, stderr };
+    }
+  }
+  return { exitCode, summary: null, stderr };
+}
+
 async function runWeightXraySidecar(item) {
   const [xrayOrg, xrayRepo, ...xrayExtra] = String(item.hfRepoId || "").split("/");
   if (xrayExtra.length > 0 || !isSafeRepoSeg(xrayOrg) || !isSafeRepoSeg(xrayRepo)) {
@@ -2934,54 +2991,98 @@ async function runWeightXraySidecar(item) {
   const tmpOut = path.join(os.tmpdir(), `nf-xray-${item.infoHash.slice(0, 12)}-${randomBytes(4).toString("hex")}`);
   mkdirSync(tmpOut, { recursive: true });
   try {
-    const args = [
-      "health",
-      item.hfRepoId,
-      "--out",
-      tmpOut,
-      "--mode",
-      "quick",
-      "--max-gb",
-      XRAY_MAX_GB,
-      "--workers",
-      "1",
-      "--quiet",
-    ];
-    if (item.commitSha && /^[0-9a-f]{7,40}$/i.test(item.commitSha)) {
-      args.push("--revision", item.commitSha);
+    const formats = Array.isArray(item.formats)
+      ? item.formats.map((f) => String(f).toLowerCase())
+      : [];
+    const hasGguf = formats.includes("gguf");
+    const hasSafetensors = formats.includes("safetensors");
+
+    let tool = "weight-xray";
+    let exitCode = 3;
+    let summary = null;
+    let lastStderr = "";
+
+    if (hasGguf && !hasSafetensors) {
+      const g = await runGgufXraySidecar(item, tmpOut);
+      if (g?.summary) {
+        tool = "gguf-scan";
+        exitCode = g.exitCode;
+        summary = g.summary;
+      } else {
+        lastStderr = g?.stderr || "no gguf summary";
+      }
+    } else {
+      const args = [
+        "health",
+        item.hfRepoId,
+        "--out",
+        tmpOut,
+        "--mode",
+        "quick",
+        "--max-gb",
+        XRAY_MAX_GB,
+        "--workers",
+        "1",
+        "--quiet",
+      ];
+      if (item.commitSha && /^[0-9a-f]{7,40}$/i.test(item.commitSha)) {
+        args.push("--revision", item.commitSha);
+      }
+      const w = await spawnXrayProc(XRAY_BIN, args, XRAY_TIMEOUT_MS);
+      lastStderr = w.stderr;
+      const summaryPath = path.join(tmpOut, "health_summary.json");
+      const wSummary =
+        (w.exitCode === 0 || w.exitCode === 1 || w.exitCode === 2) && existsSync(summaryPath)
+          ? JSON.parse(readFileSync(summaryPath, "utf8"))
+          : null;
+
+      if (wSummary && typeof wSummary === "object" && wSummary.checks) {
+        tool = "weight-xray";
+        exitCode = w.exitCode;
+        summary = wSummary;
+        if (hasGguf) {
+          const g = await runGgufXraySidecar(item, tmpOut).catch(() => null);
+          if (g?.summary) {
+            tool = "weight-xray+gguf-scan";
+            exitCode = Math.max(exitCode, g.exitCode);
+            summary = {
+              ...summary,
+              overall_status: exitCode === 2 ? "FAIL" : exitCode === 1 ? "WARN" : "PASS",
+              format: `${summary.format || "safetensors"}+gguf`,
+              network_mb_downloaded: Number(
+                ((Number(summary.network_mb_downloaded) || 0) + (Number(g.summary.network_mb_downloaded) || 0)).toFixed(2),
+              ),
+              ...(g.summary.template_sha256 ? { template_sha256: g.summary.template_sha256 } : {}),
+              ...(g.summary.vocab_sha256 ? { vocab_sha256: g.summary.vocab_sha256 } : {}),
+              ...(g.summary.files_scanned ? { files_scanned: g.summary.files_scanned } : {}),
+              checks: { ...(summary.checks || {}), ...(g.summary.checks || {}) },
+              flags: [
+                ...(Array.isArray(summary.flags) ? summary.flags : []),
+                ...(Array.isArray(g.summary.flags) ? g.summary.flags : []),
+              ],
+            };
+          }
+        }
+      } else if (hasGguf || formats.length === 0) {
+        const g = await runGgufXraySidecar(item, tmpOut).catch(() => null);
+        if (g?.summary) {
+          tool = "gguf-scan";
+          exitCode = g.exitCode;
+          summary = g.summary;
+        }
+      }
     }
-    const { exitCode, stderr } = await new Promise((resolve, reject) => {
-      const child = spawn(XRAY_BIN, args, { stdio: ["ignore", "ignore", "pipe"], env: process.env });
-      let errBuf = "";
-      child.stderr?.on("data", (d) => {
-        if (errBuf.length < 2048) errBuf += String(d);
-      });
-      const timer = setTimeout(() => {
-        child.kill("SIGTERM");
-        reject(new Error(`weight-xray timed out after ${XRAY_TIMEOUT_MS}ms`));
-      }, XRAY_TIMEOUT_MS);
-      child.on("error", (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        if (code === 0 || code === 1 || code === 2) resolve({ exitCode: code, stderr: errBuf });
-        else reject(new Error(`weight-xray exit ${code}: ${errBuf.trim().slice(0, 200)}`));
-      });
-    });
-    const summaryPath = path.join(tmpOut, "health_summary.json");
-    const summary = existsSync(summaryPath) ? JSON.parse(readFileSync(summaryPath, "utf8")) : null;
+
     if (!summary || typeof summary !== "object" || !summary.checks) {
       xrayStats.failed += 1;
       console.error(
-        `[archiver:xray] SKIP ${item.hfRepoId} (no health_summary.json, exit=${exitCode}): ${stderr.trim().slice(0, 180)}`,
+        `[archiver:xray] SKIP ${item.hfRepoId} (no health_summary.json, exit=${exitCode}): ${lastStderr.trim().slice(0, 180)}`,
       );
       return;
     }
     const sidecar = {
       version: 1,
-      tool: "weight-xray",
+      tool,
       repoId: item.repoId,
       hfRepoId: item.hfRepoId,
       commitSha: item.commitSha,
@@ -2997,7 +3098,7 @@ async function runWeightXraySidecar(item) {
     writeFileSync(tmpDest, JSON.stringify(sidecar, null, 2));
     renameSyncWithWin32Retry(tmpDest, dest);
     xrayStats.completed += 1;
-    console.error(`[archiver:xray] DONE ${item.hfRepoId} -> ${sidecar.status} (exit=${exitCode})`);
+    console.error(`[archiver:xray] DONE ${item.hfRepoId} [${tool}] -> ${sidecar.status} (exit=${exitCode})`);
   } finally {
     rmSync(tmpOut, { recursive: true, force: true });
   }

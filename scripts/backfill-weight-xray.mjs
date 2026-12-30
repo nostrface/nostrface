@@ -20,6 +20,11 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dir = path.dirname(fileURLToPath(import.meta.url));
+const GGUF_XRAY_SCRIPT = path.join(__dir, "gguf-xray.py");
+const PYTHON_BIN = (process.env.ARCHIVER_PYTHON_BIN || "python3").trim();
 
 function argVal(prefix, fallback = "") {
   const hit = process.argv.find((a) => a.startsWith(prefix + "="));
@@ -47,6 +52,7 @@ const DELAY_MS = Math.max(0, Number(argVal("--delay-ms", "1500")) || 1500);
 const TIMEOUT_MS = Math.max(30_000, Number(argVal("--timeout-ms", "180000")) || 180_000);
 const DRY_RUN = process.argv.includes("--dry-run");
 const RETRY_SKIPPED = process.argv.includes("--retry-skipped");
+const GGUF_ONLY = process.argv.includes("--gguf-only");
 
 function firstTag(ev, name) {
   const found = (ev?.tags || []).find((t) => Array.isArray(t) && t[0] === name && typeof t[1] === "string");
@@ -104,61 +110,157 @@ function extractHfRepoId(ev) {
   return null;
 }
 
+async function runChild(bin, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"], env: process.env });
+    let errBuf = "";
+    child.stderr?.on("data", (d) => {
+      if (errBuf.length < 2048) errBuf += String(d);
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      reject(new Error(`timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ exitCode: code ?? 3, stderr: errBuf });
+    });
+  });
+}
+
+async function runGgufXray(item, tmpDir) {
+  if (!existsSync(GGUF_XRAY_SCRIPT)) return null;
+  const ggufOut = path.join(tmpDir, "gguf");
+  mkdirSync(ggufOut, { recursive: true });
+  const args = [GGUF_XRAY_SCRIPT, item.hfRepoId, "--out", ggufOut, "--max-files", "2"];
+  if (item.commitSha && /^[0-9a-f]{7,40}$/i.test(item.commitSha)) {
+    args.push("--revision", item.commitSha);
+  }
+  const { exitCode, stderr } = await runChild(PYTHON_BIN, args, Math.min(TIMEOUT_MS, 90_000));
+  const summaryPath = path.join(ggufOut, "health_summary.json");
+  if ((exitCode === 0 || exitCode === 1 || exitCode === 2) && existsSync(summaryPath)) {
+    const summary = JSON.parse(readFileSync(summaryPath, "utf8"));
+    if (summary && typeof summary === "object" && summary.checks) {
+      return { exitCode, summary, stderr };
+    }
+  }
+  return { exitCode, summary: null, stderr };
+}
+
+function mergeXraySummaries(weightRes, ggufRes) {
+  const wSum = weightRes.summary;
+  const gSum = ggufRes.summary;
+  const mergedChecks = { ...(wSum.checks || {}), ...(gSum.checks || {}) };
+  const mergedFlags = [...(Array.isArray(wSum.flags) ? wSum.flags : []), ...(Array.isArray(gSum.flags) ? gSum.flags : [])];
+  const exitCode = Math.max(weightRes.exitCode, ggufRes.exitCode);
+  const overall = exitCode === 2 ? "FAIL" : exitCode === 1 ? "WARN" : "PASS";
+  return {
+    tool: "weight-xray+gguf-scan",
+    exitCode,
+    summary: {
+      ...wSum,
+      overall_status: overall,
+      format: `${wSum.format || "safetensors"}+gguf`,
+      network_mb_downloaded: Number(
+        ((Number(wSum.network_mb_downloaded) || 0) + (Number(gSum.network_mb_downloaded) || 0)).toFixed(2),
+      ),
+      ...(gSum.template_sha256 ? { template_sha256: gSum.template_sha256 } : {}),
+      ...(gSum.vocab_sha256 ? { vocab_sha256: gSum.vocab_sha256 } : {}),
+      ...(gSum.files_scanned ? { files_scanned: gSum.files_scanned } : {}),
+      checks: mergedChecks,
+      flags: mergedFlags,
+    },
+  };
+}
+
 async function scanOne(item) {
   const tmpOut = path.join(os.tmpdir(), `nf-xray-bf-${item.infoHash.slice(0, 12)}-${randomBytes(4).toString("hex")}`);
   mkdirSync(tmpOut, { recursive: true });
   const t0 = Date.now();
   try {
-    const args = [
-      "health",
-      item.hfRepoId,
-      "--out",
-      tmpOut,
-      "--mode",
-      "quick",
-      "--max-gb",
-      XRAY_MAX_GB,
-      "--workers",
-      "1",
-      "--quiet",
-    ];
-    if (item.commitSha && /^[0-9a-f]{7,40}$/i.test(item.commitSha)) {
-      args.push("--revision", item.commitSha);
-    }
-    const { exitCode, stderr } = await new Promise((resolve, reject) => {
-      const child = spawn(XRAY_BIN, args, { stdio: ["ignore", "ignore", "pipe"], env: process.env });
-      let errBuf = "";
-      child.stderr?.on("data", (d) => {
-        if (errBuf.length < 2048) errBuf += String(d);
-      });
-      const timer = setTimeout(() => {
-        child.kill("SIGTERM");
-        reject(new Error(`timed out after ${TIMEOUT_MS}ms`));
-      }, TIMEOUT_MS);
-      child.on("error", (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        if (code === 0 || code === 1 || code === 2) resolve({ exitCode: code, stderr: errBuf });
-        else reject(new Error(`exit ${code}: ${errBuf.trim().slice(0, 180)}`));
-      });
-    });
+    const hasGguf = item.formats?.includes("gguf") || item.format === "gguf";
+    const hasSafetensors = item.formats?.includes("safetensors") || item.format === "safetensors";
 
-    const summaryPath = path.join(tmpOut, "health_summary.json");
-    const summary = existsSync(summaryPath) ? JSON.parse(readFileSync(summaryPath, "utf8")) : null;
+    let tool = "weight-xray";
+    let exitCode = 3;
+    let summary = null;
+    let lastStderr = "";
+
+    // Fast path: GGUF-only repos go straight to zero-disk gguf-xray.py
+    if (hasGguf && !hasSafetensors) {
+      const g = await runGgufXray(item, tmpOut);
+      if (g?.summary) {
+        tool = "gguf-scan";
+        exitCode = g.exitCode;
+        summary = g.summary;
+      } else {
+        lastStderr = g?.stderr || "no gguf found";
+      }
+    } else {
+      const args = [
+        "health",
+        item.hfRepoId,
+        "--out",
+        tmpOut,
+        "--mode",
+        "quick",
+        "--max-gb",
+        XRAY_MAX_GB,
+        "--workers",
+        "1",
+        "--quiet",
+      ];
+      if (item.commitSha && /^[0-9a-f]{7,40}$/i.test(item.commitSha)) {
+        args.push("--revision", item.commitSha);
+      }
+      const w = await runChild(XRAY_BIN, args, TIMEOUT_MS);
+      lastStderr = w.stderr;
+      const summaryPath = path.join(tmpOut, "health_summary.json");
+      const wSummary =
+        (w.exitCode === 0 || w.exitCode === 1 || w.exitCode === 2) && existsSync(summaryPath)
+          ? JSON.parse(readFileSync(summaryPath, "utf8"))
+          : null;
+
+      if (wSummary && typeof wSummary === "object" && wSummary.checks) {
+        tool = "weight-xray";
+        exitCode = w.exitCode;
+        summary = wSummary;
+        // Dual-format repo: pipe GGUF backdoor triage into the same X-Ray report
+        if (hasGguf) {
+          const g = await runGgufXray(item, tmpOut).catch(() => null);
+          if (g?.summary) {
+            const merged = mergeXraySummaries({ exitCode, summary }, g);
+            tool = merged.tool;
+            exitCode = merged.exitCode;
+            summary = merged.summary;
+          }
+        }
+      } else if (hasGguf) {
+        // Fallback when weight-xray finds no safetensors
+        const g = await runGgufXray(item, tmpOut);
+        if (g?.summary) {
+          tool = "gguf-scan";
+          exitCode = g.exitCode;
+          summary = g.summary;
+        }
+      }
+    }
+
     if (!summary || typeof summary !== "object" || !summary.checks) {
       return {
         status: "skipped",
         elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
-        reason: `no health_summary.json (exit=${exitCode}) ${stderr.trim().slice(0, 120)}`,
+        reason: `no health_summary.json (exit=${exitCode}) ${lastStderr.trim().slice(0, 120)}`,
       };
     }
 
     const sidecar = {
       version: 1,
-      tool: "weight-xray",
+      tool,
       repoId: item.repoId,
       hfRepoId: item.hfRepoId,
       commitSha: item.commitSha || null,
@@ -176,6 +278,7 @@ async function scanOne(item) {
 
     return {
       status: sidecar.status,
+      tool,
       elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
       mb: summary.network_mb_downloaded ?? null,
     };
@@ -216,6 +319,7 @@ async function main() {
     if (!hfRepoId) continue;
     const formats = allTags(ev, "format");
     if (formats.length > 0 && !formats.some((f) => f === "safetensors" || f === "gguf")) continue;
+    if (GGUF_ONLY && !formats.includes("gguf")) continue;
     const format = formats.find((f) => f === "safetensors" || f === "gguf") || "";
 
     const prev = byHash.get(infoHash);
@@ -229,6 +333,7 @@ async function main() {
       hfRepoId,
       commitSha,
       format: format || "unknown",
+      formats,
       seeders: seedersByHash.get(infoHash) || 0,
       hfLikes,
       createdAt: ev.created_at || 0,
@@ -245,7 +350,12 @@ async function main() {
   const seenRepos = new Set();
   for (const c of allCandidates) {
     if (existsSync(path.join(XRAY_DIR, `${c.infoHash}.json`))) continue;
-    if (!RETRY_SKIPPED && skippedMemo[c.infoHash]) continue;
+    const memoEntry = skippedMemo[c.infoHash];
+    const retryOldGgufSkip =
+      memoEntry &&
+      c.formats?.includes("gguf") &&
+      !String(memoEntry.reason || "").includes("gguf");
+    if (!RETRY_SKIPPED && memoEntry && !retryOldGgufSkip) continue;
     const key = `${c.hfRepoId.toLowerCase()}@${(c.commitSha || "").slice(0, 12)}`;
     if (seenRepos.has(key)) continue;
     seenRepos.add(key);
