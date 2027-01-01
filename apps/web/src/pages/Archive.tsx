@@ -48,7 +48,7 @@ interface ArchiveJob {
   type: "model" | "dataset" | "space";
   revision: string;
   commitSha: string;
-  source: "user" | "trending";
+  source: "user" | "trending" | "refresh";
   lane?: "fast" | "heavy" | "magnet" | "space";
   status: "queued" | "running" | "completed" | "failed";
   filesTotal: number;
@@ -571,8 +571,12 @@ export default function Archive() {
                               : t("browse.lane.heavy")}
                       </Badge>
                     )}
-                    <Badge tone={job.source === "trending" ? "wot" : "info"}>
-                      {job.source === "trending" ? t("browse.archive.trending") : t("browse.archive.user")}
+                    <Badge tone={job.source === "trending" || job.source === "refresh" ? "wot" : "info"}>
+                      {job.source === "trending"
+                        ? t("browse.archive.trending")
+                        : job.source === "refresh"
+                          ? t("browse.archive.sourceRefresh")
+                          : t("browse.archive.user")}
                     </Badge>
                   </div>
                   <span className="font-mono text-xs text-primary tabular-nums">
@@ -670,8 +674,12 @@ export default function Archive() {
                       {job.kind === "magnet" && (
                         <Badge tone="wot">{t("browse.lane.magnet")}</Badge>
                       )}
-                      <Badge tone={job.source === "trending" ? "wot" : "info"}>
-                        {job.source === "trending" ? t("browse.archive.trending") : t("browse.archive.user")}
+                      <Badge tone={job.source === "trending" || job.source === "refresh" ? "wot" : "info"}>
+                        {job.source === "trending"
+                          ? t("browse.archive.trending")
+                          : job.source === "refresh"
+                            ? t("browse.archive.sourceRefresh")
+                            : t("browse.archive.user")}
                       </Badge>
                     </div>
                     <div className="font-mono text-[11px] text-ink-faint">
@@ -722,10 +730,18 @@ export default function Archive() {
                         {job.kind === "magnet" && (
                           <Badge tone="wot">{t("browse.lane.magnet")}</Badge>
                         )}
-                        {job.source === "trending" && (
+                        {(job.source === "trending" || job.source === "refresh") && (
                           <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-ink-faint">
-                            <Sparkles className="w-2.5 h-2.5 text-warn" aria-hidden="true" />
-                            {t("browse.archive.trending")}
+                            {job.source === "refresh" ? (
+                              <RefreshCw className="w-2.5 h-2.5 text-warn" aria-hidden="true" />
+                            ) : (
+                              <Sparkles className="w-2.5 h-2.5 text-warn" aria-hidden="true" />
+                            )}
+                            {t(
+                              job.source === "refresh"
+                                ? "browse.archive.sourceRefresh"
+                                : "browse.archive.trending",
+                            )}
                           </span>
                         )}
                       </div>

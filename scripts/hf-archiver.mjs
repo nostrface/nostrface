@@ -1237,6 +1237,58 @@ async function runSelfTest() {
     rmSync(incDir, { recursive: true, force: true });
   }
 
+  // 9. Fair per-lane hash worker scheduler (fast-lane burst + anti-starvation round-robin)
+  {
+    let spawned = 0;
+    let terminated = 0;
+    const sched = createHashWorkerScheduler(2, () => ({
+      id: ++spawned,
+      terminate() {
+        terminated += 1;
+      },
+    }));
+    // Heavy lane occupies both regular workers + queues 2 more heavy shards
+    const h1 = await sched.acquire("heavy");
+    const h2 = await sched.acquire("heavy");
+    let order = [];
+    const h3p = sched.acquire("heavy").then((w) => {
+      order.push("h3");
+      return w;
+    });
+    const h4p = sched.acquire("heavy").then((w) => {
+      order.push("h4");
+      return w;
+    });
+    // Fast lane arrives while heavy holds 2/2 workers: gets immediate dedicated burst worker (#3),
+    // and its next queued file alternates ahead of h4 instead of starving behind h3+h4.
+    const f1 = await sched.acquire("fast");
+    if (spawned !== 3 || sched.inUseByLane.fast !== 1 || sched.inUseByLane.heavy !== 2) {
+      throw new Error("SELF-TEST FAIL (fast-lane burst worker did not bypass heavy saturation)");
+    }
+    const f2p = sched.acquire("fast").then((w) => {
+      order.push("f2");
+      return w;
+    });
+    sched.release(h1); // lastDispatched was "fast" (f1) -> dispatches h3
+    const h3 = await h3p;
+    sched.release(h2); // lastDispatched was "heavy" (h3) -> dispatches f2 ahead of h4!
+    const f2 = await f2p;
+    if (order[0] !== "h3" || order[1] !== "f2") {
+      throw new Error(`SELF-TEST FAIL (lane alternation mismatch: ${order.join(",")})`);
+    }
+    sched.release(f1); // dispatches h4
+    const h4 = await h4p;
+    // Drain all remaining active workers -> surplus burst worker (#3) auto-retires
+    sched.release(h3);
+    sched.release(f2);
+    sched.release(h4);
+    if (terminated !== 1 || sched.workerCount() !== 2) {
+      throw new Error(
+        `SELF-TEST FAIL (surplus burst worker not retired: terminated=${terminated}, count=${sched.workerCount()})`,
+      );
+    }
+  }
+
   console.log(
     JSON.stringify({
       selfTest: "PASS",
@@ -1254,6 +1306,7 @@ async function runSelfTest() {
       magnetBep9: "PASS",
       spaceParse: "PASS",
       subfolders: "PASS",
+      laneScheduler: "PASS",
       eventId: signed.id,
     }),
   );
@@ -1712,52 +1765,132 @@ async function fetchRangeChunkWithRetries(url, start, end, maxRetries = 8) {
   throw lastErr;
 }
 
-// Multi-core worker_threads pool for >32 MiB files (saturates all vCPUs on Contabo)
+// Multi-core worker_threads pool for >32 MiB files with fair per-lane scheduling
+// so multi-TB heavy-lane jobs can never starve fast-lane models behind queued 20 GB shards.
 const WORKER_SCRIPT = path.join(__dirname, "hf-hash-worker.mjs");
-const hashWorkerPool = {
-  workers: [],
-  idle: [],
-  waiters: [],
-  nextTaskId: 1,
-};
 
-function acquireHashWorker() {
-  if (hashWorkerPool.idle.length > 0) {
-    return Promise.resolve(hashWorkerPool.idle.pop());
+export function createHashWorkerScheduler(maxWorkers, spawnWorker) {
+  let workers = [];
+  const idle = [];
+  const waiters = { fast: [], heavy: [] };
+  const inUseByLane = { fast: 0, heavy: 0 };
+  const workerLane = new Map();
+  let lastDispatchedLane = "heavy";
+  let nextTaskId = 1;
+
+  function normLane(lane) {
+    return lane === "fast" ? "fast" : "heavy";
   }
-  if (hashWorkerPool.workers.length < HASH_WORKER_COUNT && existsSync(WORKER_SCRIPT)) {
-    const w = new Worker(WORKER_SCRIPT, { execArgv: [] });
-    w.unref();
-    hashWorkerPool.workers.push(w);
-    return Promise.resolve(w);
+
+  function pickWaitingLane() {
+    const hasFast = waiters.fast.length > 0;
+    const hasHeavy = waiters.heavy.length > 0;
+    if (!hasFast && !hasHeavy) return null;
+    if (hasFast && !hasHeavy) return "fast";
+    if (hasHeavy && !hasFast) return "heavy";
+    if (inUseByLane.fast === 0) return "fast";
+    if (inUseByLane.heavy === 0) return "heavy";
+    return lastDispatchedLane === "fast" ? "heavy" : "fast";
   }
-  return new Promise((resolve) => hashWorkerPool.waiters.push(resolve));
+
+  function assignWorker(w, lane) {
+    workerLane.set(w, lane);
+    inUseByLane[lane] += 1;
+    lastDispatchedLane = lane;
+    return w;
+  }
+
+  function acquire(lane = "heavy") {
+    const l = normLane(lane);
+    if (idle.length > 0) {
+      return Promise.resolve(assignWorker(idle.pop(), l));
+    }
+    const allowFastBurst =
+      maxWorkers > 0 &&
+      l === "fast" &&
+      inUseByLane.fast === 0 &&
+      workers.length === maxWorkers;
+    if (workers.length < maxWorkers || allowFastBurst) {
+      const w = spawnWorker();
+      if (w) {
+        workers.push(w);
+        return Promise.resolve(assignWorker(w, l));
+      }
+    }
+    return new Promise((resolve) => waiters[l].push(resolve));
+  }
+
+  function release(w, failed = false) {
+    const prevLane = workerLane.get(w);
+    if (prevLane) {
+      workerLane.delete(w);
+      inUseByLane[prevLane] = Math.max(0, inUseByLane[prevLane] - 1);
+    }
+    if (failed) {
+      workers = workers.filter((x) => x !== w);
+      try {
+        void w.terminate?.();
+      } catch {
+        /* ignore */
+      }
+      const nextLane = pickWaitingLane();
+      if (nextLane && workers.length < maxWorkers) {
+        const replacement = spawnWorker();
+        if (replacement) {
+          workers.push(replacement);
+          const resolve = waiters[nextLane].shift();
+          resolve(assignWorker(replacement, nextLane));
+        }
+      }
+      return;
+    }
+    const nextLane = pickWaitingLane();
+    if (nextLane) {
+      const resolve = waiters[nextLane].shift();
+      resolve(assignWorker(w, nextLane));
+      return;
+    }
+    // Retire any temporary fast-lane burst worker once queues drain back to steady state.
+    if (workers.length > maxWorkers) {
+      workers = workers.filter((x) => x !== w);
+      try {
+        void w.terminate?.();
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    idle.push(w);
+  }
+
+  return {
+    acquire,
+    release,
+    inUseByLane,
+    waiters,
+    workerCount: () => workers.length,
+    nextId: () => nextTaskId++,
+  };
 }
 
-function releaseHashWorker(w, failed = false) {
-  if (failed) {
-    hashWorkerPool.workers = hashWorkerPool.workers.filter((x) => x !== w);
-    try {
-      void w.terminate();
-    } catch {
-      /* ignore */
-    }
-    if (hashWorkerPool.waiters.length > 0) {
-      const next = hashWorkerPool.waiters.shift();
-      void acquireHashWorker().then(next);
-    }
-    return;
-  }
-  if (hashWorkerPool.waiters.length > 0) {
-    hashWorkerPool.waiters.shift()(w);
-  } else {
-    hashWorkerPool.idle.push(w);
-  }
-}
+const hashWorkerPool = createHashWorkerScheduler(HASH_WORKER_COUNT, () => {
+  if (!existsSync(WORKER_SCRIPT)) return null;
+  const w = new Worker(WORKER_SCRIPT, { execArgv: [] });
+  w.unref();
+  return w;
+});
 
-async function streamFileViaWorker(url, totalSize, expectedSha256, pieceLength, padLast, onBytes) {
-  const w = await acquireHashWorker();
-  const id = hashWorkerPool.nextTaskId++;
+async function streamFileViaWorker(
+  url,
+  totalSize,
+  expectedSha256,
+  pieceLength,
+  padLast,
+  onBytes,
+  lane = "heavy",
+) {
+  const w = await hashWorkerPool.acquire(lane);
+  const id = hashWorkerPool.nextId();
   return new Promise((resolve, reject) => {
     const cleanup = () => {
       w.off("message", onMsg);
@@ -1770,22 +1903,22 @@ async function streamFileViaWorker(url, totalSize, expectedSha256, pieceLength, 
         if (onBytes && msg.bytes > 0) onBytes(msg.bytes);
       } else if (msg.type === "done") {
         cleanup();
-        releaseHashWorker(w, false);
+        hashWorkerPool.release(w, false);
         resolve(msg.result);
       } else if (msg.type === "error") {
         cleanup();
-        releaseHashWorker(w, false);
+        hashWorkerPool.release(w, false);
         reject(new Error(msg.error || "worker hash error"));
       }
     };
     const onErr = (err) => {
       cleanup();
-      releaseHashWorker(w, true);
+      hashWorkerPool.release(w, true);
       reject(err);
     };
     const onExit = (code) => {
       cleanup();
-      releaseHashWorker(w, true);
+      hashWorkerPool.release(w, true);
       reject(new Error(`hash worker exited unexpectedly (${code})`));
     };
     w.on("message", onMsg);
@@ -1805,10 +1938,18 @@ async function streamFileViaWorker(url, totalSize, expectedSha256, pieceLength, 
   });
 }
 
-async function streamFileZeroDisk(url, totalSize, expectedSha256, pieceLength, padLast, onBytes) {
+async function streamFileZeroDisk(
+  url,
+  totalSize,
+  expectedSha256,
+  pieceLength,
+  padLast,
+  onBytes,
+  lane = "heavy",
+) {
   if (totalSize > 32 * 1024 * 1024) {
     if (HASH_WORKER_COUNT > 0 && existsSync(WORKER_SCRIPT)) {
-      return streamFileViaWorker(url, totalSize, expectedSha256, pieceLength, padLast, onBytes);
+      return streamFileViaWorker(url, totalSize, expectedSha256, pieceLength, padLast, onBytes, lane);
     }
     const totalChunks = Math.ceil(totalSize / RANGE_CHUNK_BYTES);
     async function* orderedChunks() {
@@ -2011,7 +2152,8 @@ async function enqueueRepo({
   const modelId = archiveModelId(repoId, cleanSubpath);
   const meta = await fetchHfRepoMeta(repoId, type, revision);
   const commitSha = meta.sha;
-  const defaultPriority = source === "user" ? 10 : source === "refresh" ? 3 : 1;
+  // User jobs (10+) > new trending releases (2) > background revision refreshes (1)
+  const defaultPriority = source === "user" ? 10 : source === "trending" ? 2 : 1;
   const requestedPriority =
     Number.isFinite(Number(priorityOverride)) && Number(priorityOverride) > 0
       ? Math.max(1, Math.min(100, Math.floor(Number(priorityOverride))))
@@ -2045,19 +2187,25 @@ async function enqueueRepo({
   }
 
   const files = await fetchHfTreeFiles(repoId, type, commitSha, cleanSubpath);
-  const effectiveMaxFiles =
-    allowIncrementalOverCap && catalogCache.byKey.has(`${type}:${modelId.toLowerCase()}`)
-      ? Math.max(maxFiles, MAX_FILES_PER_REPO)
-      : maxFiles;
-  if (files.length > effectiveMaxFiles) {
-    throw new Error(`Repository has ${files.length} files (exceeds ${effectiveMaxFiles} auto-archiver file limit)`);
-  }
   const totalBytes = files.reduce((s, f) => s + f.size, 0);
   const delta = estimateUncachedBytes(files, totalBytes);
+  const isKnownIncremental =
+    allowIncrementalOverCap && catalogCache.byKey.has(`${type}:${modelId.toLowerCase()}`);
+  if (isKnownIncremental) {
+    if (files.length > MAX_FILES_PER_REPO) {
+      throw new Error(`Repository has ${files.length} files (exceeds ${MAX_FILES_PER_REPO} file limit)`);
+    }
+    if (delta.uncachedFiles > maxFiles) {
+      throw new Error(
+        `Repository update has ${delta.uncachedFiles} uncached files (exceeds ${maxFiles} auto-archiver uncached file limit)`,
+      );
+    }
+  } else if (files.length > maxFiles) {
+    throw new Error(`Repository has ${files.length} files (exceeds ${maxFiles} auto-archiver file limit)`);
+  }
   const incrementalAllowed =
-    allowIncrementalOverCap &&
+    isKnownIncremental &&
     totalBytes <= MAX_USER_REPO_BYTES &&
-    catalogCache.byKey.has(`${type}:${modelId.toLowerCase()}`) &&
     delta.uncachedBytes <= maxBytes;
 
   if (totalBytes > maxBytes && !incrementalAllowed) {
@@ -2353,16 +2501,31 @@ async function processJob(job, sk, lane) {
   let nextIdx = 0;
   let lastProgressSave = Date.now();
   let streamedBytes = 0;
+  const rateSamples = [{ ts: t0, bytes: 0 }];
+  const RATE_WINDOW_MS_ROLLING = 15_000;
   job.cachedFiles = 0;
   job.cachedBytes = 0;
 
   const onBytes = (n) => {
+    const now = Date.now();
     streamedBytes = Math.max(0, streamedBytes + n);
     job.bytesDone = Math.max(0, job.bytesDone + n);
-    const dt = Math.max(0.1, (Date.now() - t0) / 1000);
-    job.mbPerSec = Number((streamedBytes / (1024 * 1024) / dt).toFixed(2));
-    if (Date.now() - lastProgressSave > 5000) {
-      lastProgressSave = Date.now();
+    const lastSample = rateSamples[rateSamples.length - 1];
+    if (now - lastSample.ts >= 250) {
+      rateSamples.push({ ts: now, bytes: streamedBytes });
+    } else {
+      lastSample.bytes = streamedBytes;
+    }
+    const cutoff = now - RATE_WINDOW_MS_ROLLING;
+    while (rateSamples.length > 2 && rateSamples[1].ts <= cutoff) {
+      rateSamples.shift();
+    }
+    const anchor = rateSamples[0];
+    const dt = Math.max(0.25, (now - anchor.ts) / 1000);
+    const dBytes = Math.max(0, streamedBytes - anchor.bytes);
+    job.mbPerSec = Number((dBytes / (1024 * 1024) / dt).toFixed(2));
+    if (now - lastProgressSave > 5000) {
+      lastProgressSave = now;
       saveState();
     }
   };
@@ -2395,7 +2558,7 @@ async function processJob(job, sk, lane) {
       const encPath = f.path.split("/").map(encodeURIComponent).join("/");
       const url = `https://huggingface.co/${hfPathPrefix}/resolve/${commitSha}/${encPath}`;
       const result = await hashShard(f, pieceLength, padAllFiles, () =>
-        streamFileZeroDisk(url, f.size, f.lfsSha256, pieceLength, padAllFiles, onBytes),
+        streamFileZeroDisk(url, f.size, f.lfsSha256, pieceLength, padAllFiles, onBytes, lane),
       );
       recordResult(idx, result);
     }
@@ -3325,7 +3488,7 @@ async function runTrendingPoll() {
             revision: "main",
             source: "refresh",
             maxBytes: MAX_TRENDING_REPO_BYTES,
-            maxFiles: MAX_FILES_PER_REPO,
+            maxFiles: MAX_TRENDING_FILES_PER_REPO,
             allowIncrementalOverCap: true,
           });
           if (out.status === "queued") {

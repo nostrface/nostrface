@@ -28,7 +28,7 @@ interface QueueJob {
   repoId: string;
   type: "model" | "dataset";
   commitSha: string;
-  source: "user" | "trending";
+  source: "user" | "trending" | "refresh";
   lane?: "fast" | "heavy";
   status: "queued" | "running" | "completed" | "failed";
   filesTotal: number;
