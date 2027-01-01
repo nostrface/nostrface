@@ -10,6 +10,7 @@ import { nip19 } from "nostr-tools";
 import {
   Activity,
   Award,
+  Bot,
   Check,
   Code2,
   Copy,
@@ -110,6 +111,7 @@ import {
   resolvePreviewUrl,
 } from "../components/FilePreview";
 import ArchivePendingCard from "../components/ArchivePendingCard";
+import AgentInstallModal from "../components/AgentInstallModal";
 import ModelLineageGraph from "../components/ModelLineageGraph";
 import { SeederZap, useZap, ZapButton } from "../components/ZapButton";
 import { SeederXap, useXap, XapButton } from "../components/XapButton";
@@ -121,6 +123,7 @@ import { isParquetFile } from "../lib/parquetPreview";
 
 const ParquetViewer = lazy(() => import("../components/ParquetViewer"));
 import { buildRevisionHistory, findRevision } from "../lib/revisions";
+import { isRunnableModel } from "../lib/agentPrompt";
 import { minHardwareTierFor } from "../lib/hardware";
 import {
   formatLocalIndexTooltip,
@@ -255,6 +258,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   const [shareOpen, setShareOpen] = useState(false);
   const shareDialogRef = useRef<HTMLDialogElement | null>(null);
   const shareTitleId = useId();
+  const [agentOpen, setAgentOpen] = useState(false);
   const [badgeOpen, setBadgeOpen] = useState(false);
   const badgeDialogRef = useRef<HTMLDialogElement | null>(null);
   const badgeTitleId = useId();
@@ -353,6 +357,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
   useEffect(() => {
     setHfCheck({ status: "idle" });
     setShareOpen(false);
+    setAgentOpen(false);
     setClaimOpen(false);
     setSelectedPublisherKey(null);
     setLabClaim(null);
@@ -1660,12 +1665,23 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                   {t("detail.download.heading")}
                 </h2>
               </div>
-              <Segmented<DownloadTab>
-                ariaLabel={t("detail.download.methodAria")}
-                value={activeDownloadTab}
-                onChange={setDownloadTab}
-                options={downloadOptions}
-              />
+              <div className="flex items-center gap-2 flex-wrap">
+                <Segmented<DownloadTab>
+                  ariaLabel={t("detail.download.methodAria")}
+                  value={activeDownloadTab}
+                  onChange={setDownloadTab}
+                  options={downloadOptions}
+                />
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => setAgentOpen(true)}
+                  title={t("detail.agent.buttonTitle")}
+                >
+                  <Bot className="w-3.5 h-3.5" aria-hidden="true" />
+                  {m.type === "dataset" ? t("detail.agent.buttonDataset") : t("detail.agent.button")}
+                </Button>
+              </div>
             </div>
 
             {activeDownloadTab === "cli" && (
@@ -1704,13 +1720,7 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
                   </div>
                 </div>
 
-                {m.type !== "dataset" &&
-                  (m.formats.some((f) => /^(?:gguf|ggml|mlx)$/i.test(f)) ||
-                    m.files.some((f) => /\.(?:gguf|mlx)$/i.test(f.name)) ||
-                    (m.formats.includes("safetensors") &&
-                      !/(?:clip|vit|dino|siglip|whisper|wav2vec|bert|roberta|bge|e5|embed|rerank|vae|unet|flux|sdxl)/i.test(
-                        `${m.architecture ?? ""} ${m.modelId}`,
-                      ))) && <CopyCommand command={runCommandFor(m)} />}
+                {isRunnableModel(m) && <CopyCommand command={runCommandFor(m)} />}
 
                 <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5 font-mono text-[11px] text-ink-faint">
                   <div className="flex items-center gap-2 flex-wrap">
@@ -3150,6 +3160,16 @@ export default function ModelDetail({ routeType }: { routeType?: "model" | "data
           </Panel>
         </aside>
       </div>
+
+      {/* Install with an AI Agent Modal (native <dialog>) */}
+      <AgentInstallModal
+        open={agentOpen}
+        onClose={() => setAgentOpen(false)}
+        model={m}
+        canonicalUrl={canonicalUrl}
+        initialAutoSeed={autoSeed}
+        minRigLabel={minRig ? t(minRig.labelKey) : null}
+      />
 
       {/* Centered Share Modal (native <dialog>) */}
       <dialog
