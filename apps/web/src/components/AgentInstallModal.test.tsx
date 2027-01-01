@@ -98,16 +98,20 @@ describe("AgentInstallModal", () => {
 
     const pre = container.querySelector("pre")!;
     expect(pre.textContent).toContain("curl -fsSL https://nostrface.co/install.sh | sh");
-    expect(pre.textContent).toContain("nf cross-seed --auto --daemon --upload-limit 5M");
-    expect(pre.textContent).toContain("nf pull deepseek-ai/DeepSeek-V4.1-Flash --revision 1234567890ab --seed");
+    expect(pre.textContent).toContain("https://nostrface.cx/install.sh");
+    expect(pre.textContent).toContain("nf cross-seed --auto --dir ./deepseek-ai/DeepSeek-V4.1-Flash --daemon --upload-limit 5M");
+    expect(pre.textContent).toContain(
+      "nf pull deepseek-ai/DeepSeek-V4.1-Flash --revision 1234567890abcdef1234567890abcdef12345678 --author ",
+    );
 
-    // Uncheck cross-seed and verify prompt updates live
+    // Uncheck cross-seed and verify prompt falls back to standalone detached nf seed
     const checkboxes = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
     expect(checkboxes.length).toBe(3);
     act(() => {
       checkboxes[0].click();
     });
     expect(pre.textContent).not.toContain("nf cross-seed");
+    expect(pre.textContent).toContain("nf seed ./deepseek-ai/DeepSeek-V4.1-Flash --id deepseek-ai/DeepSeek-V4.1-Flash");
 
     // Click primary Copy prompt button
     const copyBtn = container.querySelector<HTMLButtonElement>("button.ow-btn-primary")!;
