@@ -296,6 +296,11 @@ export const GUIDES: GuideItem[] = [
             note: "Single-file quantized weights tuned for consumer GPUs, CPUs, and Apple Silicon.",
           },
         ],
+        callout: {
+          tone: "info",
+          title: "3 Common Gotchas: MoE RAM, Context KV-Cache & Split GGUFs",
+          body: "**1. MoE names (`35B-A3B`)**: `35B` is total weights and `A3B` is active compute per token — you still need enough RAM/VRAM to hold all `35B` weights (~20 GB at 4-bit), while generation speed feels like a fast `3B` model. **2. Context KV-cache**: cranking active context from `8K` to `128K–1M` allocates extra gigabytes of memory on top of the weight file size. **3. Split GGUFs (`-00001-of-00003.gguf`)**: when one large quant is split into numbered parts, download **all** parts of that quant into the same folder and load part `00001`.",
+        },
       },
       {
         shortLabel: "03 Why Hold Copies",
@@ -303,12 +308,15 @@ export const GUIDES: GuideItem[] = [
         body: "Once verified weights sit on your NVMe drive, your AI capability cannot be revoked by a terms-of-service update, a billing ban, a geoblock, or an internet outage. You can audit behavior, fine-tune on private data, and keep exact checkpoints reproducible years later.",
       },
     ],
-    quickRefTitle: "Common Weight Formats",
+    quickRefTitle: "Common Weight Formats & Sizing Rules",
     quickRef: [
       { flag: ".safetensors", description: "Standard safe tensor format for PyTorch, vLLM, Transformers, and fine-tuning (zero pickle RCE risk)." },
       { flag: ".gguf", description: "Quantized format for llama.cpp, Ollama, and LM Studio — runs across CPU + GPU + Apple Silicon." },
       { flag: "Q4_K_M / Q6_K / Q8_0", description: "4-bit to 8-bit quantization grades trading a tiny amount of precision for 2×–4× lower VRAM." },
       { flag: "FP8 / NVFP4 / MLX", description: "Hardware-native low-bit formats for NVIDIA Hopper/Blackwell GPUs and Apple Silicon MLX." },
+      { flag: "Dense vs. MoE (35B-A3B)", description: "RAM must fit total params (35B), while token speed scales with active params per token (3B)." },
+      { flag: "Context & KV-Cache", description: "Longer active context (32K → 128K → 1M) adds extra GBs of VRAM/RAM beyond the weight file itself." },
+      { flag: "*-00001-of-00003.gguf", description: "Multi-part split of one large quant — keep all numbered shards together and open shard 00001." },
     ],
     cta: { label: "Explore 1,600+ Open Weights", to: "/discover" },
   },

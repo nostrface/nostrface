@@ -264,6 +264,14 @@ export default function AgentInstallModal({
           <span className="sr-only" role="status">
             {liveMessage}
           </span>
+          <div className="pt-1 text-center font-mono text-[11px] text-ink-faint">
+            <a
+              href="/guides/beginners"
+              className="hover:text-primary hover:underline transition-colors"
+            >
+              {t("detail.agent.manualGuide")}
+            </a>
+          </div>
         </div>
       </div>
     </dialog>

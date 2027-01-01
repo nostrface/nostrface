@@ -53,7 +53,11 @@ describe("Operator Field Manual (16 dossiers)", () => {
   });
 
   it("finds dossiers case-insensitively, supports tor-opsec alias, and returns null for unknown slugs", () => {
-    expect(findGuide("what-are-open-weights")?.docCode).toBe("DOC-01");
+    const doc01 = findGuide("what-are-open-weights");
+    expect(doc01?.docCode).toBe("DOC-01");
+    expect(doc01?.steps[1].callout?.body).toContain("35B-A3B");
+    expect(doc01?.steps[1].callout?.body).toContain("-00001-of-00003.gguf");
+    expect(doc01?.quickRef).toHaveLength(7);
     expect(findGuide("quickstart")?.docCode).toBe("DOC-05");
     expect(findGuide("  QUICKSTART ")?.slug).toBe("quickstart");
     expect(findGuide("tor-opsec")?.slug).toBe("relay-mirror");
