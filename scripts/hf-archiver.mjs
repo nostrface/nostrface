@@ -186,8 +186,8 @@ const PUBLISH_RELAYS = (
   .map((s) => s.trim())
   .filter(Boolean);
 
-const FILE_CONCURRENCY = Math.max(1, Math.min(8, Number(process.env.ARCHIVER_CONCURRENCY || "4")));
-const RANGE_PREFETCH = Math.max(1, Math.min(12, Number(process.env.ARCHIVER_PREFETCH || "6")));
+const FILE_CONCURRENCY = Math.max(1, Math.min(16, Number(process.env.ARCHIVER_CONCURRENCY || "4")));
+const RANGE_PREFETCH = Math.max(1, Math.min(16, Number(process.env.ARCHIVER_PREFETCH || "6")));
 const RANGE_CHUNK_BYTES = Math.max(1, Number(process.env.ARCHIVER_CHUNK_MB || "16")) * 1024 * 1024;
 const HASH_WORKER_COUNT = Math.max(
   0,
@@ -2001,6 +2001,7 @@ async function enqueueRepo({
   revision,
   subpath = "",
   source = "user",
+  priority: priorityOverride,
   maxBytes = MAX_USER_REPO_BYTES,
   maxFiles = MAX_FILES_PER_REPO,
   allowIncrementalOverCap = false,
@@ -2010,6 +2011,11 @@ async function enqueueRepo({
   const modelId = archiveModelId(repoId, cleanSubpath);
   const meta = await fetchHfRepoMeta(repoId, type, revision);
   const commitSha = meta.sha;
+  const defaultPriority = source === "user" ? 10 : source === "refresh" ? 3 : 1;
+  const requestedPriority =
+    Number.isFinite(Number(priorityOverride)) && Number(priorityOverride) > 0
+      ? Math.max(1, Math.min(100, Math.floor(Number(priorityOverride))))
+      : defaultPriority;
 
   // Check if already archived at this exact commit SHA
   const existingArchive = await findExistingArchive(modelId, type, commitSha);
@@ -2017,7 +2023,7 @@ async function enqueueRepo({
     return { status: "already_archived", existing: existingArchive };
   }
 
-  // Check if already in active queue
+  // Check if already in active queue (allow live priority boost on queued jobs)
   const dup = state.jobs.find(
     (j) =>
       (j.status === "queued" || j.status === "running") &&
@@ -2026,6 +2032,10 @@ async function enqueueRepo({
       j.commitSha === commitSha,
   );
   if (dup) {
+    if (requestedPriority !== dup.priority && Number.isFinite(Number(priorityOverride))) {
+      dup.priority = requestedPriority;
+      saveState();
+    }
     return { status: dup.status, job: dup };
   }
 
@@ -2083,7 +2093,7 @@ async function enqueueRepo({
     revision: revision || "main",
     commitSha,
     source, // "user" | "trending" | "refresh"
-    priority: source === "user" ? 10 : source === "refresh" ? 3 : 1,
+    priority: requestedPriority,
     status: "queued",
     filesTotal: files.length,
     filesDone: 0,
@@ -3668,6 +3678,7 @@ function startServer() {
               revision: parsed.revision,
               subpath: parsed.subpath,
               source: "user",
+              priority: body.priority,
               maxBytes: MAX_USER_REPO_BYTES,
             });
           }
