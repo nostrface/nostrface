@@ -67,13 +67,13 @@ function mockRow(
 }
 
 describe("Flagship Shockwaves & 3D Forest EoY Time-Lapse Engine", () => {
-  it("defines all 12 December 2026 flagships across 11 labs and 9 drop days with 6/12 MIT or Apache-2.0", () => {
-    expect(DECEMBER_2026_FLAGSHIPS).toHaveLength(12);
-    expect(DECEMBER_DROP_DAYS).toEqual([1, 3, 14, 16, 17, 18, 23, 24, 26]);
+  it("defines all 13 December 2026 flagships across 12 labs and 10 drop days with 6/13 MIT or Apache-2.0", () => {
+    expect(DECEMBER_2026_FLAGSHIPS).toHaveLength(13);
+    expect(DECEMBER_DROP_DAYS).toEqual([1, 3, 14, 16, 17, 18, 23, 24, 26, 31]);
     const openCount = DECEMBER_2026_FLAGSHIPS.filter((f) => f.isOpenLicense).length;
     expect(openCount).toBe(6);
     const labs = new Set(DECEMBER_2026_FLAGSHIPS.map((f) => f.lab));
-    expect(labs.size).toBe(11);
+    expect(labs.size).toBe(12);
   });
 
   it("resolves 3-ring shockwaves (official base, runnable local quant, uncensored fork) and auto-discovers 2027 drops", () => {
@@ -95,6 +95,12 @@ describe("Flagship Shockwaves & 3D Forest EoY Time-Lapse Engine", () => {
       mockRow("zai-org/GLM-5.4", { sizeGb: 1500, seeders: 11 }),
       mockRow("OpenUncensored/GLM-5.4-Uncensored", { sizeGb: 1500, seeders: 7 }),
       mockRow("inclusionAI/Ling-3.3-flash", { sizeGb: 1120, seeders: 4 }),
+      mockRow("riverai-org/River-1-Base", { sizeGb: 5323, seeders: 8 }),
+      mockRow("BrantleyRob/River-1-Base-NVFP4-MXFP8", {
+        sizeGb: 2350,
+        seeders: 5,
+        baseModel: "riverai-org/River-1-Base",
+      }),
       // Future Jan 2027 official lab drop auto-discovery
       mockRow("deepseek-ai/DeepSeek-V5-Base", {
         sizeGb: 680,
@@ -106,7 +112,7 @@ describe("Flagship Shockwaves & 3D Forest EoY Time-Lapse Engine", () => {
     ];
 
     const shockwaves = resolveFlagshipShockwaves(rows);
-    expect(shockwaves).toHaveLength(13); // 12 curated Dec 2026 + 1 auto-discovered Jan 2027
+    expect(shockwaves).toHaveLength(14); // 13 curated Dec 2026 + 1 auto-discovered Jan 2027
 
     const qwen = shockwaves.find((s) => s.spec.id === "qwen4-35b-a3b")!;
     expect(qwen.baseRow?.m.modelId).toBe("Qwen/Qwen4-35B-A3B");
@@ -122,6 +128,10 @@ describe("Flagship Shockwaves & 3D Forest EoY Time-Lapse Engine", () => {
     const glm = shockwaves.find((s) => s.spec.id === "glm-5.4")!;
     expect(glm.uncensoredFork?.m.modelId).toBe("OpenUncensored/GLM-5.4-Uncensored");
 
+    const river = shockwaves.find((s) => s.spec.id === "river-1-base")!;
+    expect(river.baseRow?.m.modelId).toBe("riverai-org/River-1-Base");
+    expect(river.runnableQuant?.row.m.modelId).toBe("BrantleyRob/River-1-Base-NVFP4-MXFP8");
+
     const future = shockwaves[shockwaves.length - 1];
     expect(future.spec.displayName).toBe("DeepSeek-V5-Base");
     expect(future.spec.isOpenLicense).toBe(true);
@@ -129,6 +139,7 @@ describe("Flagship Shockwaves & 3D Forest EoY Time-Lapse Engine", () => {
 
   it("elevates botanical tree mass for frontier flagships without altering synthetic small test models", () => {
     expect(flagshipVirtualLeafMass("Amazon-FMR/Ergo")).toBeGreaterThanOrEqual(12);
+    expect(flagshipVirtualLeafMass("riverai-org/River-1-Base")).toBeGreaterThanOrEqual(15);
     expect(flagshipVirtualLeafMass("inclusionAI/Ling-3.3-flash")).toBeGreaterThanOrEqual(10);
     expect(flagshipVirtualLeafMass("lab/Qwen3")).toBe(1);
   });
@@ -150,9 +161,10 @@ describe("Flagship Shockwaves & 3D Forest EoY Time-Lapse Engine", () => {
     }));
 
     const schedule = computeTimelapseSchedule(treeInputs, shockwaves);
-    expect(schedule.beats).toHaveLength(12);
+    expect(schedule.beats).toHaveLength(13);
     expect(schedule.beats[0].shockwave.spec.id).toBe("ergo-1.0");
     expect(schedule.beats[11].shockwave.spec.id).toBe("ling-3.3-flash");
+    expect(schedule.beats[12].shockwave.spec.id).toBe("river-1-base");
 
     const startEval = evaluateTimelapseFrame(schedule, 0.04);
     expect(startEval.isFinale).toBe(false);
@@ -161,9 +173,9 @@ describe("Flagship Shockwaves & 3D Forest EoY Time-Lapse Engine", () => {
 
     const finaleEval = evaluateTimelapseFrame(schedule, 0.95);
     expect(finaleEval.isFinale).toBe(true);
-    expect(finaleEval.unlockedCount).toBe(12);
+    expect(finaleEval.unlockedCount).toBe(13);
     expect(finaleEval.unlockedOpenLicenseCount).toBe(6);
-    expect(finaleEval.currentDayOfMonth).toBe(26);
+    expect(finaleEval.currentDayOfMonth).toBe(31);
   });
 
   it("translates flagship and time-lapse strings across all 6 supported locales", () => {

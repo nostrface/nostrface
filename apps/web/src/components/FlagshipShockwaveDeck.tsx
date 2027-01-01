@@ -40,7 +40,7 @@ import { useTabActive } from "../lib/tabActivity";
 import { AsciiHealthBar, Badge, Chip, Panel } from "./ui";
 
 const DROP_DAY_SET = new Set<number>(DECEMBER_DROP_DAYS);
-const MAX_SCALE_PARAMS_B = 1100; // 1.1T Ergo 1.0 reference bar ceiling
+const MAX_SCALE_PARAMS_B = 2660; // 2.66T River-1-Base reference bar ceiling
 const AUTO_SLIDE_MS = 5200;
 
 type DeckFilter = "all" | "open" | "quant" | "uncensored";
@@ -664,7 +664,7 @@ export default function FlagshipShockwaveDeck({
             </div>
 
             <div className="hidden sm:flex items-center gap-1">
-              {Array.from({ length: 26 }, (_, i) => i + 1).map((day) => {
+              {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => {
                 const isDrop = DROP_DAY_SET.has(day);
                 const isCur = isDrop && day === activeDay;
                 if (!isDrop) {
@@ -839,8 +839,8 @@ export default function FlagshipShockwaveDeck({
             <div className="font-mono text-[10px] uppercase tracking-widest text-ink-faint">
               {t("flagship.cadenceLabel")}
             </div>
-            <div className="grid grid-cols-13 sm:flex sm:items-center gap-1">
-              {Array.from({ length: 26 }, (_, i) => i + 1).map((day) => {
+            <div className="grid grid-cols-[repeat(16,minmax(0,1fr))] sm:flex sm:items-center gap-1">
+              {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => {
                 const isDrop = DROP_DAY_SET.has(day);
                 if (!isDrop) {
                   return (

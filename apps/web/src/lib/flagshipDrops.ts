@@ -69,7 +69,7 @@ const UNCENSORED_FORK_RE =
   /\b(uncensored|abliterated|obliterated|obliteratus|heretic|lorablated|refusal[-_]?direction|derisked)\b/i;
 
 const RUNNABLE_QUANT_RE =
-  /(?:^|[-_./])(?:gguf|mlx|awq|gptq|exl2|exl3|fp8|nvfp4|mxfp4|int4|int8|q4_k|q5_k|q6_k|q8_0|iq4)(?:$|[-_./])/i;
+  /(?:^|[-_./])(?:gguf|mlx|awq|gptq|exl2|exl3|fp8|mxfp8|nvfp4|mxfp4|int4|int8|q4_k|q5_k|q6_k|q8_0|iq4)(?:$|[-_./])/i;
 
 const OFFICIAL_FRONTIER_ORGS = new Set([
   "amazon-fmr",
@@ -84,6 +84,7 @@ const OFFICIAL_FRONTIER_ORGS = new Set([
   "zai-org",
   "tencent",
   "inclusionai",
+  "riverai-org",
   "google",
   "openai",
   "allenai",
@@ -95,8 +96,8 @@ const OFFICIAL_FRONTIER_ORGS = new Set([
 ]);
 
 /**
- * December 2026 — "Month of Open Weights" (12 frontier flagships, 11 labs,
- * 100% 1M-token context, 6/12 MIT or Apache-2.0).
+ * December 2026 — "Month of Open Weights" (13 frontier flagships, 12 labs,
+ * 100% 1M-token context, 6/13 MIT or Apache-2.0, capped by 2.66T River-1-Base).
  */
 export const DECEMBER_2026_FLAGSHIPS: readonly FlagshipDropSpec[] = [
   {
@@ -333,9 +334,28 @@ export const DECEMBER_2026_FLAGSHIPS: readonly FlagshipDropSpec[] = [
     contextLabel: "1M",
     licenseLabel: "MIT",
     isOpenLicense: true,
-    isNew: true,
     canonicalRepos: ["inclusionai/ling-3.3-flash"],
     shockwaveTokens: ["ling-3.3-flash"],
+  },
+  {
+    id: "river-1-base",
+    dateIso: "2026-12-31",
+    dayOfMonth: 31,
+    dateLabel: "DEC 31",
+    displayName: "River-1-Base",
+    lab: "River AI",
+    archSummary: "2.66T MoE · 52.8B active · Engram",
+    totalParamsB: 2660,
+    activeParamsB: 52.8,
+    isMoe: true,
+    scaleLabel: "2.66T",
+    activeLabel: "52.8B active",
+    contextLabel: "1M",
+    licenseLabel: "RIVER LIC",
+    isOpenLicense: false,
+    isNew: true,
+    canonicalRepos: ["riverai-org/river-1-base"],
+    shockwaveTokens: ["river-1-base", "riverai-org/river-1"],
   },
 ] as const;
 
@@ -368,6 +388,7 @@ export function flagshipVirtualLeafMass(
 ): number {
   const spec = findCuratedFlagshipSpec(modelId);
   if (spec) {
+    if (spec.totalParamsB >= 2000) return 15;
     if (spec.totalParamsB >= 700) return 13;
     if (spec.totalParamsB >= 400) return 11;
     if (spec.totalParamsB >= 200) return 8;
@@ -437,7 +458,7 @@ function matchesShockwave(m: ParsedModelEvent, spec: FlagshipDropSpec): boolean 
   return spec.shockwaveTokens.some((tok) => hay.includes(tok));
 }
 
-const POST_DEC_2026_CUTOFF_SEC = Math.floor(Date.parse("2026-12-27T12:00:00Z") / 1000);
+const POST_DEC_2026_CUTOFF_SEC = Math.floor(Date.parse("2027-01-01T00:00:00Z") / 1000);
 const MONTHS_SHORT = [
   "JAN",
   "FEB",
@@ -802,7 +823,9 @@ export function evaluateTimelapseFrame(
     unlockedOpenLicenseCount,
     unlockedParamsB,
     unlockedBytes,
-    currentDayOfMonth: isFinale ? 26 : currentDayOfMonth,
+    currentDayOfMonth: isFinale
+      ? (beats[beats.length - 1]?.shockwave.spec.dayOfMonth ?? 31)
+      : currentDayOfMonth,
   };
 }
 

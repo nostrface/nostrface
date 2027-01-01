@@ -33,7 +33,7 @@ interface ForestTimelapseHudProps {
 }
 
 const DROP_DAY_SET = new Set<number>(DECEMBER_DROP_DAYS);
-const MAX_SCALE_PARAMS_B = 1100; // 1.1T Ergo 1.0 reference scale
+const MAX_SCALE_PARAMS_B = 2660; // 2.66T River-1-Base reference scale
 
 export function ForestTimelapseHud({
   evaluation,
@@ -92,7 +92,7 @@ export function ForestTimelapseHud({
               <div className="rounded border border-white/12 bg-black/35 px-2.5 py-1 text-center">
                 <div className="text-sm sm:text-base font-bold text-white tabular-nums">
                   {unlockedCount}
-                  <span className="text-slate-400 text-xs">/{totalFlagships || 12}</span>
+                  <span className="text-slate-400 text-xs">/{totalFlagships || 13}</span>
                 </div>
                 <div className="text-[9px] uppercase tracking-wider text-slate-400">
                   {t("flagship.kpi.flagships")}
@@ -122,11 +122,11 @@ export function ForestTimelapseHud({
             <div className="flex items-center justify-between font-mono text-[9.5px] uppercase tracking-widest text-slate-400">
               <span>{t("flagship.cadenceLabel")}</span>
               <span className="text-emerald-300 font-semibold">
-                {isFinale ? "DEC 01 — DEC 26 · 11 LABS" : `DEC ${String(currentDayOfMonth).padStart(2, "0")}`}
+                {isFinale ? "DEC 01 — DEC 31 · 12 LABS" : `DEC ${String(currentDayOfMonth).padStart(2, "0")}`}
               </span>
             </div>
-            <div className="grid grid-cols-13 sm:flex sm:items-center gap-1">
-              {Array.from({ length: 26 }, (_, i) => i + 1).map((day) => {
+            <div className="grid grid-cols-[repeat(16,minmax(0,1fr))] sm:flex sm:items-center gap-1">
+              {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => {
                 const isDropDay = DROP_DAY_SET.has(day);
                 const isUnlocked = isDropDay && (isFinale || day <= currentDayOfMonth);
                 const isCurrent = !isFinale && isDropDay && day === currentDayOfMonth;

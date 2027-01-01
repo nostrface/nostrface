@@ -198,7 +198,7 @@ const FAST_LANE_MAX_BYTES = Number(
 ); // 200 GiB (lets 130–200 GB quant repos run in parallel alongside 400–750 GB heavy jobs)
 const ARCHIVER_SECRET = (process.env.ARCHIVER_SECRET || "").trim();
 
-const MAX_USER_REPO_BYTES = Number(process.env.ARCHIVER_MAX_BYTES || String(4 * 1024 ** 4)); // 4 TiB
+const MAX_USER_REPO_BYTES = Number(process.env.ARCHIVER_MAX_BYTES || String(8 * 1024 ** 4)); // 8 TiB
 const MAX_TRENDING_REPO_BYTES = Number(
   process.env.ARCHIVER_TRENDING_MAX_BYTES || String(200 * 1024 ** 3),
 ); // 200 GiB
