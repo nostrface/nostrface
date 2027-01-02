@@ -4,6 +4,26 @@ All notable shipments across `nostrface.co`, the `nf` CLI (`nostrface/nostrface`
 
 ---
 
+## v0.8.1 (2027-01-02) — E2E Encrypted `nf login`, AI Agent Install Modal, Flagship #13 `River-1-Base`, OpenEvals v0.3 Blossom Loader & Lastcopy Catalog APIs (`nf-rs v0.8.9`, `nf-go v0.8.1`)
+
+### E2E Encrypted Browser-to-CLI Auth (`nf login`) & Unified `nsec` Management (`31a890d`, `nf-rs v0.8.8`, `nf-go v0.8.1`)
+- **Hardened Loopback Handoff (`nf-cli-auth-v1` + `/cli-auth`)**: Added `nf login` and `nf key <show|login|generate|import|clear>` across Node, Rust, and Go CLIs with ephemeral P-256 ECDH + RFC 5869 HKDF-SHA256 + AES-256-GCM encryption, terminal-only 6-character confirmation code (never placed in URL), 3-attempt lockout, and a `Separate CLI-Only Key` option on `/cli-auth`.
+- **5-Tier `nsec` Resolution & Headless Auto-Provisioning**: Standardized `--nsec` → `--nsec-file` → `NF_NSEC`/`OW_NSEC` → `~/.config/nostrface/nkey` (`0600`) → legacy `publisher.key` read-only fallback, with automatic headless key provisioning and backup reminder when no GUI browser is available.
+
+### Lastcopy Preservation Integration, File-Scanned `hasPickle` & `/api/torrents/<hash>.torrent` (`747b403`, `c56ac4a`, `#19`)
+- **Enriched NDJSON Catalog (`GET /api/catalog.jsonl`, `?dedupe=swarm`, `?canonical=1`)**: Added normalized SPDX `license`, `formats`, file-scanned `hasPickle` (`238/238` exact match against OpenFace across `.pkl`/`.pickle`/`.pt`/`.pth`/`.ckpt`/`.joblib`/`.dill`/`.bin` + compressed variants), `hashesPublished`, `leechers`, `revisionSeeders`, and same-publisher `supersededBy`, plus `?dedupe=swarm` (healthiest live swarm per `(type, modelId, revision)`) and same-revision false-rare deduplication in `nf pledge` (`@nostrface/cli` and `nf-rs v0.8.9`).
+- **Verified `.torrent` Metainfo Endpoint (`GET /api/torrents/<btih-or-btmh>.torrent`)**: Added 3-tier `.torrent` caching and reconstruction on Contabo (`hash-cache` rebuild, verified `btmh` peer mirror, and BEP-9 `ut_metadata`) with independent WebCrypto `SHA-1`/`SHA-256` `info`-slice verification and immutable caching at the Cloudflare Worker edge.
+
+### "Install with an AI Agent" Modal, Flagship #13 `River-1-Base` & 8 TiB Fair-Lane Archiver (`d06ccc3`, `70be020`, `83839f5`, `2b01879`, `20a9bc2`, `e5a6070`)
+- **AI Agent Install Modal (`AgentInstallModal.tsx`, `agentPrompt.ts`)**: Added 1-click hardened prompts on model detail pages with pinned 40-char `--revision`, `--author <npub>` + Infohash verification, non-blocking `nf pull` + detached background seeding, VRAM/RAM OOM guards, `nostrface.cx` fallback, PowerShell `curl.exe` / headless `nf ui --no-open` hints, and localized step-by-step `/guides/beginners` links across all 6 locales (plus expanded `DOC-01` Dense vs. MoE RAM, KV-cache, and split-GGUF rules).
+- **Flagship #13 `River-1-Base` (`2.66T`) & Fair-Lane `8 TiB` Archiver**: Added `riverai-org/River-1-Base` (`2.66T` total / `52.8B` active / `1M` context) to the Month of Open Weights showcase, raised `MAX_USER_REPO_BYTES` to `8 TiB`, implemented fair per-lane hash-worker scheduling (`createHashWorkerScheduler`) with fast-lane burst anti-starvation and rolling 15s `MiB/s`, capped `t4-refresh` uncached files (`<= 1,000`), and fixed `auto-refresh` UI badges across all 6 locales.
+
+### Blossom-First OpenEvals Index v0.3 & Automated Release Workflow (`29d4873`)
+- **Blossom-First SHA-256 Verified Leaderboard Loader (`spaces.ts`, `sync-hf-spaces.mjs`)**: Resolved `OpenEvals/local-llm-leaderboard` directly from NIP-5A `kind:35128` Blossom blobs with WebCrypto SHA-256 verification (working across `.co`, `.cx`, and Codeberg Pages while preserving `.onion` isolation), added OpenEvals Index v0.3 `ab` (`AutomationBench-300`) and non-removed `hidden_rows` parsing, tightened `nostrface-spaces.timer` to `1h`, and enabled automatic tracking of user-submitted Spaces.
+- **Automated Tag Releases (`.github/workflows/release.yml`, `mirror-codeberg.yml`)**: Added tag-driven GitHub Release publishing from `CHANGELOG.md` on `nostrface/nostrface` and fixed detached-HEAD tag mirroring to Codeberg.
+
+---
+
 ## v0.8.0 (2026-12-30) — Multi-Plane Mirrors, GGUF Security X-Ray, Volunteer Storage (`volunteer.py`) & Automated GLP Patch Ecosystem (`nf-rs v0.8.7`, `nf-go v0.8.0`)
 
 ### Multi-Plane Censorship Resistance & `/mirrors` (`27ff595`, `203bdfb`, `88ff651`, `cb510a2`)

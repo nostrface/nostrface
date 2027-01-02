@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.8.1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract CHANGELOG section and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          python3 - "$TAG" << 'PY'
+          import json, os, re, subprocess, sys
+
+          tag = sys.argv[1].strip()
+          with open("CHANGELOG.md", encoding="utf-8") as f:
+              text = f.read()
+
+          pat = re.compile(rf"^##\s+({re.escape(tag)}\b[^\n]*)$", re.M)
+          m = pat.search(text)
+          if m:
+              heading = m.group(1)
+              title_clean = re.sub(r"\s*\(\d{4}-\d{2}-\d{2}\)", "", heading)
+              title_clean = re.sub(r"\s*\(`nf-rs[^)]*\)\s*$", "", title_clean).strip()
+              rest = text[m.end():]
+              nxt = re.search(r"^\n---\n\n##\s+v\d", rest, re.M)
+              section = ("## " + heading + (rest[:nxt.start()] if nxt else rest)).strip()
+          else:
+              title_clean = tag
+              section = f"Release {tag}"
+
+          existing = subprocess.run(
+              ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/releases/tags/{tag}"],
+              capture_output=True,
+              text=True,
+          )
+          payload = json.dumps({
+              "tag_name": tag,
+              "name": title_clean,
+              "body": section,
+              "draft": False,
+              "prerelease": "-" in tag,
+          })
+          if existing.returncode == 0:
+              rel_id = json.loads(existing.stdout)["id"]
+              subprocess.run(
+                  ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/releases/{rel_id}", "--method", "PATCH", "--input", "-"],
+                  input=payload,
+                  text=True,
+                  check=True,
+              )
+          else:
+              subprocess.run(
+                  ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/releases", "--method", "POST", "--input", "-"],
+                  input=payload,
+                  text=True,
+                  check=True,
+              )
+          print(f"Published GitHub Release for {tag}: {title_clean}")
+          PY
