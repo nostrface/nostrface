@@ -37,6 +37,7 @@ export interface CatalogArchiveInput {
   revision?: string | null;
   pubkey?: string | null;
   hashesPublished?: boolean;
+  hasPickle?: boolean;
   filesCount: number;
   seeders: number;
   leechers?: number;
@@ -49,6 +50,7 @@ export interface CatalogJsonlRow {
   revision: string | null;
   license: string | null;
   formats: string[];
+  hasPickle: boolean;
   hashesPublished: boolean;
   btih: string;
   btmh: string | null;
@@ -61,6 +63,14 @@ export interface CatalogJsonlRow {
   supersededBy: string | null;
   pubkey: string | null;
   createdAt: number;
+}
+
+const PICKLE_FILE_RE =
+  /\.(?:pkl|pickle|pt|pth|ckpt|joblib|dill|bin)(?:\.(?:gz|bz2|xz|zst|lz4))?$/i;
+const PICKLE_FORMAT_RE = /^(?:pickle|pytorch|ckpt|bin)$/i;
+
+export function isPickleFilePath(filePath: string): boolean {
+  return PICKLE_FILE_RE.test(String(filePath || "").trim());
 }
 
 export function normalizeCatalogLicense(raw: string | null | undefined): string | null {
@@ -120,6 +130,7 @@ export function parseCatalogDedupeMode(searchParams: URLSearchParams): CatalogDe
 export function buildCatalogJsonlRows(
   archives: readonly CatalogArchiveInput[],
   mode: CatalogDedupeMode = "none",
+  pickleBtihOverlay?: ReadonlySet<string> | null,
 ): CatalogJsonlRow[] {
   // 1. Deduplicate identical btih entries (keeping newest createdAt)
   const byBtih = new Map<string, CatalogArchiveInput>();
@@ -169,12 +180,19 @@ export function buildCatalogJsonlRows(
     const revKey = revisionGroupKey(a);
     const seeders = Math.max(0, Number(a.seeders) || 0);
     const leechers = Math.max(0, Number(a.leechers) || 0);
+    const formats = Array.isArray(a.formats) ? a.formats : [];
+    const hasPickle =
+      typeof a.hasPickle === "boolean"
+        ? a.hasPickle
+        : Boolean(pickleBtihOverlay?.has(btih)) ||
+          formats.some((fmt) => PICKLE_FORMAT_RE.test(fmt));
     return {
       modelId: a.modelId,
       type: a.type,
       revision: a.revision ?? null,
       license: normalizeCatalogLicense(a.license),
-      formats: Array.isArray(a.formats) ? a.formats : [],
+      formats,
+      hasPickle,
       hashesPublished: a.hashesPublished !== false,
       btih,
       btmh: a.infoHashV2 ? a.infoHashV2.trim().toLowerCase() : null,
@@ -236,4 +254,83 @@ export function buildCatalogJsonlRows(
   }
 
   return Array.from(chosenByRev.values(), (entry) => entry.row);
+}
+
+function skipBencodeValue(buf: Uint8Array, i: number, depth = 0): number {
+  if (depth > 32 || i >= buf.length) return -1;
+  const c = buf[i];
+  if (c === 0x64 /* d */ || c === 0x6c /* l */) {
+    let cur = i + 1;
+    while (cur < buf.length && buf[cur] !== 0x65 /* e */) {
+      cur = skipBencodeValue(buf, cur, depth + 1);
+      if (cur < 0) return -1;
+    }
+    return cur < buf.length ? cur + 1 : -1;
+  }
+  if (c === 0x69 /* i */) {
+    let cur = i + 1;
+    while (cur < buf.length && buf[cur] !== 0x65 /* e */) cur++;
+    return cur < buf.length ? cur + 1 : -1;
+  }
+  if (c >= 0x30 && c <= 0x39) {
+    let len = 0;
+    let cur = i;
+    while (cur < buf.length && buf[cur] >= 0x30 && buf[cur] <= 0x39) {
+      len = len * 10 + (buf[cur] - 0x30);
+      if (len > buf.length) return -1;
+      cur++;
+    }
+    if (cur >= buf.length || buf[cur] !== 0x3a /* : */) return -1;
+    const end = cur + 1 + len;
+    return end <= buf.length ? end : -1;
+  }
+  return -1;
+}
+
+/** Extract the exact raw `info` dictionary slice from a bencoded `.torrent` byte buffer. */
+export function extractBencodedInfoSlice(buf: Uint8Array): Uint8Array | null {
+  if (buf.length < 12 || buf[0] !== 0x64 /* d */) return null;
+  let i = 1;
+  while (i < buf.length && buf[i] !== 0x65 /* e */) {
+    const kEnd = skipBencodeValue(buf, i, 1);
+    if (kEnd < 0) return null;
+    const isInfoKey =
+      kEnd - i === 6 &&
+      buf[i] === 0x34 &&
+      buf[i + 1] === 0x3a &&
+      buf[i + 2] === 0x69 &&
+      buf[i + 3] === 0x6e &&
+      buf[i + 4] === 0x66 &&
+      buf[i + 5] === 0x6f;
+    const vStart = kEnd;
+    const vEnd = skipBencodeValue(buf, vStart, 1);
+    if (vEnd < 0) return null;
+    if (isInfoKey) {
+      return buf[vStart] === 0x64 ? buf.subarray(vStart, vEnd) : null;
+    }
+    i = vEnd;
+  }
+  return null;
+}
+
+/** Verify that a `.torrent` buffer's raw `info` dict hashes to `expectedHashHex` (40-hex btih or 64-hex btmh). */
+export async function verifyTorrentInfoHash(
+  buf: Uint8Array,
+  expectedHashHex: string,
+): Promise<{ ok: boolean; btih?: string; btmh?: string }> {
+  const clean = expectedHashHex.trim().toLowerCase();
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(clean)) return { ok: false };
+  const info = extractBencodedInfoSlice(buf);
+  if (!info) return { ok: false };
+  const copy = info.slice();
+  const [d1, d2] = await Promise.all([
+    crypto.subtle.digest("SHA-1", copy),
+    crypto.subtle.digest("SHA-256", copy),
+  ]);
+  const toHex = (ab: ArrayBuffer) =>
+    Array.from(new Uint8Array(ab), (b) => b.toString(16).padStart(2, "0")).join("");
+  const btih = toHex(d1);
+  const btmh = toHex(d2);
+  const ok = clean.length === 40 ? btih === clean : btmh === clean;
+  return ok ? { ok: true, btih, btmh } : { ok: false };
 }

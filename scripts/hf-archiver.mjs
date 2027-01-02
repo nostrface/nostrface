@@ -180,6 +180,10 @@ const HASH_CACHE_DIR = argVal(
   "--hash-cache",
   process.env.ARCHIVER_HASH_CACHE || path.join(DEFAULT_DATA_DIR, "hash-cache"),
 );
+const TORRENTS_DIR = argVal(
+  "--torrents-dir",
+  process.env.ARCHIVER_TORRENTS_DIR || path.join(DEFAULT_DATA_DIR, "torrents"),
+);
 const SNAPSHOT_URL =
   process.env.ARCHIVER_SNAPSHOT_URL || "http://127.0.0.1:7777/snapshot.json";
 const PUBLISH_RELAYS = (
@@ -367,6 +371,12 @@ export function archiveModelId(repoId, subpath) {
 // Packing Standard v1.1 unified file exclusion rule (drops all dotfiles/dotdirs
 // including .gitattributes & .git/, __pycache__/, id_rsa, private keys, temp files).
 const V11_EXCLUDE_RE = /(^|\/)(\.|__pycache__\/|id_rsa)|\.(pem|key|incomplete|lock|part)$/;
+const PICKLE_FILE_RE =
+  /\.(?:pkl|pickle|pt|pth|ckpt|joblib|dill|bin)(?:\.(?:gz|bz2|xz|zst|lz4))?$/i;
+
+export function isPickleFilePath(filePath) {
+  return PICKLE_FILE_RE.test(String(filePath || "").trim());
+}
 
 export function shouldExcludePath(normPath) {
   const clean = String(normPath || "").replace(/^\/+/, "");
@@ -658,6 +668,126 @@ function assembleInfoHashes({
   const infoHashV1 = createHash("sha1").update(infoBytes).digest("hex");
   const infoHashV2 = createHash("sha256").update(infoBytes).digest("hex");
   return { infoHashV1, infoHashV2, infoBytes };
+}
+
+// ---------------------------------------------------------------------------
+// Canonical .torrent file builder, bencode info-slice verifier & 3-tier resolver
+// ---------------------------------------------------------------------------
+function skipBencodeVal(buf, i, depth = 0) {
+  if (depth > 32 || i >= buf.length) throw new Error("bencode: bounds/depth");
+  const c = buf[i];
+  if (c === 0x64 || c === 0x6c) {
+    let cur = i + 1;
+    while (buf[cur] !== 0x65) {
+      if (cur >= buf.length) throw new Error("bencode: unterminated container");
+      cur = skipBencodeVal(buf, cur, depth + 1);
+    }
+    return cur + 1;
+  }
+  if (c === 0x69) {
+    const end = buf.indexOf(0x65, i);
+    if (end < 0) throw new Error("bencode: unterminated int");
+    return end + 1;
+  }
+  const colon = buf.indexOf(0x3a, i);
+  if (colon < 0) throw new Error("bencode: bad string");
+  const len = Number(buf.subarray(i, colon).toString("ascii"));
+  if (!Number.isInteger(len) || len < 0) throw new Error("bencode: bad string length");
+  const end = colon + 1 + len;
+  if (end > buf.length) throw new Error("bencode: truncated string");
+  return end;
+}
+
+export function extractRawInfoBytes(torrentBuf) {
+  const buf = Buffer.isBuffer(torrentBuf) ? torrentBuf : Buffer.from(torrentBuf);
+  if (buf.length < 12 || buf[0] !== 0x64) throw new Error("metainfo: not a bencoded dict");
+  let i = 1;
+  while (i < buf.length && buf[i] !== 0x65) {
+    const kEnd = skipBencodeVal(buf, i, 1);
+    const key = buf.subarray(i, kEnd).toString("ascii");
+    const vStart = kEnd;
+    const vEnd = skipBencodeVal(buf, vStart, 1);
+    if (key === "4:info") {
+      if (buf[vStart] !== 0x64) throw new Error("metainfo: info is not a dict");
+      return buf.subarray(vStart, vEnd);
+    }
+    i = vEnd;
+  }
+  throw new Error("metainfo: missing info dict");
+}
+
+export function buildTorrentBuffer(
+  infoBytes,
+  { trackers = DEFAULT_TRACKERS, webSeeds = [] } = {},
+) {
+  const outer = new BencodeDict();
+  const cleanTrackers = [...new Set((Array.isArray(trackers) ? trackers : []).map((t) => String(t || "").trim()).filter(Boolean))];
+  if (cleanTrackers.length > 0) {
+    outer.set("announce", cleanTrackers[0]);
+    outer.set("announce-list", cleanTrackers.map((t) => [t]));
+  }
+  outer.set("created by", "NostrFace/1.0");
+  outer.set("info", infoBytes instanceof Uint8Array ? infoBytes : Buffer.from(infoBytes));
+  // Only include root-aware BEP-19 WebSeeds (/ws/) in multi-file .torrent url-list
+  // so clients like Transmission 4 can request <info.name>/<path> and .pad/* cleanly.
+  const bep19Seeds = [...new Set(
+    (Array.isArray(webSeeds) ? webSeeds : [])
+      .map((u) => String(u || "").trim())
+      .filter((u) => /^https:\/\//i.test(u) && u.includes("/ws/")),
+  )];
+  if (bep19Seeds.length > 0) {
+    outer.set("url-list", bep19Seeds);
+  }
+  return bencode(outer);
+}
+
+function torrentCachePath(btih, dir = TORRENTS_DIR) {
+  const h = String(btih || "").trim().toLowerCase();
+  return path.join(dir, h.slice(0, 2), `${h}.torrent`);
+}
+
+function saveVerifiedTorrentFile(expectedBtih, torrentBuf, dir = TORRENTS_DIR) {
+  if (!dir || !/^[0-9a-f]{40}$/i.test(String(expectedBtih || ""))) return false;
+  const btih = expectedBtih.toLowerCase();
+  const info = extractRawInfoBytes(torrentBuf);
+  const gotV1 = createHash("sha1").update(info).digest("hex");
+  if (gotV1 !== btih) {
+    throw new Error(`Refusing to cache .torrent with mismatched btih (${gotV1} != ${btih})`);
+  }
+  const dest = torrentCachePath(btih, dir);
+  mkdirSync(path.dirname(dest), { recursive: true });
+  const tmp = `${dest}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+  try {
+    writeFileSync(tmp, torrentBuf);
+    renameSyncWithWin32Retry(tmp, dest);
+    return true;
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+function readCachedTorrentFile(btih, dir = TORRENTS_DIR) {
+  if (!dir || !/^[0-9a-f]{40}$/i.test(String(btih || ""))) return null;
+  const p = torrentCachePath(btih, dir);
+  if (!existsSync(p)) return null;
+  try {
+    const buf = readFileSync(p);
+    const info = extractRawInfoBytes(buf);
+    if (createHash("sha1").update(info).digest("hex") !== btih.toLowerCase()) return null;
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
+function openFaceLegacyPieceLength(totalBytes) {
+  const MiB = 1024 * 1024;
+  const GiB = 1024 * MiB;
+  if (totalBytes <= 64 * MiB) return 256 * 1024;
+  if (totalBytes <= 512 * MiB) return 1 * MiB;
+  if (totalBytes <= 4 * GiB) return 4 * MiB;
+  if (totalBytes <= 32 * GiB) return 8 * MiB;
+  return 16 * MiB;
 }
 
 async function runSelfTest() {
@@ -1311,6 +1441,28 @@ async function runSelfTest() {
       spaceParse: "PASS",
       subfolders: "PASS",
       laneScheduler: "PASS",
+      torrentBuilder: (() => {
+        const tb = buildTorrentBuffer(v11Actual.infoBytes, {
+          trackers: DEFAULT_TRACKERS,
+          webSeeds: [
+            "https://nostrface.co/ws/model/unsloth/Qwen4-35B-A3B-GGUF/3ef64303abd0e81681d257437fc35d1ab0d49519/",
+            "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3ef64303abd0e81681d257437fc35d1ab0d49519/",
+          ],
+        });
+        const sliced = extractRawInfoBytes(tb);
+        if (
+          !sliced.equals(v11Actual.infoBytes) ||
+          createHash("sha1").update(sliced).digest("hex") !== v11Actual.infoHashV1 ||
+          tb.toString("latin1").includes("huggingface.co") ||
+          !tb.toString("latin1").includes("nostrface.co/ws/") ||
+          !isPickleFilePath("bios_dev.pkl") ||
+          !isPickleFilePath("frontend/assets/en_pos.bin.gz") ||
+          isPickleFilePath("edit/directions.npz")
+        ) {
+          throw new Error("SELF-TEST FAIL (buildTorrentBuffer / extractRawInfoBytes / isPickleFilePath)");
+        }
+        return "PASS";
+      })(),
       eventId: signed.id,
     }),
   );
@@ -1580,6 +1732,8 @@ const catalogCache = {
   fetchedAt: 0,
   byKey: new Map(), // `${type}:${repoId.toLowerCase()}:${sha}` & `${type}:${repoId.toLowerCase()}`
   archivedRepos: [], // deduplicated HF-backed archived repos for periodic revision-refresh checks
+  pickleBtihs: new Set(), // btihs whose kind:2003 files or formats contain Python pickle payloads
+  torrentMetaByHash: new Map(), // btih or btmh -> { btih, btmh, modelId, type, revision, upstream, totalSize, files, trackers, webSeeds }
   inflight: null,
 };
 
@@ -1608,9 +1762,38 @@ async function refreshCatalogCache(force = false) {
       const events = Array.isArray(snap?.models) ? snap.models : [];
       const nextMap = new Map();
       const archivedRepoSeen = new Map();
+      const nextPickleBtihs = new Set();
+      const nextTorrentMeta = new Map();
       for (const raw of events) {
         const parsed = parseModelEvent(raw, { skipSignatureVerification: true });
         if (!parsed) continue;
+        const btihLower = String(parsed.infoHashHex || "").toLowerCase();
+        const btmhLower = parsed.infoHashV2 ? String(parsed.infoHashV2).toLowerCase() : null;
+        if (btihLower) {
+          const hasPkl =
+            parsed.files.some((f) => isPickleFilePath(f.name)) ||
+            parsed.formats.some((fmt) => /^(?:pickle|pytorch|ckpt|bin)$/i.test(fmt));
+          if (hasPkl) nextPickleBtihs.add(btihLower);
+          const prevMeta = nextTorrentMeta.get(btihLower);
+          if (!prevMeta || parsed.files.length > prevMeta.files.length) {
+            const metaEntry = {
+              btih: btihLower,
+              btmh: btmhLower,
+              modelId: parsed.modelId,
+              type: parsed.type,
+              revision: parsed.revision || null,
+              upstream: parsed.upstream || null,
+              totalSize: parsed.totalSize || 0,
+              files: parsed.files || [],
+              trackers: parsed.trackers?.length ? parsed.trackers : DEFAULT_TRACKERS,
+              webSeeds: (parsed.webSeedEntries || [])
+                .filter((w) => !w.flat && w.url.includes("/ws/"))
+                .map((w) => w.url),
+            };
+            nextTorrentMeta.set(btihLower, metaEntry);
+            if (btmhLower) nextTorrentMeta.set(btmhLower, metaEntry);
+          }
+        }
         const info = {
           infoHash: parsed.infoHashHex,
           infoHashV2: parsed.infoHashV2 || null,
@@ -1650,6 +1833,8 @@ async function refreshCatalogCache(force = false) {
         }
       }
       catalogCache.byKey = nextMap;
+      catalogCache.pickleBtihs = nextPickleBtihs;
+      catalogCache.torrentMetaByHash = nextTorrentMeta;
       // Prioritize datasets & recently archived repos first during rotation
       catalogCache.archivedRepos = [...archivedRepoSeen.values()].sort(
         (a, b) =>
@@ -2570,7 +2755,7 @@ async function processJob(job, sk, lane) {
 
   await Promise.all(Array.from({ length: FILE_CONCURRENCY }, () => worker()));
 
-  const { infoHashV1, infoHashV2 } = assembleInfoHashes({
+  const { infoHashV1, infoHashV2, infoBytes } = assembleInfoHashes({
     name,
     pieceLength,
     fileResults: results,
@@ -2580,6 +2765,14 @@ async function processJob(job, sk, lane) {
 
   const bep19WebSeed = `https://nostrface.co/ws/${type}/${hfRepoId}/${commitSha}/`;
   const flatHfWebSeed = `https://huggingface.co/${hfPathPrefix}/resolve/${commitSha}/`;
+  try {
+    saveVerifiedTorrentFile(
+      infoHashV1,
+      buildTorrentBuffer(infoBytes, { trackers: DEFAULT_TRACKERS, webSeeds: [bep19WebSeed] }),
+    );
+  } catch (err) {
+    console.error(`[archiver] warn caching .torrent for ${infoHashV1}: ${err?.message || err}`);
+  }
   const upstreamUrl = subpath
     ? `https://huggingface.co/${hfPathPrefix}/tree/${commitSha}/${subpath.split("/").map(encodeURIComponent).join("/")}`
     : `https://huggingface.co/${hfPathPrefix}`;
@@ -2898,6 +3091,16 @@ async function processMagnetJob(job, sk) {
     }
   }
   const mergedTrackers = [...new Set([...safeMagnetTrackers, ...DEFAULT_TRACKERS])];
+  if (resolved.infoBytes) {
+    try {
+      saveVerifiedTorrentFile(
+        infoHashV1,
+        buildTorrentBuffer(resolved.infoBytes, { trackers: mergedTrackers, webSeeds: safeWebSeeds }),
+      );
+    } catch (err) {
+      console.error(`[archiver:magnet] warn caching .torrent for ${infoHashV1}: ${err?.message || err}`);
+    }
+  }
   const filesForEvent = info.files.map((f) => ({
     name: f.name,
     size: f.size,
@@ -3650,6 +3853,280 @@ function checkSharedSecret(req) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+const inflightTorrentResolves = new Map();
+
+async function fetchTorrentMetaOnMiss(hashLower) {
+  const relayBase = SNAPSHOT_URL.replace(/\/snapshot\.json.*$/i, "");
+  try {
+    const res = await fetch(`${relayBase}/model/${hashLower}.json`, {
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) return null;
+    const doc = await res.json();
+    const raw = doc?.model || doc?.event || doc;
+    const parsed = raw ? parseModelEvent(raw, { skipSignatureVerification: true }) : null;
+    if (!parsed) return null;
+    const btih = String(parsed.infoHashHex || "").toLowerCase();
+    const btmh = parsed.infoHashV2 ? String(parsed.infoHashV2).toLowerCase() : null;
+    const entry = {
+      btih,
+      btmh,
+      modelId: parsed.modelId,
+      type: parsed.type,
+      revision: parsed.revision || null,
+      upstream: parsed.upstream || null,
+      totalSize: parsed.totalSize || 0,
+      files: parsed.files || [],
+      trackers: parsed.trackers?.length ? parsed.trackers : DEFAULT_TRACKERS,
+      webSeeds: (parsed.webSeedEntries || [])
+        .filter((w) => !w.flat && w.url.includes("/ws/"))
+        .map((w) => w.url),
+    };
+    if (btih) catalogCache.torrentMetaByHash.set(btih, entry);
+    if (btmh) catalogCache.torrentMetaByHash.set(btmh, entry);
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+async function tryRebuildTorrentFromHashCache(meta) {
+  if (!meta?.btih || !Array.isArray(meta.files) || meta.files.length === 0) return null;
+  const filesSum = meta.files.reduce((s, f) => s + Number(f.size || 0), 0);
+  if (filesSum !== meta.totalSize) return null; // compacted multi-thousand-file event
+
+  let hfRepoId = meta.modelId;
+  let subpath = "";
+  if (meta.upstream && String(meta.upstream).includes("huggingface.co/")) {
+    try {
+      const p = parseHfInput(meta.upstream, meta.type);
+      hfRepoId = p.repoId;
+      subpath = p.subpath || "";
+    } catch {
+      /* keep modelId */
+    }
+  }
+  const rev = String(meta.revision || "").trim();
+  const canFetchSmallMissing =
+    Boolean(meta.upstream && String(meta.upstream).includes("huggingface.co/")) &&
+    /^[0-9a-f]{7,40}$/i.test(rev);
+  const hfPrefix = meta.type === "dataset" ? `datasets/${hfRepoId}` : hfRepoId;
+  const bep19Seed =
+    canFetchSmallMissing && !meta.webSeeds?.length
+      ? [`https://nostrface.co/ws/${meta.type}/${hfRepoId}/${rev}/`]
+      : meta.webSeeds || [];
+
+  const sortedFiles = [...meta.files].sort((a, b) => compareTorrentPaths(a.name, b.name));
+  let lastNonEmpty = -1;
+  for (let i = 0; i < sortedFiles.length; i++) {
+    if (sortedFiles[i].size > 0) lastNonEmpty = i;
+  }
+
+  const pieceLengths = [...new Set([
+    canonicalPieceLength(meta.totalSize),
+    openFaceLegacyPieceLength(meta.totalSize),
+  ])];
+  const candidateNames = [...new Set([
+    canonicalSubsetName(hfRepoId, subpath, rev),
+    hfRepoId.replace(/\//g, "--"),
+    meta.modelId.split("/").pop(),
+  ].filter(Boolean))];
+
+  for (const pl of pieceLengths) {
+    let uncachedBytes = 0;
+    let missingTooBig = false;
+    for (const f of sortedFiles) {
+      if (f.size === 0) continue;
+      const hit = f.sha256 ? readHashCache(f.sha256, f.size, pl, true) : null;
+      if (!hit) {
+        if (!canFetchSmallMissing || f.size > 16 * 1024 * 1024) {
+          missingTooBig = true;
+          break;
+        }
+        uncachedBytes += f.size;
+      }
+    }
+    if (missingTooBig || uncachedBytes > 48 * 1024 * 1024) continue;
+
+    // Resolve all per-file raw hash entries (both padded & unpadded v1 piece strings)
+    const rawEntries = [];
+    let failed = false;
+    for (const f of sortedFiles) {
+      if (f.size === 0) {
+        rawEntries.push({
+          path: f.name,
+          length: 0,
+          sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          piecesRoot: null,
+          v1PiecesPaddedHex: "",
+          v1PiecesUnpaddedHex: "",
+        });
+        continue;
+      }
+      const hit = f.sha256 ? readHashCache(f.sha256, f.size, pl, true) : null;
+      if (hit) {
+        rawEntries.push({ path: f.name, ...hit });
+        continue;
+      }
+      try {
+        const encPath = f.name.split("/").map(encodeURIComponent).join("/");
+        const url = `https://huggingface.co/${hfPrefix}/resolve/${rev}/${encPath}`;
+        const fresh = await streamFileZeroDisk(url, f.size, f.sha256 || null, pl, true, null, "fast");
+        writeHashCache(fresh, pl);
+        rawEntries.push({ path: f.name, ...fresh });
+      } catch {
+        failed = true;
+        break;
+      }
+    }
+    if (failed) continue;
+
+    // Try Packing v1.1 (indexed pads on all files when >1) and Packing v1.0 (unindexed pads before lastNonEmpty)
+    for (const indexedPad of [true, false]) {
+      const fileResults = rawEntries.map((r, idx) => {
+        const padThis = indexedPad ? sortedFiles.length > 1 : idx < lastNonEmpty;
+        return {
+          path: r.path,
+          length: r.length,
+          sha256: r.sha256,
+          piecesRoot: r.piecesRoot,
+          v1PiecesHex: padThis ? r.v1PiecesPaddedHex : r.v1PiecesUnpaddedHex,
+          pad: padThis ? padLength(r.length, pl) : 0,
+        };
+      });
+      for (const name of candidateNames) {
+        const actual = assembleInfoHashes({
+          name,
+          pieceLength: pl,
+          fileResults,
+          forceMultiFile: true,
+          indexedPad,
+        });
+        if (actual.infoHashV1 === meta.btih && (!meta.btmh || actual.infoHashV2 === meta.btmh)) {
+          return buildTorrentBuffer(actual.infoBytes, {
+            trackers: meta.trackers,
+            webSeeds: bep19Seed,
+          });
+        }
+      }
+    }
+  }
+  return null;
+}
+
+async function resolveOrBuildTorrent(hashInput) {
+  const hashLower = String(hashInput || "").trim().toLowerCase();
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(hashLower)) return null;
+
+  if (hashLower.length === 40) {
+    const disk = readCachedTorrentFile(hashLower);
+    if (disk) return { btih: hashLower, buf: disk, source: "disk" };
+  }
+
+  await refreshCatalogCache();
+  let meta = catalogCache.torrentMetaByHash.get(hashLower) || null;
+  if (!meta) {
+    meta = await fetchTorrentMetaOnMiss(hashLower);
+  }
+  const btih = meta?.btih || (hashLower.length === 40 ? hashLower : null);
+  const btmh = meta?.btmh || (hashLower.length === 64 ? hashLower : null);
+
+  if (btih) {
+    const disk = readCachedTorrentFile(btih);
+    if (disk) return { btih, buf: disk, source: "disk" };
+  }
+
+  const flightKey = btih || hashLower;
+  if (inflightTorrentResolves.has(flightKey)) {
+    return inflightTorrentResolves.get(flightKey);
+  }
+
+  const task = (async () => {
+    // Tier 1: Zero-weight-download rebuild from Contabo hash-cache (+ tiny git files)
+    if (meta) {
+      const rebuilt = await tryRebuildTorrentFromHashCache(meta);
+      if (rebuilt) {
+        saveVerifiedTorrentFile(meta.btih, rebuilt);
+        return { btih: meta.btih, buf: rebuilt, source: "hash_cache" };
+      }
+    }
+
+    // Tier 2: Verified peer-mirror .torrent fetch by BEP-52 btmh (SHA-1 + SHA-256 checked)
+    if (btmh) {
+      try {
+        const res = await fetch(`https://openface.co/api/v1/torrents/${btmh}.torrent`, {
+          headers: { "User-Agent": USER_AGENT },
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (res.ok) {
+          const ab = await res.arrayBuffer();
+          if (ab.byteLength <= 16 * 1024 * 1024) {
+            const infoBytes = extractRawInfoBytes(Buffer.from(ab));
+            const gotV1 = createHash("sha1").update(infoBytes).digest("hex");
+            const gotV2 = createHash("sha256").update(infoBytes).digest("hex");
+            if (gotV2 === btmh && (!btih || gotV1 === btih)) {
+              const hfMatch =
+                meta?.upstream &&
+                String(meta.upstream).includes("huggingface.co/") &&
+                meta?.revision &&
+                /^[0-9a-f]{7,40}$/i.test(meta.revision)
+                  ? parseHfInput(meta.upstream, meta.type)
+                  : null;
+              const bep19 =
+                meta?.webSeeds?.length
+                  ? meta.webSeeds
+                  : hfMatch
+                    ? [`https://nostrface.co/ws/${meta.type}/${hfMatch.repoId}/${meta.revision}/`]
+                    : [];
+              const wrapped = buildTorrentBuffer(infoBytes, {
+                trackers: meta?.trackers || DEFAULT_TRACKERS,
+                webSeeds: bep19,
+              });
+              saveVerifiedTorrentFile(gotV1, wrapped);
+              return { btih: gotV1, buf: wrapped, source: "verified_btmh" };
+            }
+          }
+        }
+      } catch {
+        /* fall through to BEP-9 */
+      }
+    }
+
+    // Tier 3: Live BitTorrent BEP-9 ut_metadata fetch from active swarm peers
+    if (btih) {
+      try {
+        const trackers = meta?.trackers || DEFAULT_TRACKERS;
+        const trParams = trackers.map((t) => `tr=${encodeURIComponent(t)}`).join("&");
+        const magnetUri = `magnet:?xt=urn:btih:${btih}${trParams ? `&${trParams}` : ""}`;
+        const resolved = await resolveMagnetMetadata(magnetUri, { timeoutMs: 14_000 });
+        if (resolved?.infoBytes) {
+          const gotV1 = createHash("sha1").update(resolved.infoBytes).digest("hex");
+          const gotV2 = createHash("sha256").update(resolved.infoBytes).digest("hex");
+          if (gotV1 === btih && (!btmh || gotV2 === btmh)) {
+            const wrapped = buildTorrentBuffer(resolved.infoBytes, {
+              trackers,
+              webSeeds: meta?.webSeeds || [],
+            });
+            saveVerifiedTorrentFile(btih, wrapped);
+            return { btih, buf: wrapped, source: "bep9_swarm" };
+          }
+        }
+      } catch {
+        /* not currently seeded on BEP-9 */
+      }
+    }
+
+    return null;
+  })();
+
+  inflightTorrentResolves.set(flightKey, task);
+  try {
+    return await task;
+  } finally {
+    inflightTorrentResolves.delete(flightKey);
+  }
+}
+
 function buildQueueResponse() {
   const laneOrder = { space: 0, magnet: 1, fast: 2, heavy: 3 };
   const running = state.jobs
@@ -3719,6 +4196,44 @@ function startServer() {
 
     if (req.method === "GET" && pathname === "/queue") {
       sendJson(res, 200, { ...buildQueueResponse(), xray: xrayStats });
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/pickle-index.json") {
+      await refreshCatalogCache();
+      sendJson(res, 200, {
+        ok: true,
+        generatedAt: Math.floor((catalogCache.fetchedAt || Date.now()) / 1000),
+        pickleBtihs: Array.from(catalogCache.pickleBtihs),
+      });
+      return;
+    }
+
+    if (req.method === "GET" && pathname.startsWith("/torrents/") && pathname.endsWith(".torrent")) {
+      const hash = pathname.slice("/torrents/".length, -".torrent".length).trim().toLowerCase();
+      if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(hash)) {
+        sendJson(res, 400, { ok: false, error: "invalid_infohash" });
+        return;
+      }
+      try {
+        const hit = await resolveOrBuildTorrent(hash);
+        if (!hit) {
+          sendJson(res, 404, { ok: false, error: "torrent_not_available" });
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": "application/x-bittorrent",
+          "Content-Length": String(hit.buf.byteLength),
+          "Content-Disposition": `attachment; filename="${hit.btih}.torrent"`,
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "public, max-age=31536000, immutable",
+          "X-Torrent-Source": hit.source,
+          "X-Torrent-Btih": hit.btih,
+        });
+        res.end(hit.buf);
+      } catch (err) {
+        sendJson(res, 502, { ok: false, error: err?.message || "torrent_resolve_failed" });
+      }
       return;
     }
 

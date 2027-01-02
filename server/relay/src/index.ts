@@ -978,6 +978,10 @@ function buildHttpViews(
     if (hfLikes > 0) hfLikesByHash.set(h, hfLikes);
     if (trendingScore > 0) trendingByHash.set(h, trendingScore);
     const hashesPublished = m.files.length > 0 && m.files.every((f) => Boolean(f.sha256));
+    const pickleRe = /\.(?:pkl|pickle|pt|pth|ckpt|joblib|dill|bin)(?:\.(?:gz|bz2|xz|zst|lz4))?$/i;
+    const hasPickle =
+      m.files.some((f) => pickleRe.test(f.name.trim())) ||
+      m.formats.some((fmt) => /^(?:pickle|pytorch|ckpt|bin)$/i.test(fmt));
     if (m.type === "dataset") datasetsCount += 1;
     else modelsCount += 1;
     totalBytes += m.totalSize;
@@ -1005,6 +1009,7 @@ function buildHttpViews(
       pubkey: m.event.pubkey,
       eventId: m.event.id,
       hashesPublished,
+      hasPickle,
       filesCount: m.files.length,
       ...(m.ipfsCids.length > 0 ? { ipfsCids: m.ipfsCids } : {}),
       seeders,

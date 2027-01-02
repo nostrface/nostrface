@@ -15,7 +15,11 @@ interface AssetsBinding {
 }
 
 import { verifyEvent, type Event as VerifiedNostrEvent } from "nostr-tools/pure";
-import { buildCatalogJsonlRows, parseCatalogDedupeMode } from "./src/lib/catalogJsonl";
+import {
+  buildCatalogJsonlRows,
+  parseCatalogDedupeMode,
+  verifyTorrentInfoHash,
+} from "./src/lib/catalogJsonl";
 import { buildModelOgSvg, buildPageOgSvg, buildProfileOgSvg } from "./og-svg.mjs";
 import {
   PINNED_MAINNET_GENESIS_LINEAGE,
@@ -59,6 +63,7 @@ interface ArchiveSummary {
   pubkey?: string;
   eventId?: string;
   hashesPublished?: boolean;
+  hasPickle?: boolean;
   filesCount: number;
   ipfsCids?: string[];
   seeders: number;
@@ -975,7 +980,8 @@ function buildLlmsTxt(stats: RelayStats | null): string {
     "",
     "## Machine-Readable Endpoints",
     "- GET https://nostrface.co/api/stats.json — Live catalog counts and parsed archive summaries",
-    "- GET https://nostrface.co/api/catalog.jsonl — Newline-delimited JSON catalog (modelId, revision, license, formats, btih, btmh, oapContentId, totalSize, filesCount, seeders, revisionSeeders, supersededBy; supports ?dedupe=swarm or ?canonical=1)",
+    "- GET https://nostrface.co/api/catalog.jsonl — Newline-delimited JSON catalog (modelId, revision, license, formats, hasPickle, btih, btmh, oapContentId, totalSize, filesCount, seeders, revisionSeeders, supersededBy; supports ?dedupe=swarm or ?canonical=1)",
+    "- GET https://nostrface.co/api/torrents/<btih-or-btmh>.torrent — SHA-1/SHA-256 verified BitTorrent metainfo (.torrent) file",
     "- GET https://nostrface.co/api/catalog.json — Raw cryptographically signed Nostr kind:2003 & kind:2005 events",
     "- GET https://nostrface.co/sitemap.xml — Full index of model & dataset pages",
     "- WSS wss://relay.nostrface.co — Primary Nostr NIP-01 / NIP-35 WebSocket relay (UK)",
@@ -2682,6 +2688,101 @@ export default {
       });
     }
 
+    const torrentMatch = pathname.match(/^\/api\/torrents\/([0-9a-f]{40}|[0-9a-f]{64})\.torrent$/i);
+    if (torrentMatch && (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS")) {
+      if (request.method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+          },
+        });
+      }
+      const hash = torrentMatch[1].toLowerCase();
+      const cache = edgeCache();
+      const cacheKey = new Request(`https://nostrface.co/api/torrents/${hash}.torrent`, { method: "GET" });
+      if (cache) {
+        const hit = await cache.match(cacheKey);
+        if (hit && hit.status === 200) {
+          if (request.method === "HEAD") {
+            return new Response(null, { status: 200, headers: hit.headers });
+          }
+          return hit;
+        }
+      }
+      try {
+        const upstream = await fetch(`https://relay.nostrface.co/archive/torrents/${hash}.torrent`, {
+          headers: { "User-Agent": "nostrface-web/1.0" },
+          signal: AbortSignal.timeout(25_000),
+        });
+        if (upstream.status === 404) {
+          return new Response(JSON.stringify({ ok: false, error: "torrent_not_found" }), {
+            status: 404,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "*",
+              "Cache-Control": "public, max-age=60",
+            },
+          });
+        }
+        if (!upstream.ok) {
+          return new Response(JSON.stringify({ ok: false, error: "torrent_unavailable" }), {
+            status: 503,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "*",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+        const rawBytes = new Uint8Array(await upstream.arrayBuffer());
+        const verified = await verifyTorrentInfoHash(rawBytes, hash);
+        if (!verified.ok || !verified.btih) {
+          return new Response(JSON.stringify({ ok: false, error: "torrent_hash_mismatch" }), {
+            status: 502,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Access-Control-Allow-Origin": "*",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+        const headers: Record<string, string> = {
+          "Content-Type": "application/x-bittorrent",
+          "Content-Length": String(rawBytes.byteLength),
+          "Content-Disposition": `attachment; filename="${verified.btih}.torrent"`,
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "public, max-age=31536000, immutable",
+          "X-Torrent-Btih": verified.btih,
+          ...(verified.btmh ? { "X-Torrent-Btmh": verified.btmh } : {}),
+        };
+        const resp = new Response(rawBytes, { status: 200, headers });
+        if (cache) {
+          ctx.waitUntil(cache.put(cacheKey, resp.clone()));
+          if (hash !== verified.btih) {
+            const btihKey = new Request(`https://nostrface.co/api/torrents/${verified.btih}.torrent`, {
+              method: "GET",
+            });
+            ctx.waitUntil(cache.put(btihKey, resp.clone()));
+          }
+        }
+        if (request.method === "HEAD") {
+          return new Response(null, { status: 200, headers });
+        }
+        return resp;
+      } catch {
+        return new Response(JSON.stringify({ ok: false, error: "torrent_timeout" }), {
+          status: 503,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+    }
+
     if (pathname === "/api/catalog.jsonl") {
       const stats = await fetchRelayJson<RelayStats>("/stats.json", 120, ctx);
       if (!stats) {
@@ -2693,8 +2794,56 @@ export default {
           },
         });
       }
+      // If the upstream relay hasn't populated per-file `hasPickle` on /stats.json yet,
+      // merge the lightweight ~10 KB file-scanned pickle index from the archiver sidecar.
+      let pickleOverlay: Set<string> | null = null;
+      const needsPickleOverlay = stats.archives.some((a) => typeof a.hasPickle !== "boolean");
+      if (needsPickleOverlay) {
+        try {
+          const pklCache = edgeCache();
+          const pklKey = new Request("https://nostrface.co/api/_internal/pickle-index.json", {
+            method: "GET",
+          });
+          let pklDoc: { pickleBtihs?: string[] } | null = null;
+          if (pklCache) {
+            const hit = await pklCache.match(pklKey);
+            if (hit && hit.status === 200) {
+              pklDoc = (await hit.json()) as { pickleBtihs?: string[] };
+            }
+          }
+          if (!pklDoc) {
+            const up = await fetch("https://relay.nostrface.co/archive/pickle-index.json", {
+              headers: { "User-Agent": "nostrface-web/1.0" },
+              signal: AbortSignal.timeout(4000),
+            });
+            if (up.ok) {
+              const txt = await up.text();
+              pklDoc = JSON.parse(txt) as { pickleBtihs?: string[] };
+              if (pklCache) {
+                ctx.waitUntil(
+                  pklCache.put(
+                    pklKey,
+                    new Response(txt, {
+                      status: 200,
+                      headers: {
+                        "Content-Type": "application/json; charset=utf-8",
+                        "Cache-Control": "public, max-age=120",
+                      },
+                    }),
+                  ),
+                );
+              }
+            }
+          }
+          if (Array.isArray(pklDoc?.pickleBtihs)) {
+            pickleOverlay = new Set(pklDoc.pickleBtihs.map((h) => String(h).toLowerCase()));
+          }
+        } catch {
+          /* fall back to format-based pickle flag */
+        }
+      }
       const dedupeMode = parseCatalogDedupeMode(url.searchParams);
-      const rows = buildCatalogJsonlRows(stats.archives, dedupeMode);
+      const rows = buildCatalogJsonlRows(stats.archives, dedupeMode, pickleOverlay);
       const ndjson = rows.length > 0 ? rows.map((r) => JSON.stringify(r)).join("\n") + "\n" : "";
       return new Response(ndjson, {
         status: 200,

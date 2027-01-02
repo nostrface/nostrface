@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   buildCatalogJsonlRows,
+  isPickleFilePath,
   parseCatalogDedupeMode,
+  verifyTorrentInfoHash,
   type CatalogArchiveInput,
 } from "../src/lib/catalogJsonl";
 
@@ -54,6 +56,7 @@ describe("/api/catalog.jsonl builder & same-revision deduplication (#19)", () =>
 
     expect(v11.license).toBe("mit");
     expect(v11.formats).toEqual(["safetensors"]);
+    expect(v11.hasPickle).toBe(false);
     expect(v11.hashesPublished).toBe(true);
     expect(v11.seeders).toBe(1);
     expect(v11.revisionSeeders).toBe(16);
@@ -118,5 +121,56 @@ describe("/api/catalog.jsonl builder & same-revision deduplication (#19)", () =>
     expect(parseCatalogDedupeMode(new URLSearchParams("dedupe=swarm"))).toBe("swarm");
     expect(parseCatalogDedupeMode(new URLSearchParams("canonical=1"))).toBe("canonical");
     expect(parseCatalogDedupeMode(new URLSearchParams("dedupe=canonical"))).toBe("canonical");
+  });
+
+  it("flags pickle & compressed pickle files (including bios_dev.pkl and .bin.gz) without flagging .npz or .safetensors", () => {
+    expect(isPickleFilePath("bios_dev.pkl")).toBe(true);
+    expect(isPickleFilePath("frontend/assets/en_pos.bin.gz")).toBe(true);
+    expect(isPickleFilePath("pytorch_model.bin")).toBe(true);
+    expect(isPickleFilePath("weights.ckpt")).toBe(true);
+    expect(isPickleFilePath("model.pt")).toBe(true);
+    expect(isPickleFilePath("edit/directions.npz")).toBe(false);
+    expect(isPickleFilePath("model.safetensors")).toBe(false);
+
+    const biasInBios: CatalogArchiveInput = {
+      ...DEEPSEEK_V11,
+      modelId: "LabHC/bias_in_bios",
+      type: "dataset",
+      infoHashHex: "a11ac6c41696d2c9e084a2b6d31999ff793cb832",
+      formats: ["parquet"],
+    };
+    // Overlay from relay/archiver file inspection marks LabHC/bias_in_bios as hasPickle: true
+    const rows = buildCatalogJsonlRows(
+      [biasInBios],
+      "none",
+      new Set(["a11ac6c41696d2c9e084a2b6d31999ff793cb832"]),
+    );
+    expect(rows[0].hasPickle).toBe(true);
+
+    // Direct relay hasPickle boolean takes precedence
+    const direct = buildCatalogJsonlRows([{ ...biasInBios, hasPickle: true }], "none");
+    expect(direct[0].hasPickle).toBe(true);
+  });
+
+  it("verifies raw bencoded .torrent info slices by SHA-1 btih and SHA-256 btmh", async () => {
+    const announceUrl = "udp://tracker.opentrackr.org:1337/announce";
+    const infoAscii = "d6:lengthi1024e4:name8:test.bin12:piece lengthi262144e6:pieces20:aaaaaaaaaaaaaaaaaaaae";
+    const torrentAscii = `d8:announce${announceUrl.length}:${announceUrl}4:info${infoAscii}e`;
+    const torrentBytes = new TextEncoder().encode(torrentAscii);
+    const infoBytes = new TextEncoder().encode(infoAscii);
+
+    const toHex = (ab: ArrayBuffer) =>
+      Array.from(new Uint8Array(ab), (b) => b.toString(16).padStart(2, "0")).join("");
+    const wantV1 = toHex(await crypto.subtle.digest("SHA-1", infoBytes));
+    const wantV2 = toHex(await crypto.subtle.digest("SHA-256", infoBytes));
+
+    const okV1 = await verifyTorrentInfoHash(torrentBytes, wantV1);
+    expect(okV1).toEqual({ ok: true, btih: wantV1, btmh: wantV2 });
+
+    const okV2 = await verifyTorrentInfoHash(torrentBytes, wantV2);
+    expect(okV2).toEqual({ ok: true, btih: wantV1, btmh: wantV2 });
+
+    const bad = await verifyTorrentInfoHash(torrentBytes, "0".repeat(40));
+    expect(bad.ok).toBe(false);
   });
 });
