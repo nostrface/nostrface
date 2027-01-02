@@ -13,6 +13,7 @@ import {
   assertPublicUrl,
   assertSpaceMeta,
   assertStaticSpaceMeta,
+  buildSpaceSyncTargets,
   escapeJsControlBytes,
   extractStaticCrawlRefs,
   findSpaceRecipe,
@@ -626,4 +627,19 @@ test("security IOC denylist & SSRF manual-redirect guard block attacker accounts
     /Disallowed protocol|Blocked/,
   );
   assert.equal(fetchCalls, 1, "must NOT follow redirect to internal metadata IP");
+});
+
+test("buildSpaceSyncTargets merges user-submitted Spaces from hf-spaces-state.json while skipping blocked IOCs", () => {
+  const state = {
+    "OpenEvals/local-llm-leaderboard": { sha: "203ff3c2" },
+    "some-lab/new-eval-board": { dTag: "new-eval-lb", mode: "static", sha: "deadbeef" },
+    "introvoyz041/malicious-space": { sha: "bad000" },
+  };
+  const targets = buildSpaceSyncTargets(state, STATIC_SPACE_ALLOWLIST);
+  assert.equal(targets.length, STATIC_SPACE_ALLOWLIST.length + 1);
+  const extra = targets.find((t) => t.repoId === "some-lab/new-eval-board");
+  assert.ok(extra);
+  assert.equal(extra.dTag, "new-eval-lb");
+  assert.equal(extra.mode, "static");
+  assert.equal(targets.some((t) => t.repoId.includes("introvoyz041")), false);
 });

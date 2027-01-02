@@ -226,7 +226,7 @@ export const STATIC_SPACE_ALLOWLIST = [
     mode: "static",
     title: "Local LLM Leaderboard",
     description:
-      "OpenEvals local coding & agentic LLM benchmark (DeepSWE + Terminal-Bench 2.1) filtered by GPU/Unified Memory.",
+      "OpenEvals local coding & agentic LLM benchmark (Index v0.3: DeepSWE + Terminal-Bench 2.1 + AutomationBench) filtered by GPU/Unified Memory.",
     allowFiles: null,
   },
   {
@@ -1470,6 +1470,34 @@ function argVal(prefix, fallback = "") {
   return fallback;
 }
 
+export function buildSpaceSyncTargets(state = {}, allowlist = STATIC_SPACE_ALLOWLIST) {
+  const out = [...allowlist];
+  const seen = new Set(allowlist.map((s) => s.repoId.toLowerCase()));
+  for (const [repoId, saved] of Object.entries(state || {})) {
+    const clean = String(repoId || "").trim();
+    if (!clean || !/^[^/\s]+\/[^/\s]+$/.test(clean)) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    try {
+      assertAllowedHfRepo(clean);
+    } catch {
+      continue;
+    }
+    const dTag =
+      saved && typeof saved === "object" && typeof saved.dTag === "string" && isValidNsiteDTag(saved.dTag)
+        ? saved.dTag
+        : suggestSpaceDTag(clean);
+    if (!isValidNsiteDTag(dTag)) continue;
+    const mode =
+      saved && typeof saved === "object" && typeof saved.mode === "string" && saved.mode.trim()
+        ? saved.mode.trim()
+        : "auto";
+    seen.add(key);
+    out.push({ repoId: clean, dTag, mode });
+  }
+  return out;
+}
+
 async function main() {
   const dryRun = process.argv.includes("--dry-run");
   const force = process.argv.includes("--force");
@@ -1523,7 +1551,7 @@ async function main() {
         ? allowMatch
         : [{ repoId: filterSpace, dTag: suggestSpaceDTag(filterSpace), mode: "auto" }];
   } else {
-    targets = STATIC_SPACE_ALLOWLIST;
+    targets = buildSpaceSyncTargets(state, STATIC_SPACE_ALLOWLIST);
   }
 
   const summary = [];
@@ -1540,6 +1568,8 @@ async function main() {
       });
       if (res.status === "synced") {
         state[entry.repoId] = {
+          dTag: entry.dTag,
+          mode: res.mode || entry.mode || "static",
           lastModified: res.lastModified,
           sha: res.sha,
           eventId: res.eventId,

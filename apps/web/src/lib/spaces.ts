@@ -10,6 +10,9 @@ import { extractDeclaredLabPubkeys, fetchUpstreamLabClaim } from "./publishers";
 export const NAMED_NSITE_KIND = 35128;
 export const DEFAULT_NSITE_HOST = "nsite.lol";
 export const DEFAULT_BLOSSOM_HOST = "https://blossom.primal.net";
+export const OFFICIAL_SPACES_MIRROR_PUBKEYS = new Set<string>([
+  "abab7fb1838a7aa61cedb1398107651aba219b79c5835eb0c70b58a676d46742",
+]);
 const HF_HOST = "huggingface.co";
 const HF_ORIGIN = `https://${HF_HOST}`;
 
@@ -59,8 +62,8 @@ export const PILOT_SPACES: PilotSpaceSeed[] = [
     dTag: "local-llm-lb",
     title: "Local LLM Leaderboard",
     description:
-      "OpenEvals local coding & agentic LLM leaderboard (50% DeepSWE + 50% Terminal-Bench 2.1), filterable by 16–96 GB VRAM / Unified Memory.",
-    highlightFiles: ["index.json", "results.json", "tb21.json", "tb41.json", "ple.json"],
+      "OpenEvals local coding & agentic LLM leaderboard (Index v0.3: DeepSWE + Terminal-Bench 2.1 + AutomationBench), filterable by 16–96 GB VRAM / Unified Memory.",
+    highlightFiles: ["index.json", "results.json", "automationbench.json", "tb21.json", "tb41.json", "ple.json"],
     category: "leaderboard",
     hfUrl: `${HF_ORIGIN}/spaces/OpenEvals/local-llm-leaderboard`,
   },
@@ -158,9 +161,11 @@ export interface LocalEvalVariant {
   localIndex: number;
   deepSwe?: number;
   terminalBench?: number;
+  automationBench?: number;
   fileGb?: number;
   vramGb?: number;
   unifiedGb?: number;
+  damagedQuant?: boolean;
 }
 
 export interface LocalIndexEntry {
@@ -169,6 +174,7 @@ export interface LocalIndexEntry {
   localIndex: number;
   deepSwe?: number;
   terminalBench?: number;
+  automationBench?: number;
   fileGb?: number;
   vramGb?: number;
   unifiedGb?: number;
@@ -476,10 +482,10 @@ export async function resolveSpaceOrgClaims(
 }
 
 const QUANT_OR_RUNTIME_SUFFIX_RE =
-  /(?:^|[\s_-])(?:ud-)?(?:i?q\d(?:_[a-z0-9]+)*|fp\d+|bf16|fp16|int[48]|nvfp4|mxfp4|exl[23]|awq|gptq|gguf|mlx|gsq-rco|quasar|magnitude|qad|preview|instruct|chat|it|base|\d+(?:\.\d+)?\s*bpw|\d{4})$/i;
+  /(?:^|[\s_-])(?:ora\s+\d+(?:\.\d+)?\s*bpw(?:-[a-z0-9]+)?(?:\s+v\d+)?|(?:ad|ud|qad|layerfit)-?(?:i?q\d(?:[_-][a-z0-9]+)*)|i?q\d(?:_[a-z0-9]+)*|ud\d+(?:\.\d+)?|mxfp[468]|nvfp4|fp\d+|bf16|fp16|int[48]|ternary|exl[23]|awq|gptq|gguf|mlx|gsq-rco|quasar|magnitude|qad|qat|ora|uncensored|preview|instruct|chat|it|base|\d+(?:\.\d+)?\s*bpw(?:-[a-z0-9]+)?|\d{4})$/i;
 
 const EXPLICIT_QUANT_TOKEN_RE =
-  /(?:^|[\s_-])(nvfp4|mxfp4|fp8|bf16|fp16|int4|int8|exl3|exl2|awq|gptq|(?:ud-)?(?:i?q\d(?:_[a-z0-9]+)*))(?=$|[\s_./-])/i;
+  /(?:^|[\s_-])(nvfp4|mxfp8|mxfp6|mxfp4|fp4|fp8|bf16|fp16|int4|int8|ternary|exl3|exl2|awq|gptq|ora[\s_-]*\d+(?:\.\d+)?bpw(?:-[a-z0-9]+)?|(?:(?:ad|ud|qad|layerfit)-)?(?:i?q\d(?:[_-][a-z0-9]+)*))(?=$|[\s_./-])/i;
 
 /** Canonical aliases between short leaderboard labels and HF catalog repo names. */
 const MODEL_LOOKUP_ALIASES: Record<string, string[]> = {
@@ -575,7 +581,7 @@ export function parseLocalLeaderboardIndex(
   const out = new Map<string, LocalIndexEntry>();
   const memLookup = rawResults ? parseResultsMemoryMap(rawResults) : null;
   const objRoot = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
-  const rows: unknown[] = Array.isArray(raw)
+  const rankedRows: unknown[] = Array.isArray(raw)
     ? raw
     : Array.isArray(objRoot?.rows)
       ? (objRoot.rows as unknown[])
@@ -586,18 +592,43 @@ export function parseLocalLeaderboardIndex(
           : Array.isArray(objRoot?.data)
             ? (objRoot.data as unknown[])
             : [];
+  // OpenEvals Index v0.3 moves larger/tied quants (e.g. Q8_0 / FP8 tied with smaller quants)
+  // into `hidden_rows` with `hidden_level: "filter"` while keeping `hidden_level: "removed"` excluded.
+  const hiddenRows: unknown[] = Array.isArray(objRoot?.hidden_rows)
+    ? (objRoot.hidden_rows as unknown[]).filter((r) => {
+        if (!r || typeof r !== "object") return false;
+        const lvl = String((r as Record<string, unknown>).hidden_level ?? "").trim().toLowerCase();
+        return lvl !== "removed";
+      })
+    : [];
 
   const variantsByKey = new Map<string, LocalEvalVariant[]>();
+  const hasRankedBaseKey = new Set<string>();
 
-  const upsert = (key: string, entry: LocalIndexEntry) => {
+  const upsert = (key: string, entry: LocalIndexEntry, isHiddenRow = false) => {
     if (!key) return;
     const prev = out.get(key);
+    if (isHiddenRow && !key.includes("::") && hasRankedBaseKey.has(key)) {
+      return;
+    }
+    if (!isHiddenRow && !key.includes("::")) {
+      if (!hasRankedBaseKey.has(key)) {
+        hasRankedBaseKey.add(key);
+        out.set(key, entry);
+        return;
+      }
+    }
     if (!prev || entry.localIndex > prev.localIndex) {
       out.set(key, entry);
     }
   };
 
-  for (const item of rows) {
+  const taggedRows: Array<{ item: unknown; isHidden: boolean }> = [
+    ...rankedRows.map((item) => ({ item, isHidden: false })),
+    ...hiddenRows.map((item) => ({ item, isHidden: true })),
+  ];
+
+  for (const { item, isHidden } of taggedRows) {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
     const rawId = String(
@@ -618,7 +649,10 @@ export function parseLocalLeaderboardIndex(
 
     const deepSwe = Number(obj.deepswe ?? obj.deep_swe ?? obj.deepSwe);
     const terminalBench = Number(obj.tb21 ?? obj.terminal_bench ?? obj.terminalBench);
+    const automationBench = Number(obj.ab ?? obj.automation_bench ?? obj.automationBench);
     const quant = extractQuantKey(rawId);
+    const hiddenNote = `${String(obj.hidden_reason ?? "")} ${String(obj.hidden_label ?? "")}`;
+    const damagedQuant = isHidden && /quantization damage|far below/i.test(hiddenNote);
 
     const fullKey = normalizeModelLookupKey(rawId);
     const shortName = rawId.includes("/") ? rawId.split("/").slice(1).join("/") : rawId;
@@ -646,6 +680,7 @@ export function parseLocalLeaderboardIndex(
       localIndex: Math.round(localIndex * 10) / 10,
       ...(Number.isFinite(deepSwe) ? { deepSwe: Math.round(deepSwe * 10) / 10 } : {}),
       ...(Number.isFinite(terminalBench) ? { terminalBench: Math.round(terminalBench * 10) / 10 } : {}),
+      ...(Number.isFinite(automationBench) ? { automationBench: Math.round(automationBench * 10) / 10 } : {}),
       ...(fileGb !== undefined ? { fileGb } : {}),
       ...(vramGb !== undefined ? { vramGb } : {}),
       ...(unifiedGb !== undefined ? { unifiedGb } : {}),
@@ -661,31 +696,40 @@ export function parseLocalLeaderboardIndex(
       localIndex: entry.localIndex,
       ...(entry.deepSwe !== undefined ? { deepSwe: entry.deepSwe } : {}),
       ...(entry.terminalBench !== undefined ? { terminalBench: entry.terminalBench } : {}),
+      ...(entry.automationBench !== undefined ? { automationBench: entry.automationBench } : {}),
       ...(fileGb !== undefined ? { fileGb } : {}),
       ...(vramGb !== undefined ? { vramGb } : {}),
       ...(unifiedGb !== undefined ? { unifiedGb } : {}),
+      ...(damagedQuant ? { damagedQuant: true } : {}),
     };
 
     const keys = [...new Set([fullKey, shortKey, ...(MODEL_LOOKUP_ALIASES[shortKey] ?? [])].filter(Boolean))];
     for (const k of keys) {
-      upsert(k, entry);
+      upsert(k, entry, isHidden);
       const list = variantsByKey.get(k) ?? [];
       list.push(variant);
       variantsByKey.set(k, list);
       if (quant) {
-        upsert(`${k}::${quant}`, { ...entry, exactQuant: true });
+        upsert(`${k}::${quant}`, { ...entry, exactQuant: true }, false);
       }
     }
   }
 
-  // Attach full sorted variant list and lowest measured memory across quants to each base-model entry
+  // Attach full sorted variant list and lowest measured memory across healthy quants to each base-model entry
   for (const [k, list] of variantsByKey.entries()) {
     const base = out.get(k);
     if (!base) continue;
     list.sort((a, b) => b.localIndex - a.localIndex);
-    let bestMinGb = base.minMemoryGb;
-    let bestMinQuant = base.minQuant;
+    const hasHealthyWithMem = list.some(
+      (v) =>
+        !v.damagedQuant &&
+        ((typeof v.vramGb === "number" && v.vramGb > 0) ||
+          (typeof v.unifiedGb === "number" && v.unifiedGb > 0)),
+    );
+    let bestMinGb: number | undefined = hasHealthyWithMem ? undefined : base.minMemoryGb;
+    let bestMinQuant: string | undefined = hasHealthyWithMem ? undefined : base.minQuant;
     for (const v of list) {
+      if (hasHealthyWithMem && v.damagedQuant) continue;
       const mVals = [v.vramGb, v.unifiedGb].filter((n): n is number => typeof n === "number" && n > 0);
       if (mVals.length === 0) continue;
       const m = Math.min(...mVals);
@@ -697,7 +741,7 @@ export function parseLocalLeaderboardIndex(
     out.set(k, {
       ...base,
       ...(bestMinGb !== undefined ? { minMemoryGb: bestMinGb } : {}),
-      ...(bestMinQuant ? { minQuant: bestMinQuant } : {}),
+      ...(bestMinQuant !== undefined ? { minQuant: bestMinQuant } : {}),
       variants: list,
     });
   }
@@ -759,6 +803,7 @@ export function formatLocalIndexTooltip(entry: LocalIndexEntry): string {
   const sub: string[] = [];
   if (entry.deepSwe !== undefined) sub.push(`DeepSWE ${entry.deepSwe}`);
   if (entry.terminalBench !== undefined) sub.push(`TB 2.1 ${entry.terminalBench}`);
+  if (entry.automationBench !== undefined) sub.push(`AB ${entry.automationBench}`);
   if (entry.vramGb !== undefined) sub.push(`${entry.vramGb} GB VRAM`);
   else if (entry.minMemoryGb !== undefined) {
     sub.push(`from ${entry.minMemoryGb} GB${entry.minQuant ? ` (${entry.minQuant})` : ""}`);
@@ -771,9 +816,13 @@ export function formatLocalIndexTooltip(entry: LocalIndexEntry): string {
 
 let cachedIndexPromise: Promise<Map<string, LocalIndexEntry>> | null = null;
 
-async function fetchJsonSafe(url: string, timeoutMs = 6000): Promise<unknown | null> {
+async function fetchJsonSafe(
+  url: string,
+  timeoutMs = 6000,
+  fetchImpl: typeof fetch = fetch,
+): Promise<unknown | null> {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -781,20 +830,102 @@ async function fetchJsonSafe(url: string, timeoutMs = 6000): Promise<unknown | n
   }
 }
 
+export async function fetchVerifiedBlossomJson(
+  url: string,
+  expectedSha256: string,
+  timeoutMs = 7000,
+  fetchImpl: typeof fetch = fetch,
+): Promise<unknown | null> {
+  const want = expectedSha256.trim().toLowerCase();
+  if (!HEX64_RE.test(want)) return null;
+  try {
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return null;
+    const buf = await res.arrayBuffer();
+    if (globalThis.crypto?.subtle) {
+      const digest = await globalThis.crypto.subtle.digest("SHA-256", buf);
+      const got = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+      if (got !== want) return null;
+    }
+    return JSON.parse(new TextDecoder().decode(buf));
+  } catch {
+    return null;
+  }
+}
+
+async function fetchLeaderboardSpaceFromRelays(
+  relays: string[] = loadRelays(),
+): Promise<ResolvedSpace | null> {
+  if (!relays.length) return null;
+  const pool = new SimplePool();
+  try {
+    const raw = await Promise.race([
+      pool.querySync(relays, { kinds: [NAMED_NSITE_KIND], "#d": ["local-llm-lb"], limit: 10 }),
+      new Promise<NostrEvent[]>((resolve) => setTimeout(() => resolve([]), 2500)),
+    ]);
+    const parsed: ParsedSpaceEvent[] = [];
+    const seen = new Set<string>();
+    for (const ev of raw) {
+      if (seen.has(ev.id)) continue;
+      seen.add(ev.id);
+      const p = parseSpaceEvent(ev);
+      if (p) parsed.push(p);
+    }
+    if (!parsed.length) return null;
+    const resolved = resolveSpacesWithClaimHandoff(
+      parsed,
+      {},
+      PILOT_SPACES.slice(0, 1),
+      OFFICIAL_SPACES_MIRROR_PUBKEYS,
+    );
+    return resolved[0]?.activeEvent ? resolved[0] : null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      pool.close(relays);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export interface LoadLeaderboardOptions {
+  fetchImpl?: typeof fetch;
+  resolveSpaceImpl?: () => Promise<ResolvedSpace | null>;
+  skipCache?: boolean;
+}
+
 export function loadLocalLeaderboardIndex(
   liveSpace?: ResolvedSpace | null,
+  opts?: LoadLeaderboardOptions,
 ): Promise<Map<string, LocalIndexEntry>> {
-  if (cachedIndexPromise && !liveSpace) return cachedIndexPromise;
+  const useCache = !liveSpace && !opts?.skipCache && !opts?.fetchImpl && !opts?.resolveSpaceImpl;
+  if (cachedIndexPromise && useCache) return cachedIndexPromise;
+
+  const fetchImpl = opts?.fetchImpl ?? fetch;
 
   const task = (async (): Promise<Map<string, LocalIndexEntry>> => {
-    const idxFile = liveSpace?.files.find((f) => f.path === "/index.json" || f.path === "index.json");
-    const resFile = liveSpace?.files.find((f) => f.path === "/results.json" || f.path === "results.json");
-    if (idxFile && liveSpace?.servers?.length) {
-      for (const srv of liveSpace.servers) {
+    if (typeof window !== "undefined" && window.location.hostname.toLowerCase().endsWith(".onion")) {
+      return new Map();
+    }
+
+    const space =
+      liveSpace ??
+      (opts?.resolveSpaceImpl
+        ? await opts.resolveSpaceImpl()
+        : await fetchLeaderboardSpaceFromRelays());
+
+    const idxFile = space?.files.find((f) => f.path === "/index.json" || f.path === "index.json");
+    const resFile = space?.files.find((f) => f.path === "/results.json" || f.path === "results.json");
+    if (idxFile && space?.servers?.length) {
+      for (const srv of space.servers) {
         const base = srv.replace(/\/+$/, "");
         const [idxJson, resJson] = await Promise.all([
-          fetchJsonSafe(`${base}/${idxFile.sha256}`),
-          resFile ? fetchJsonSafe(`${base}/${resFile.sha256}`) : Promise.resolve(null),
+          fetchVerifiedBlossomJson(`${base}/${idxFile.sha256}`, idxFile.sha256, 7000, fetchImpl),
+          resFile
+            ? fetchVerifiedBlossomJson(`${base}/${resFile.sha256}`, resFile.sha256, 7000, fetchImpl)
+            : Promise.resolve(null),
         ]);
         if (idxJson) {
           const parsed = parseLocalLeaderboardIndex(idxJson, "nsite_blossom", resJson);
@@ -803,16 +934,13 @@ export function loadLocalLeaderboardIndex(
       }
     }
 
-    if (typeof window !== "undefined" && window.location.hostname.toLowerCase().endsWith(".onion")) {
-      return new Map();
-    }
     const hfUrl = (file: string) => {
       const raw = `${HF_ORIGIN}/spaces/OpenEvals/local-llm-leaderboard/resolve/main/${file}`;
       return import.meta.env.DEV ? raw : `/api/file-preview?url=${encodeURIComponent(raw)}`;
     };
     const [idxJson, resJson] = await Promise.all([
-      fetchJsonSafe(hfUrl("index.json")),
-      fetchJsonSafe(hfUrl("results.json")),
+      fetchJsonSafe(hfUrl("index.json"), 8000, fetchImpl),
+      fetchJsonSafe(hfUrl("results.json"), 8000, fetchImpl),
     ]);
     if (idxJson) {
       return parseLocalLeaderboardIndex(idxJson, "hf_fallback", resJson);
@@ -820,6 +948,6 @@ export function loadLocalLeaderboardIndex(
     return new Map();
   })();
 
-  if (!liveSpace) cachedIndexPromise = task;
+  if (useCache) cachedIndexPromise = task;
   return task;
 }

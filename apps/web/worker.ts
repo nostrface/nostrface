@@ -2863,7 +2863,7 @@ export default {
         }
       }
 
-      const MAX_PREVIEW_BYTES = 524_288; // 512 KiB
+      const MAX_PREVIEW_BYTES = 2 * 1024 * 1024; // 2 MiB (accommodates growing JSON benchmark indexes like OpenEvals v0.3)
       try {
         const upstream = await fetch(normalizedTarget, {
           cf: {

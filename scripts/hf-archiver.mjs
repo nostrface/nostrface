@@ -172,6 +172,10 @@ const STATE_PATH = argVal(
   "--state",
   process.env.ARCHIVER_STATE || path.join(DEFAULT_DATA_DIR, "archiver-queue.json"),
 );
+const SPACES_STATE_PATH = argVal(
+  "--spaces-state",
+  process.env.SPACES_STATE || path.join(DEFAULT_DATA_DIR, "hf-spaces-state.json"),
+);
 const HASH_CACHE_DIR = argVal(
   "--hash-cache",
   process.env.ARCHIVER_HASH_CACHE || path.join(DEFAULT_DATA_DIR, "hash-cache"),
@@ -3024,6 +3028,29 @@ async function processSpaceJob(job, sk) {
   job.eventId = res.eventId || null;
   job.url = res.nsiteUrl || "/spaces";
   saveState();
+
+  // Persist user-submitted Space into hf-spaces-state.json so nostrface-spaces.timer
+  // automatically tracks upstream commits and updates its kind:35128 Nsite going forward.
+  try {
+    const curSpaces = existsSync(SPACES_STATE_PATH)
+      ? JSON.parse(readFileSync(SPACES_STATE_PATH, "utf8")) || {}
+      : {};
+    curSpaces[entry.repoId] = {
+      dTag: entry.dTag,
+      mode: res.mode || entry.mode || "static",
+      lastModified: res.lastModified || null,
+      sha: res.sha || job.commitSha,
+      eventId: res.eventId || null,
+      nsiteUrl: res.nsiteUrl || null,
+      syncedAt: new Date().toISOString(),
+    };
+    mkdirSync(path.dirname(SPACES_STATE_PATH), { recursive: true });
+    const tmpSp = `${SPACES_STATE_PATH}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+    writeFileSync(tmpSp, JSON.stringify(curSpaces, null, 2));
+    renameSyncWithWin32Retry(tmpSp, SPACES_STATE_PATH);
+  } catch (err) {
+    console.error(`[archiver:space] warn saving ${SPACES_STATE_PATH}: ${err?.message || err}`);
+  }
 
   const dt = Math.max(0.1, (Date.now() - t0) / 1000);
   console.error(
