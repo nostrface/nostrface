@@ -96,6 +96,53 @@ describe("nf pledge", () => {
     expect(usedBytes).toBe(27 * GiB);
   });
 
+  it("deduplicates same-revision torrents and avoids false-rare rescue when sibling packing is well-seeded (#19)", () => {
+    const GiB = 1024 ** 3;
+    const rev = "56d4cbbb4d29f4355bab4b9a39ccb717a14ad5ad";
+    const archives: StatsArchiveEntry[] = [
+      // Re-packed v1.1 torrent with only 1 seeder — looks falsely rare on its own
+      {
+        modelId: "deepseek-ai/DeepSeek-R1",
+        type: "model",
+        revision: rev,
+        infoHashHex: "ade4806cbece691fbbc097c564cc2e9df24d4d7b",
+        totalSize: 20 * GiB,
+        seeders: 1,
+        leechers: 1,
+        hashesPublished: true,
+        createdAt: 2000,
+      },
+      // Older v1.0 torrent for the exact same commit with 16 seeders
+      {
+        modelId: "deepseek-ai/DeepSeek-R1",
+        type: "model",
+        revision: rev,
+        infoHashHex: "31bc8e2dfef7e503b153851b98c48d3f14a3cd44",
+        totalSize: 20 * GiB,
+        seeders: 16,
+        leechers: 17,
+        hashesPublished: true,
+        createdAt: 1000,
+      },
+      // Genuinely endangered model (2 seeders, no healthy sibling)
+      {
+        modelId: "org/truly-rare",
+        type: "model",
+        revision: "9999999999999999999999999999999999999999",
+        infoHashHex: "7777777777777777777777777777777777777777",
+        totalSize: 18 * GiB,
+        seeders: 2,
+        leechers: 5,
+        hashesPublished: true,
+        createdAt: 1500,
+      },
+    ];
+
+    const { picked } = pickPledgeModels(archives, 25 * GiB);
+    expect(picked).toHaveLength(1);
+    expect(picked[0].modelId).toBe("org/truly-rare");
+  });
+
   it("supports --dry-run planning against a mocked stats endpoint", async () => {
     const tmp = await makeFixtureDir("pledge");
     cleanups.push(() => rm(tmp, { recursive: true, force: true }));

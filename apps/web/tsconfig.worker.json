@@ -11,5 +11,5 @@
     "noEmit": true,
     "isolatedModules": true
   },
-  "include": ["worker.ts", "worker-env.d.ts", "og-svg.mjs", "ssr-html.mjs"]
+  "include": ["worker.ts", "worker-env.d.ts", "og-svg.mjs", "ssr-html.mjs", "src/lib/catalogJsonl.ts"]
 }

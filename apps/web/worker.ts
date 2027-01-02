@@ -15,6 +15,7 @@ interface AssetsBinding {
 }
 
 import { verifyEvent, type Event as VerifiedNostrEvent } from "nostr-tools/pure";
+import { buildCatalogJsonlRows, parseCatalogDedupeMode } from "./src/lib/catalogJsonl";
 import { buildModelOgSvg, buildPageOgSvg, buildProfileOgSvg } from "./og-svg.mjs";
 import {
   PINNED_MAINNET_GENESIS_LINEAGE,
@@ -974,7 +975,7 @@ function buildLlmsTxt(stats: RelayStats | null): string {
     "",
     "## Machine-Readable Endpoints",
     "- GET https://nostrface.co/api/stats.json — Live catalog counts and parsed archive summaries",
-    "- GET https://nostrface.co/api/catalog.jsonl — Newline-delimited JSON catalog (modelId, revision, btih, btmh, oapContentId, totalSize, filesCount, seeders)",
+    "- GET https://nostrface.co/api/catalog.jsonl — Newline-delimited JSON catalog (modelId, revision, license, formats, btih, btmh, oapContentId, totalSize, filesCount, seeders, revisionSeeders, supersededBy; supports ?dedupe=swarm or ?canonical=1)",
     "- GET https://nostrface.co/api/catalog.json — Raw cryptographically signed Nostr kind:2003 & kind:2005 events",
     "- GET https://nostrface.co/sitemap.xml — Full index of model & dataset pages",
     "- WSS wss://relay.nostrface.co — Primary Nostr NIP-01 / NIP-35 WebSocket relay (UK)",
@@ -2692,24 +2693,9 @@ export default {
           },
         });
       }
-      const ndjson =
-        stats.archives
-          .map((a) =>
-            JSON.stringify({
-              modelId: a.modelId,
-              type: a.type,
-              revision: a.revision ?? null,
-              btih: a.infoHashHex,
-              btmh: a.infoHashV2 ?? null,
-              oapContentId: a.oapContentId ?? null,
-              totalSize: a.totalSize,
-              filesCount: a.filesCount,
-              seeders: a.seeders,
-              pubkey: a.pubkey ?? null,
-              createdAt: a.createdAt,
-            }),
-          )
-          .join("\n") + "\n";
+      const dedupeMode = parseCatalogDedupeMode(url.searchParams);
+      const rows = buildCatalogJsonlRows(stats.archives, dedupeMode);
+      const ndjson = rows.length > 0 ? rows.map((r) => JSON.stringify(r)).join("\n") + "\n" : "";
       return new Response(ndjson, {
         status: 200,
         headers: {

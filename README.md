@@ -274,7 +274,7 @@ Every catalog endpoint is public, edge-cached, CORS-enabled (`Access-Control-All
 
 | Endpoint | Format & Payload |
 |---|---|
-| `https://nostrface.co/api/catalog.jsonl` | **NDJSON catalog** (`1` JSON object per line: `modelId`, `type`, `revision`, `btih`, `btmh`, `oapContentId`, `totalSize`, `filesCount`, `seeders`, `pubkey`, `createdAt`) — ideal for cross-catalog hash audits, pipelines, and scripts |
+| `https://nostrface.co/api/catalog.jsonl` | **NDJSON catalog** (`1` JSON object per line: `modelId`, `type`, `revision`, `license`, `formats`, `hashesPublished`, `btih`, `btmh`, `oapContentId`, `totalSize`, `filesCount`, `seeders`, `leechers`, `revisionSeeders`, `supersededBy`, `pubkey`, `createdAt`; supports `?dedupe=swarm` & `?canonical=1`) — ideal for preservation daemons, cross-catalog hash audits, and scripts |
 | `https://nostrface.co/api/stats.json` | **Live metrics & parsed archive summaries** (`totalArchives`, `models`, `datasets`, `totalBytes`, `seeders`, `archives[]`) |
 | `https://nostrface.co/api/catalog.json` | **Full signed Nostr snapshot** — raw Schnorr-signed `kind:2003` manifests & `kind:2005` tracker-scrape health events (`curl --compressed` recommended) |
 | `wss://relay.nostrface.co` (`relay2`, `relay3`) | **Direct NIP-01 / NIP-35 WebSocket relays** (`["REQ","cat",{"kinds":[2003]}]`) or full local SQLite mirror via `nf relay --sync` |

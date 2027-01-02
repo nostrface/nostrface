@@ -63,12 +63,14 @@ export interface StatsArchiveEntry {
   title?: string;
   type?: "model" | "dataset";
   infoHashHex: string;
+  infoHashV2?: string | null;
   totalSize: number;
   seeders: number;
   leechers: number;
   hashesPublished?: boolean;
   revision?: string | null;
   pubkey?: string;
+  createdAt?: number;
 }
 
 export interface PledgeInput {
@@ -262,29 +264,87 @@ export function pickPledgeModels(
 ): { picked: StatsArchiveEntry[]; usedBytes: number; filteredOut?: number } {
   if (budgetBytes <= 0) return { picked: [], usedBytes: 0 };
 
-  const seen = new Set<string>();
+  const revGroupOf = (a: StatsArchiveEntry): string => {
+    const kind = a.type === "dataset" ? "dataset" : "model";
+    const id = a.modelId.trim().toLowerCase();
+    const rev = (a.revision ?? "").trim().toLowerCase();
+    if (rev && rev !== "main" && rev !== "master") {
+      return `${kind}:${id}@${rev}`;
+    }
+    return `${kind}:${id}#${a.infoHashHex.trim().toLowerCase()}`;
+  };
+
+  // Pre-compute max live seeders per (type, modelId, revision) so a re-packed
+  // v1.1 torrent with 1 seeder isn't misclassified as endangered when its
+  // sibling v1.0 torrent for the exact same commit already has 16+ seeders.
+  const revisionSeeders = new Map<string, number>();
+  const seededRevisions = new Set<string>();
+  for (const a of archives) {
+    if (!a.modelId || !a.infoHashHex) continue;
+    if (socialGraph && a.pubkey && socialGraph.shouldHideAuthor(a.pubkey)) continue;
+    const revKey = revGroupOf(a);
+    const s = Math.max(0, Number(a.seeders) || 0);
+    if (s > (revisionSeeders.get(revKey) ?? 0)) {
+      revisionSeeders.set(revKey, s);
+    }
+    if (
+      alreadySeededIds.has(a.modelId.toLowerCase()) ||
+      alreadySeededIds.has(a.infoHashHex.toLowerCase())
+    ) {
+      seededRevisions.add(revKey);
+    }
+  }
+
+  const seenBtih = new Set<string>();
+  const bestByRevision = new Map<string, StatsArchiveEntry>();
   let filteredOut = 0;
-  const eligible = archives.filter((a) => {
-    if (!a.modelId || !a.infoHashHex) return false;
-    if (a.hashesPublished === false) return false;
-    if (!Number.isFinite(a.totalSize) || a.totalSize < 50 * 1024 * 1024) return false; // skip tiny stubs (<50 MiB)
-    if (a.totalSize > budgetBytes) return false;
+  for (const a of archives) {
+    if (!a.modelId || !a.infoHashHex) continue;
+    if (a.hashesPublished === false) continue;
+    if (!Number.isFinite(a.totalSize) || a.totalSize < 50 * 1024 * 1024) continue; // skip tiny stubs (<50 MiB)
+    if (a.totalSize > budgetBytes) continue;
     if (socialGraph && a.pubkey && socialGraph.shouldHideAuthor(a.pubkey)) {
       filteredOut += 1;
-      return false;
+      continue;
     }
     const key = a.infoHashHex.toLowerCase();
-    if (seen.has(key)) return false;
-    seen.add(key);
-    if (alreadySeededIds.has(a.modelId.toLowerCase()) || alreadySeededIds.has(key)) return false;
-    return true;
-  });
+    if (seenBtih.has(key)) continue;
+    seenBtih.add(key);
+    const revKey = revGroupOf(a);
+    if (
+      seededRevisions.has(revKey) ||
+      alreadySeededIds.has(a.modelId.toLowerCase()) ||
+      alreadySeededIds.has(key)
+    ) {
+      continue;
+    }
+    const prev = bestByRevision.get(revKey);
+    if (!prev) {
+      bestByRevision.set(revKey, a);
+      continue;
+    }
+    // Prefer the healthiest active swarm for this revision; on ties prefer BEP-52 v2 then newest createdAt
+    const takeCur =
+      a.seeders !== prev.seeders
+        ? a.seeders > prev.seeders
+        : Boolean(a.infoHashV2) !== Boolean(prev.infoHashV2)
+          ? Boolean(a.infoHashV2)
+          : (a.createdAt ?? 0) > (prev.createdAt ?? 0);
+    if (takeCur) {
+      bestByRevision.set(revKey, a);
+    }
+  }
+
+  const eligible = Array.from(bestByRevision.values());
+  const effSeeders = (a: StatsArchiveEntry): number =>
+    Math.max(a.seeders, revisionSeeders.get(revGroupOf(a)) ?? a.seeders);
 
   const tierOf = (a: StatsArchiveEntry): number => {
-    if (a.seeders >= 1 && a.seeders <= 2) return 0; // Active endangered swarm (highest rescue priority)
-    if (a.seeders === 0 && a.leechers >= 2) return 1; // Dead swarm with active waiting leechers
-    if (a.seeders === 0) return 2; // WebSeed-only archive awaiting first P2P seeder
-    if (a.seeders <= 5) return 3; // Vulnerable swarm
+    const s = effSeeders(a);
+    if (s >= 1 && s <= 2) return 0; // Active endangered swarm (highest rescue priority)
+    if (s === 0 && a.leechers >= 2) return 1; // Dead swarm with active waiting leechers
+    if (s === 0) return 2; // WebSeed-only archive awaiting first P2P seeder
+    if (s <= 5) return 3; // Vulnerable swarm
     return 4;
   };
 
@@ -293,7 +353,9 @@ export function pickPledgeModels(
     const tb = tierOf(b);
     if (ta !== tb) return ta - tb;
     if (b.leechers !== a.leechers) return b.leechers - a.leechers;
-    if (a.seeders !== b.seeders) return a.seeders - b.seeders;
+    const sa = effSeeders(a);
+    const sb = effSeeders(b);
+    if (sa !== sb) return sa - sb;
     return a.totalSize - b.totalSize;
   });
 
